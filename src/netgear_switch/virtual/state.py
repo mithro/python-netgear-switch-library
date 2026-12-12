@@ -283,6 +283,49 @@ class SyslogSim:
 
 
 @dataclass
+class SaveConfigSim:
+    """The switch's configuration-save state, as ``agentSystemGroup`` reports it.
+
+    Only the two objects that were READ on the real switches are modelled
+    (GSM7252PS and S3300, 2026-12-12): ``agentSaveConfig`` answered 2 and
+    ``agentSaveConfigStatus`` answered 3 on both. What a real SET of the save
+    object does has NEVER been observed, so everything about the transition is
+    this mock's own choice, and is configurable so a test can pick the
+    behaviour it is checking:
+
+    * ``status_on_save`` -- what ``agentSaveConfigStatus`` becomes at once when a
+      save is requested. 3 (the default) means "complete as soon as asked", the
+      simplest thing a real agent could do. 4 models a failed save, 2 a save
+      that never finishes, 1 a request the agent took and did nothing with.
+    * ``refuse`` -- the SET itself is answered commitFailed.
+
+    Saved-versus-running is tracked with two counters rather than a second copy
+    of the state: ``running_generation`` goes up on every accepted write to
+    anything else, and a save that completes copies it into
+    ``saved_generation``. They are equal exactly when nothing written since the
+    last completed save is unsaved.
+    """
+
+    #: ``agentSaveConfig`` as read: 2 = disable, which is what both real
+    #: switches reported while idle. A SET of enable(1) is a trigger and does
+    #: not change what is read back (an assumption; the real one is untried).
+    save_value: int = 2
+    #: ``agentSaveConfigStatus``: 3 = savingComplete, as both real switches read.
+    status: int = 3
+    status_on_save: int = 3
+    refuse: bool = False
+    running_generation: int = 0
+    saved_generation: int = 0
+    #: How many accepted enable(1) requests this switch has taken.
+    requests: int = 0
+
+    @property
+    def unsaved(self) -> bool:
+        """True while some accepted write has not been saved."""
+        return self.running_generation != self.saved_generation
+
+
+@dataclass
 class VlanSim:
     """One dot1q VLAN: display name plus egress-member and untagged port sets.
 
@@ -519,6 +562,10 @@ class VirtualSwitchState:
     #: oid_map() projects it under <vendor base>.14 for those models only, which
     #: is what makes gs728tpp (no vendor OIDs) correctly unable to answer.
     syslog: SyslogSim = field(default_factory=SyslogSim)
+    #: Configuration-save state. Projected under ``agentSystemGroup`` only for the
+    #: models in ``oids.SAVE_CONFIG_OIDS`` (the only ones whose agent was read
+    #: answering those objects).
+    save_config: SaveConfigSim = field(default_factory=SaveConfigSim)
     #: Local login accounts, as userManagement.html lists them. Empty for a
     #: model whose UI has no such page located, so its HTTP face 404s that URL
     #: exactly as the real switch does.
@@ -909,6 +956,12 @@ class VirtualSwitchState:
                 m[f"{v.base}.14.1.4.5.1.5.{i}"] = ("INTEGER", str(col.severity))
                 m[f"{v.base}.14.1.4.5.1.7.{i}"] = ("INTEGER", str(col.status))
 
+        # Configuration save, for the models whose agent was read answering it.
+        save_oids = oids.SAVE_CONFIG_OIDS.get(self.model_key)
+        if save_oids is not None:
+            m[save_oids.save] = ("INTEGER", str(self.save_config.save_value))
+            m[save_oids.status] = ("INTEGER", str(self.save_config.status))
+
         for port, sim in self.ports.items():
             m[f"{oids.IF_ADMIN_STATUS}.{port}"] = ("INTEGER", "1" if sim.admin else "2")
             m[f"{oids.IF_OPER_STATUS}.{port}"] = ("INTEGER", "1" if sim.link else "2")
@@ -1191,6 +1244,22 @@ class VirtualSwitchState:
                 f"(inconsistentValue at {oid})"
             )
 
+    def _apply_save_request(self, value: int) -> None:
+        """Handle a SET of ``agentSaveConfig`` (enable(1) / disable(2))."""
+        sim = self.save_config
+        if value not in (1, 2):
+            raise ValueError(
+                f"agentSaveConfig takes enable(1) or disable(2), got {value}"
+            )
+        if sim.refuse:
+            raise CommitFailedError("this agent refuses to save the configuration")
+        if value == 2:
+            return  # disable(2): nothing to do, nothing changes
+        sim.requests += 1
+        sim.status = sim.status_on_save
+        if sim.status == 3:
+            sim.saved_generation = sim.running_generation
+
     def apply_write(self, oid: str, value: int | bytes | str) -> None:
         """Mutate this state from one SNMP SET varbind, with device coherence.
 
@@ -1209,6 +1278,16 @@ class VirtualSwitchState:
 
         model = get_model(self.model_key)
         v = oids.vendor_oids(model) if oids.has_vendor_oids(model) else None
+
+        # The save trigger is not a configuration change. Matched on the EXACT
+        # OID, never a prefix, so no neighbour in the group (clear config,
+        # startup-config erase) can reach it.
+        save_oids = oids.SAVE_CONFIG_OIDS.get(self.model_key)
+        if save_oids is not None and oid == save_oids.save:
+            self._apply_save_request(int(value))
+            return
+        # Every other accepted write changes the running configuration.
+        self.save_config.running_generation += 1
 
         def _tail(base: str) -> int | None:
             prefix = base + "."
@@ -1669,6 +1748,11 @@ class VirtualSwitchState:
             prefix = base + "."
             return oid.startswith(prefix) and oid[len(prefix) :].isdigit()
 
+        # Exactly the save trigger. Its destructive neighbours in the same group
+        # (factory defaults, startup-config erase) are NOT writable here.
+        save_oids = oids.SAVE_CONFIG_OIDS.get(self.model_key)
+        if save_oids is not None and oid == save_oids.save:
+            return True
         if _is_col(oids.IF_ADMIN_STATUS):
             return True
         # ifAlias, the standard per-port description column. WRITABLE on real
