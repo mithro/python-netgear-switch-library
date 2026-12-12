@@ -43,10 +43,10 @@ from .protocols.nsdp.write import (
 from .registry import Backend
 
 if TYPE_CHECKING:
-    from .models import PortSpeed, VLANInfo
+    from .models import PortSpeed, SaveConfigResult, VLANInfo
     from .protocols.nsdp.client import AsyncNsdpWriteClient, NsdpWriteClient
     from .registry import SwitchModel
-    from .snmp_write import PoeCycleTimeouts
+    from .snmp_write import PoeCycleTimeouts, SaveConfigTimeouts
 
 # MEASURED, not assumed -- the exhaustive tag sweep behind ``nsdp_read._SWEEP``
 # (real GS110EMX 10.1.5.25, fw 1.0.2.8, 2026-07-30) found no PoE tag anywhere in
@@ -420,6 +420,23 @@ class NsdpWriter:
             "a remote-logging toggle"
         )
 
+    def save_config(
+        self,
+        *,
+        force: bool = False,
+        timeouts: SaveConfigTimeouts | None = None,
+    ) -> SaveConfigResult:
+        """Not implemented on this backend: saving is served over SNMP only.
+
+        Refused by name. This is the scope of the change that added
+        ``save_config`` (SNMP on two models), not a finding that this backend
+        cannot do it. ``timeouts`` is accepted-but-unused so the facade's
+        writer-union call site type-checks.
+        """
+        from .snmp_write import save_config_snmp_only_message
+
+        raise UnsupportedCapabilityError(save_config_snmp_only_message(self.model.key))
+
 
 class AsyncNsdpWriter:
     """Asynchronous NSDP write facade (mirror of NsdpWriter)."""
@@ -687,3 +704,20 @@ class AsyncNsdpWriter:
             f"model {self.model.key!r}: this backend does not expose "
             "a remote-logging toggle"
         )
+
+    async def save_config(
+        self,
+        *,
+        force: bool = False,
+        timeouts: SaveConfigTimeouts | None = None,
+    ) -> SaveConfigResult:
+        """Not implemented on this backend: saving is served over SNMP only.
+
+        Refused by name. This is the scope of the change that added
+        ``save_config`` (SNMP on two models), not a finding that this backend
+        cannot do it. ``timeouts`` is accepted-but-unused so the facade's
+        writer-union call site type-checks.
+        """
+        from .snmp_write import save_config_snmp_only_message
+
+        raise UnsupportedCapabilityError(save_config_snmp_only_message(self.model.key))

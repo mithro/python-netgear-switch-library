@@ -50,6 +50,7 @@ _WRITE_TOOLS = {
     "cycle_poe",
     "clear_poe_fault",
     "set_mgmt_ip",
+    "save_config",
 }
 
 
@@ -383,6 +384,55 @@ def test_new_write_tools_reach_the_switch(monkeypatch) -> None:
         ("clear_poe_fault", 5, True),
         ("set_mgmt_ip", "10.1.5.9", "255.255.255.0", "10.1.5.1", True),
     ]
+
+
+def test_save_config_tool_reports_what_was_observed(monkeypatch) -> None:
+    """save_config returns the observations, not just "ok"."""
+    from netgear_switch.models import SaveConfigResult, SaveConfigStatus
+
+    complete = SaveConfigStatus.SAVING_COMPLETE
+    calls: list[tuple] = []
+
+    class _Recording:
+        def save_config(self, *, force, backend=None):
+            calls.append(("save_config", force))
+            return SaveConfigResult(
+                model_key="gsm7252ps",
+                status_before=complete,
+                statuses_after=(complete,),
+                confirmed=False,
+                write_verified=False,
+            )
+
+    monkeypatch.setattr(
+        mod, "resolve_switch", lambda _ns, *, env=None, prompt=None: _Recording()
+    )
+    srv = mod.build_server(env={"NGSW_MCP_ALLOW_WRITES": "1"})
+    res = _call(srv, "save_config", {"host": "h", "model": "gsm7252ps"})[0]
+    assert calls == [("save_config", False)]
+    assert res["op"] == "save_config"
+    assert res["confirmed"] is False
+    assert res["statuses_after"] == ["SAVING_COMPLETE"]
+    assert res["write_verified"] is False
+
+
+def test_save_config_tool_reports_a_refusal(monkeypatch) -> None:
+    from netgear_switch.errors import UnsupportedCapabilityError
+
+    class _Refusing:
+        def save_config(self, *, force, backend=None):
+            raise UnsupportedCapabilityError("model 'x': not here")
+
+    monkeypatch.setattr(
+        mod, "resolve_switch", lambda _ns, *, env=None, prompt=None: _Refusing()
+    )
+    srv = mod.build_server(env={"NGSW_MCP_ALLOW_WRITES": "1"})
+    res = _call(srv, "save_config", {"host": "h", "model": "gs110emx"})[0]
+    assert res == {
+        "unsupported": True,
+        "op": "save_config",
+        "detail": "model 'x': not here",
+    }
 
 
 def test_upload_certificate_tool_reaches_the_switch(monkeypatch) -> None:

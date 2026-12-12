@@ -57,6 +57,7 @@ from netgear_switch.protocols.cli.commands import CLI_BACKENDS
 from netgear_switch.protocols.http import endpoints
 from netgear_switch.protocols.http.endpoints import http_spec
 from netgear_switch.registry import MODELS
+from netgear_switch.snmp_write import SaveConfigTimeouts
 from netgear_switch.transport.http.client import HttpClient
 from netgear_switch.transport.sync.nsdp_udp import UdpNsdpClient
 from netgear_switch.transport.sync.snmp_netsnmp_cli import NetsnmpCliClient
@@ -106,6 +107,10 @@ _WRITE_ARGS: dict[str, tuple[tuple[Any, ...], dict[str, Any]]] = {
     # a name is a different command (`no hostname`) that is not implemented.
     "set_hostname": (("capcheck",), {}),
     "set_syslog_enabled": ((True,), {}),
+    # The mock reads savingComplete before and after, so the result is
+    # "unconfirmed"; settle=0 keeps that from costing real seconds. Only the
+    # SNMP backend of gsm7252ps / gsm7228ps ever reaches the mock's save.
+    "save_config": ((), {"timeouts": SaveConfigTimeouts(settle=0.0)}),
     # TEST-NET-1 (RFC 5737): routes nowhere, so even a mock that grew a real
     # socket could not send anywhere. Absent from every seed, so the add's
     # duplicate guard cannot be what refuses it.

@@ -28,6 +28,7 @@ import tomllib
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from ..cli.format import save_config_report
 from ..cli.resolve import resolve_switch
 from ..errors import (
     ConfigError,
@@ -800,6 +801,35 @@ def _register_write_tools(mcp, resolver) -> None:  # type: ignore[no-untyped-def
             "clear_poe_fault",
             lambda: sw.clear_poe_fault(port, force=force, backend=chosen),
         )
+
+    @mcp.tool()
+    def save_config(
+        force: bool = False,
+        switch: str | None = None,
+        host: str | None = None,
+        model: str | None = None,
+        config: str | None = None,
+        community: str | None = None,
+        http_password: str | None = None,
+        nsdp_interface: str | None = None,
+        backend: str | None = None,
+    ) -> dict[str, Any]:
+        """Save the running configuration to non-volatile memory. SNMP only,
+        on the GSM7252PS and S3300 only; the write is unverified on hardware.
+        Stores EVERYTHING currently running, including others' unsaved changes.
+        Returns what was observed: `confirmed` is true only when the status
+        changed around the request and ended complete."""
+        sw = resolver(
+            switch, host, model, config, community, http_password, nsdp_interface
+        )
+        chosen = _as_backend(backend)
+        try:
+            result = sw.save_config(force=force, backend=chosen)
+        except UnsupportedCapabilityError as exc:
+            return {"unsupported": True, "op": "save_config", "detail": str(exc)}
+        except NetgearSwitchError as exc:
+            return {"error": str(exc), "op": "save_config"}
+        return {"ok": True, "op": "save_config", **save_config_report(result)}
 
     @mcp.tool()
     def set_mgmt_ip(
