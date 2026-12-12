@@ -309,21 +309,33 @@ def test_settle_zero_stops_at_the_first_complete_but_still_says_unconfirmed() ->
 # --- failures are loud ------------------------------------------------------
 
 
-@RUNNERS
-def test_saving_failed_raises(run: Any) -> None:
+@DRIVERS
+def test_saving_failed_raises_at_once(drive: Any) -> None:
+    """savingFailed is its own error, raised on the read that shows it.
+
+    Not left to the timeout: a switch that says the save FAILED must not be
+    polled for a minute first, and the message must say failed, not "slow".
+    """
+    script = Script([C, F])
     with pytest.raises(WriteVerificationError) as exc:
-        run("gsm7252ps", [C, F])
-    assert "FAILED" in str(exc.value)
-    assert "NOT known to be saved" in str(exc.value)
+        drive(script)
+    message = str(exc.value)
+    assert "reports the save FAILED" in message
+    assert "did not reach" not in message
+    assert "NOT known to be saved" in message
     assert exc.value.before is C
     assert exc.value.after == (F,)
+    assert script.reads_after_set == 1
 
 
-@RUNNERS
-def test_saving_failed_after_in_process_raises(run: Any) -> None:
+@DRIVERS
+def test_saving_failed_after_in_process_raises_at_once(drive: Any) -> None:
+    script = Script([C, S, F])
     with pytest.raises(WriteVerificationError) as exc:
-        run("gsm7228ps", [C, S, F])
+        drive(script, "gsm7228ps")
+    assert "reports the save FAILED" in str(exc.value)
     assert exc.value.after == (S, F)
+    assert script.reads_after_set == 2
 
 
 @RUNNERS
