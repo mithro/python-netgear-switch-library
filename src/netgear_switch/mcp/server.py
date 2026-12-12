@@ -374,7 +374,7 @@ def build_server(  # type: ignore[no-untyped-def]
         backend: str | None = None,
         port: int | None = None,
         limit: int = 50,
-    ):  # type: ignore[no-untyped-def]
+    ) -> dict[str, Any]:
         sw = resolver(
             switch, host, model, config, community, http_password, nsdp_interface
         )
