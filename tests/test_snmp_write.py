@@ -324,10 +324,12 @@ def test_set_vlan_membership_preserves_device_bitmap_width():
     w.set_vlan_membership(90, 7, VlanMode.UNTAGGED, force=True)
 
     egress_set = next(
-        vb for vb in client.sets if vb.oid.startswith(oids.DOT1Q_VLAN_STATIC_EGRESS)
+        vb for vb in client.sets
+        if vb.oid.startswith(oids.DOT1Q_VLAN_STATIC_EGRESS)
     )
     untagged_set = next(
-        vb for vb in client.sets if vb.oid.startswith(oids.DOT1Q_VLAN_STATIC_UNTAGGED)
+        vb for vb in client.sets
+        if vb.oid.startswith(oids.DOT1Q_VLAN_STATIC_UNTAGGED)
     )
     assert len(egress_set.value) == len(wide)
     assert len(untagged_set.value) == len(wide)

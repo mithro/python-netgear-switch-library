@@ -27,7 +27,6 @@ recorded baseline afterwards:
 The mock emulates all of it, so these are real regression tests rather than
 assertions about the mock's own invention.
 """
-
 from __future__ import annotations
 
 import asyncio
@@ -164,9 +163,9 @@ def test_qbridge_egress_write_is_accepted_once_no_port_is_in_access_mode() -> No
                 "x",
             )
         )
-        allowed = client.get([f"{oids.FASTPATH_SWITCHPORT_ALLOWED_VLANS}.{port}"])[
-            0
-        ].value
+        allowed = client.get(
+            [f"{oids.FASTPATH_SWITCHPORT_ALLOWED_VLANS}.{port}"]
+        )[0].value
         assert isinstance(allowed, bytes)
         assert vid in decode_vlan_bitmap(allowed)
     finally:
@@ -373,9 +372,9 @@ def test_switchport_columns_are_not_a_mirror_of_effective_membership() -> None:
         writer.set_vlan_membership(vid, port, VlanMode.UNTAGGED, force=True)
         _, untagged = _membership(reader, port)
         assert untagged == {vid}
-        col7 = client.get([f"{oids.FASTPATH_SWITCHPORT_UNTAGGED_VLANS}.{port}"])[
-            0
-        ].value
+        col7 = client.get(
+            [f"{oids.FASTPATH_SWITCHPORT_UNTAGGED_VLANS}.{port}"]
+        )[0].value
         assert isinstance(col7, bytes)
         assert decode_vlan_bitmap(col7) == frozenset({1}) != untagged
     finally:
@@ -469,7 +468,9 @@ def test_set_vlan_membership_untagged_via_switchport() -> None:
         assert dict(reader.get_pvids())[port] == vid
         client = NetsnmpCliClient(f"{sw.host}:{sw.port}", "public")
         mode = client.get([f"{oids.FASTPATH_SWITCHPORT_MODE}.{port}"])[0].value
-        native = client.get([f"{oids.FASTPATH_SWITCHPORT_NATIVE_VLAN}.{port}"])[0].value
+        native = client.get(
+            [f"{oids.FASTPATH_SWITCHPORT_NATIVE_VLAN}.{port}"]
+        )[0].value
         assert mode == oids.SWITCHPORT_MODE_TRUNK
         assert native == vid
     finally:
@@ -614,9 +615,9 @@ def test_excluded_returns_a_plain_access_port_to_the_default_vlan() -> None:
         vid = max(sw.state.vlans)
         port = _ACCESS_PORT
         writer.set_vlan_membership(vid, port, VlanMode.UNTAGGED, force=True)
-        assert (
-            port in next(v for v in reader.get_vlans() if v.vlan_id == vid).member_ports
-        )
+        assert port in next(
+            v for v in reader.get_vlans() if v.vlan_id == vid
+        ).member_ports
 
         writer.set_vlan_membership(vid, port, VlanMode.EXCLUDED, force=True)
         vlan = next(v for v in reader.get_vlans() if v.vlan_id == vid)
@@ -689,9 +690,9 @@ def test_allowed_vlan_write_preserves_allowances_for_absent_vlans() -> None:
         # allowed-VLAN column genuinely has to be read-modify-written.
         writer.set_vlan_membership(keep, port, VlanMode.TAGGED, force=True)
         writer.set_vlan_membership(drop, port, VlanMode.TAGGED, force=True)
-        allowed0 = client.get([f"{oids.FASTPATH_SWITCHPORT_ALLOWED_VLANS}.{port}"])[
-            0
-        ].value
+        allowed0 = client.get(
+            [f"{oids.FASTPATH_SWITCHPORT_ALLOWED_VLANS}.{port}"]
+        )[0].value
         assert isinstance(allowed0, bytes)
         from netgear_switch.snmp_write import _edit_vlan_bits
 
@@ -703,9 +704,9 @@ def test_allowed_vlan_write_preserves_allowances_for_absent_vlans() -> None:
             )
         )
         writer.set_vlan_membership(drop, port, VlanMode.EXCLUDED, force=True)
-        allowed1 = client.get([f"{oids.FASTPATH_SWITCHPORT_ALLOWED_VLANS}.{port}"])[
-            0
-        ].value
+        allowed1 = client.get(
+            [f"{oids.FASTPATH_SWITCHPORT_ALLOWED_VLANS}.{port}"]
+        )[0].value
         assert isinstance(allowed1, bytes)
         kept = decode_vlan_bitmap(allowed1)
         assert {4007, 4008} <= kept, "allowances for absent VLANs must survive"

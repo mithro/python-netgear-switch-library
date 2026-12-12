@@ -93,10 +93,9 @@ def test_the_offered_set_is_the_pages_own_option_list() -> None:
         assert f'<option value="{value}">' in html
     assert '<option value="1000H">' not in html  # no gigabit half-duplex
 
-    assert (
-        frozenset({(10, False), (10, True), (100, False), (100, True), (1000, True)})
-        == goahead.GOAHEAD_FORCED_SPEEDS
-    )
+    assert frozenset(
+        {(10, False), (10, True), (100, False), (100, True), (1000, True)}
+    ) == goahead.GOAHEAD_FORCED_SPEEDS
 
 
 # --- the read ----------------------------------------------------------------

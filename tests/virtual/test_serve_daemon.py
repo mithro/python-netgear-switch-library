@@ -7,7 +7,6 @@ printed, that one unbindable model doesn't sink the rest of the fleet, and
 that a pinned port is honoured. Everything runs on short-lived threads with a
 controllable ``stop`` Event so no daemon is ever left running.
 """
-
 from __future__ import annotations
 
 import asyncio

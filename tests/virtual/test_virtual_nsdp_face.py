@@ -214,7 +214,9 @@ def test_face_advertises_v2_and_client_auto_detects(
 
 def test_face_salt_rotates_every_read(virtual_gs110emx: VirtualSwitch) -> None:
     client = _client(virtual_gs110emx)
-    salts = {client.read([Tag.AUTH_V2_SALT]).tlvs[0].value for _ in range(5)}
+    salts = {
+        client.read([Tag.AUTH_V2_SALT]).tlvs[0].value for _ in range(5)
+    }
     assert len(salts) > 1  # a fresh 4-byte challenge each read
     assert all(len(s) == 4 for s in salts)
 

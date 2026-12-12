@@ -8,7 +8,6 @@ SIGINT/SIGTERM handlers (only legal from the main thread), so its blocking path
 can't run under a background test thread; here we pin down the parser and the
 validation branches that return *before* any signal handler or socket bind.
 """
-
 from __future__ import annotations
 
 import io

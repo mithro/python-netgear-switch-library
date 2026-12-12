@@ -277,7 +277,8 @@ def test_every_managed_model_advertises_both_membership_paths() -> None:
         assert spec.vlan_membership_post_path is not None, key
         prefix = "/v1" if key.startswith("m4300") else ""
         assert (
-            spec.vlan_membership_path == f"{prefix}/switching/dot1q/vlan_port_cfg.html"
+            spec.vlan_membership_path
+            == f"{prefix}/switching/dot1q/vlan_port_cfg.html"
         )
         assert (
             spec.vlan_membership_post_path
@@ -411,7 +412,9 @@ def test_mock_set_vlan_membership_preserves_lag_slots(managed) -> None:
         pytest.skip("this switch's ports are access/trunk -- see the refusal test")
     lags_before = {p for p in state.vlans[vid].member if p > model.port_count}
     HttpWriter(client, model).set_vlan_membership(vid, 1, VlanMode.TAGGED)
-    assert {p for p in state.vlans[vid].member if p > model.port_count} == lags_before
+    assert {
+        p for p in state.vlans[vid].member if p > model.port_count
+    } == lags_before
 
 
 def test_mock_writer_verifies_and_raises_when_the_device_ignores_it(
