@@ -161,5 +161,6 @@ protocol.
 Implementation
 --------------
 
-See :doc:`api/mcp`. The server is built on FastMCP; its tool surface is tested
+See :doc:`api/mcp`. The server runs on version 1 and version 2 of
+the MCP Python SDK; its tool surface is tested
 in ``tests/test_mcp_server.py``.

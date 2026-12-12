@@ -1,7 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
+import os
+import socket
+import subprocess
+import sys
+import time
+import urllib.request
 
 import pytest
 
@@ -184,7 +191,9 @@ def _call(srv, name, args) -> list:
     result = asyncio.run(srv.call_tool(name, args))
     # Newer FastMCP returns a (content, structured) tuple for typed-return
     # tools and a bare content list otherwise; normalise to the content list.
+    # SDK 2 returns a CallToolResult.
     content = result[0] if isinstance(result, tuple) else result
+    content = getattr(content, "content", content)
     texts = [c.text for c in content if getattr(c, "type", None) == "text"]
     return [json.loads(t) for t in texts]
 
@@ -523,6 +532,117 @@ def test_main_rejects_bad_transport_or_port(monkeypatch, argv, env) -> None:
     assert exc.value.code != 0
 
 
-def test_build_server_applies_host_and_port() -> None:
-    srv = mod.build_server(env={}, host="127.0.0.1", port=8766)
-    assert (srv.settings.host, srv.settings.port) == ("127.0.0.1", 8766)
+_INITIALIZE = {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "initialize",
+    "params": {
+        "protocolVersion": "2025-06-18",
+        "capabilities": {},
+        "clientInfo": {"name": "test", "version": "0"},
+    },
+}
+_START = [sys.executable, "-m", "netgear_switch.mcp.server"]
+
+
+def test_the_real_process_answers_over_stdio() -> None:
+    """The whole entry point, not the parts: an SDK the server cannot import
+    ends here, whatever the in-process tests say."""
+    got = subprocess.run(
+        _START,
+        input=json.dumps(_INITIALIZE) + "\n",
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=True,
+    )
+    answer = json.loads(got.stdout.splitlines()[0])
+    assert answer["result"]["serverInfo"]["name"] == "netgear-switch"
+
+
+def test_the_real_process_listens_on_host_and_port() -> None:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    env = {**os.environ, "NGSW_MCP_TRANSPORT": "streamable-http"}
+    server = subprocess.Popen(
+        [*_START, "--host", "127.0.0.1", "--port", str(port)], env=env
+    )
+    try:
+        deadline = time.monotonic() + 60
+        while True:
+            assert server.poll() is None, "the server exited"
+            with contextlib.suppress(OSError):
+                socket.create_connection(("127.0.0.1", port), timeout=1).close()
+                break
+            assert time.monotonic() < deadline, "nothing listens on the port"
+            time.sleep(0.1)
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{port}/mcp",
+            data=json.dumps(_INITIALIZE).encode(),
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "application/json, text/event-stream",
+            },
+        )
+        with urllib.request.urlopen(request, timeout=10) as answer:
+            assert b'"netgear-switch"' in answer.read()
+    finally:
+        server.terminate()
+        server.wait(timeout=30)
+
+
+def _client_text(srv, name, args) -> str:  # type: ignore[no-untyped-def]
+    """The text of a failed call, as a client reads it."""
+    with pytest.raises(Exception) as exc:  # noqa: PT011 - ToolError, SDK-specific
+        asyncio.run(srv.call_tool(name, args))
+    assert type(exc.value).__name__ == "ToolError"
+    return str(exc.value)
+
+
+def test_the_client_is_told_which_switch_is_unknown(tmp_path) -> None:
+    """SDK 2 hides the text of any exception but its own ToolError."""
+    inv = tmp_path / "inv.toml"
+    inv.write_text('[switches.core]\nmodel = "gsm7252ps"\nhost = "10.1.5.20"\n')
+    srv = mod.build_server(env={"NGSW_INVENTORY": str(inv)})
+    assert "nosuch" in _client_text(srv, "get_ports", {"switch": "nosuch"})
+    assert "carrier-pigeon" in _client_text(
+        srv, "get_ports", {"switch": "core", "backend": "carrier-pigeon"}
+    )
+
+
+def test_get_device_returns_the_nsdp_record(monkeypatch) -> None:
+    def fake_resolve(_ns, *, env=None, prompt=None):  # type: ignore[no-untyped-def]
+        return SyncSwitch(get_model("gs110emx"), "10.1.5.25", nsdp_client=_CannedNsdp())
+
+    monkeypatch.setattr(mod, "resolve_switch", fake_resolve)
+    srv = mod.build_server(env={})
+    record = _call(srv, "get_device", {"switch": "plus"})[0]
+    assert record["model"] == "GS110EMX"
+    assert record["port_count"] == 10
+
+
+def test_get_device_is_unsupported_without_nsdp(tmp_path) -> None:
+    inv = tmp_path / "inv.toml"
+    inv.write_text('[switches.core]\nmodel = "gsm7252ps"\nhost = "10.1.5.20"\n')
+    srv = mod.build_server(env={"NGSW_INVENTORY": str(inv)})
+    res = _call(srv, "get_device", {"switch": "core"})[0]
+    assert res["unsupported"] is True
+    assert res["op"] == "get_device"
+
+
+def test_identify_takes_an_inventory_name(monkeypatch) -> None:
+    asked: list[str | None] = []
+
+    class _Switch:
+        def identify(self):  # type: ignore[no-untyped-def]
+            return {"key": "gsm7252ps"}
+
+    def fake_resolve(ns, *, env=None, prompt=None):  # type: ignore[no-untyped-def]
+        asked.append(ns.switch)
+        return _Switch()
+
+    monkeypatch.setattr(mod, "resolve_switch", fake_resolve)
+    srv = mod.build_server(env={})
+    assert _call(srv, "identify", {"switch": "core"})[0] == {"key": "gsm7252ps"}
+    assert asked == ["core"]

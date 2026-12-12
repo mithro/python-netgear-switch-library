@@ -1,4 +1,4 @@
-"""FastMCP server over the python-netgear-switch-library read/write API.
+"""MCP server over the python-netgear-switch-library read/write API.
 
 Every tool resolves its target switch through the SAME path the ``ngsw`` CLI
 uses (``cli.resolve.resolve_switch``): either a named switch in a TOML
@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import enum
+import functools
 import os
 import tomllib
 from pathlib import Path
@@ -170,28 +171,77 @@ def list_inventory_switches(
     ]
 
 
+def _sdk_server(  # type: ignore[no-untyped-def]
+    name: str, host: str | None, port: int | None
+):
+    """The MCP SDK's server object, on either major version of the SDK.
+
+    SDK 2 renamed ``FastMCP`` to ``MCPServer`` and takes the bind address in
+    ``run()``; SDK 1 takes it in the constructor. Both are in use: PyPI and
+    Debian sid serve 2, existing installs have 1.
+
+    On both, a library error that a tool raises (an unknown switch, a bad
+    ``backend``) is re-raised as the SDK's ``ToolError``: SDK 2 shows the client
+    only the text of a ``ToolError`` and replaces any other exception's text
+    with "Error executing tool <name>", which would hide what to correct.
+    """
+    bind: dict[str, Any] = {}
+    if host is not None:
+        bind["host"] = host
+    if port is not None:
+        bind["port"] = port
+    try:
+        from mcp.server.mcpserver import MCPServer as SdkServer
+        from mcp.server.mcpserver.exceptions import ToolError
+
+        in_constructor: dict[str, Any] = {}
+        in_run = bind
+    except ModuleNotFoundError:
+        from mcp.server.fastmcp import FastMCP as SdkServer
+        from mcp.server.fastmcp.exceptions import ToolError
+
+        in_constructor = bind
+        in_run = {}
+
+    class Server(SdkServer):  # type: ignore[misc, valid-type]
+        def tool(self, *args, **kwargs):  # type: ignore[no-untyped-def]
+            register = super().tool(*args, **kwargs)
+
+            def decorate(fn):  # type: ignore[no-untyped-def]
+                @functools.wraps(fn)
+                def call(*a, **kw):  # type: ignore[no-untyped-def]
+                    try:
+                        return fn(*a, **kw)
+                    except NetgearSwitchError as exc:
+                        raise ToolError(str(exc)) from exc
+
+                register(call)
+                return fn
+
+            return decorate
+
+        def run(self, transport: str = "stdio") -> None:
+            options = in_run if transport == "streamable-http" else {}
+            super().run(transport, **options)
+
+    return Server(name, **in_constructor)
+
+
 def build_server(  # type: ignore[no-untyped-def]
     env: dict[str, str] | None = None,
     *,
     host: str | None = None,
     port: int | None = None,
 ):
-    """Construct the FastMCP server. Write tools are registered only when
+    """Construct the MCP server. Write tools are registered only when
     ``$NGSW_MCP_ALLOW_WRITES`` is set (see module docstring).
 
     ``host``/``port`` are the bind address for the HTTP transport (see
-    :func:`main`); they are passed to FastMCP only when given, so the stdio
+    :func:`main`); they are passed to the SDK only when given, so the stdio
     default is untouched.
     """
-    from mcp.server.fastmcp import FastMCP
-
     env = env if env is not None else dict(os.environ)
-    bind: dict[str, Any] = {}
-    if host is not None:
-        bind["host"] = host
-    if port is not None:
-        bind["port"] = port
-    mcp = FastMCP("netgear-switch", **bind)
+    mcp = _sdk_server("netgear-switch", host, port)
 
     def resolver(
         switch: str | None,
@@ -220,13 +270,14 @@ def build_server(  # type: ignore[no-untyped-def]
 
     @mcp.tool()
     def identify(
-        host: str,
-        model: str,
+        host: str | None = None,
+        model: str | None = None,
         config: str | None = None,
         community: str | None = None,
+        switch: str | None = None,
     ) -> dict[str, Any]:
         """Detect a switch's model over SNMP (sysDescr matching)."""
-        sw = resolver(None, host, model, config, community, None, None)
+        sw = resolver(switch, host, model, config, community, None, None)
         return _read("identify", sw.identify)
 
     # --- read tools: one per op --------------------------------------------
@@ -290,13 +341,26 @@ def build_server(  # type: ignore[no-untyped-def]
         "sensors), each routed to the first backend that serves it. Fields no "
         "backend can serve come back empty rather than failing the whole call.",
     )
-    _register_read(
-        "get_device",
-        "nsdp_device",
-        "The complete raw NSDP device record (model, MAC, firmware, DHCP mode, "
-        "serial, per-port status/statistics, VLAN membership, PVIDs, QoS, "
-        "mirroring, IGMP snooping). NSDP-capable models only.",
-    )
+
+    # By hand, not _register_read: NSDP is the only backend that can serve it, so
+    # nsdp_device() takes no `backend` and the tool offers none.
+    @mcp.tool()
+    def get_device(
+        switch: str | None = None,
+        host: str | None = None,
+        model: str | None = None,
+        config: str | None = None,
+        community: str | None = None,
+        http_password: str | None = None,
+        nsdp_interface: str | None = None,
+    ) -> dict[str, Any]:
+        """The complete raw NSDP device record (model, MAC, firmware, DHCP mode,
+        serial, per-port status/statistics, VLAN membership, PVIDs, QoS,
+        mirroring, IGMP snooping). NSDP-capable models only."""
+        sw = resolver(
+            switch, host, model, config, community, http_password, nsdp_interface
+        )
+        return _read("get_device", sw.nsdp_device)
 
     if writes_enabled(env):
         _register_write_tools(mcp, resolver)
@@ -863,14 +927,14 @@ def _parse_args(
         "--host",
         default=env.get(_HOST_ENV),
         help=f"bind address for streamable-http (default: ${_HOST_ENV}, "
-        "else FastMCP's 127.0.0.1)",
+        "else 127.0.0.1)",
     )
     ap.add_argument(
         "--port",
         type=int,
         default=env.get(_PORT_ENV),
         help=f"TCP port for streamable-http (default: ${_PORT_ENV}, "
-        "else FastMCP's 8000)",
+        "else 8000)",
     )
     args = ap.parse_args(argv)
     # argparse validates `choices` only for values given on the command line,
