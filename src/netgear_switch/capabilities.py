@@ -306,10 +306,13 @@ WRITE_OPERATIONS: tuple[Operation, ...] = (
         # finding about the hardware:
         #   SNMP  agentSaveConfig / agentSaveConfigStatus (NETGEAR-SWITCHING-MIB
         #         agentSystemGroup .1 / .11). Both OIDs were READ on a real
-        #         GSM7252PS and a real S3300 (2026-12-12). NO SET has ever been
-        #         issued against any model, so the WRITE is UNVERIFIED
-        #         (oids.SaveConfigOids.write_verified, and the result's
-        #         write_verified). The other SNMP models (m4300, gs728tpp, ...)
+        #         GSM7252PS and a real S3300, and on 2026-12-12 a SET of
+        #         enable(1) (net-snmp snmpset) was accepted by both and the
+        #         status went 3, 2, 3. This library's own function has not been
+        #         run against a real switch and no one compared the startup
+        #         configuration or restarted a switch, so the write stays
+        #         unverified (oids.SaveConfigOids.write_verified, and the
+        #         result's write_verified). The other SNMP models (m4300, gs728tpp, ...)
         #         share a MIB family but nobody has read the objects there.
         #   CLI   FASTPATH has `write memory` (the transport already drives it
         #         for the SCP certificate flow); a save_config over it is not

@@ -49,7 +49,7 @@ The operations
      - Turn remote logging on or off. Does not change the collector list.
    * - :py:obj:`~netgear_switch.sync_api.SyncSwitch.save_config`
      - Save the running configuration to non-volatile memory. SNMP only, on the
-       GSM7252PS and S3300 only, and the write is unverified: see
+       GSM7252PS and S3300 only; the SET was accepted on both but the write is not fully verified: see
        :ref:`saving-the-configuration`.
    * - :py:obj:`~netgear_switch.sync_api.SyncSwitch.upload_certificate` / :py:obj:`~netgear_switch.sync_api.SyncSwitch.upload_certificate_scp`
      - Install an HTTPS server certificate — over the web UI, or by FASTPATH
@@ -123,13 +123,41 @@ sent. That is the scope of the change that added it, not a finding about the
 other switches: the FASTPATH CLI has ``write memory``, and a ``save_config``
 over it is not built yet.
 
-**The write is unverified.** Both OIDs — ``agentSaveConfig`` and
+**What has been seen on hardware.** Both OIDs — ``agentSaveConfig`` and
 ``agentSaveConfigStatus``, in NETGEAR-SWITCHING-MIB's ``agentSystemGroup`` —
-were *read* on a real GSM7252PS and a real S3300 (``2`` and ``3`` on both). No
-SET of ``agentSaveConfig`` has been issued against any model, which
-``SaveConfigResult.write_verified`` says on every result. That the S3300 numbers
-the group like the GSM7252PS is read off those two answers, not off a MIB for
-that family.
+were read on a real GSM7252PS and a real S3300 (``2`` and ``3`` on both). On
+12 December 2026 a SET of ``agentSaveConfig.0 := enable(1)`` was then accepted
+by both, and the status, read about every 0.2 s, went ``savingComplete`` (3),
+``savingInProcess`` (2), ``savingComplete``:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Model
+     - ``savingInProcess`` first read
+     - How long it read 2
+   * - GSM7252PS
+     - 0.13 s after the SET
+     - about 5.8 s
+   * - S3300
+     - about 0.14 s after the SET
+     - three reads, about 0.6 s; the next read, 0.79 s after the SET, was 3
+
+**What has not been seen.** That SET was sent by net-snmp's ``snmpset``; this
+library's own ``save_config`` has not been run against a real switch. Nobody
+compared the startup configuration or restarted a switch to see that it came
+back with the change. So ``SaveConfigResult.write_verified`` stays ``False`` on
+every result. That the S3300 numbers the group like the GSM7252PS is read off
+those two answers, not off a MIB for that family.
+
+**Why it reads fast at first.** One status read is one net-snmp process, about
+0.2 s on the real switches. The S3300's 2 lasts about half a second, so a read
+every second would often step over all of it and call a real save unconfirmed.
+``SaveConfigTimeouts`` therefore reads back to back (a 0.05 s pause,
+``fast_interval``) for the first ``fast_window`` seconds, about 4 reads a
+second and at most about 40 reads, and once a second (``poll_interval``) after
+that until ``timeout``. ``settle`` stays 3 s: both switches showed the 2 within
+0.15 s of the SET.
 
 What it sends is exactly one SET, ``agentSaveConfig.0 := enable(1)``, to an OID
 typed out in full in ``src/netgear_switch/protocols/snmp/oids.py``. Its

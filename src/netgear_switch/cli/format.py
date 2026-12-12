@@ -259,7 +259,9 @@ def save_config_text(report: dict[str, object]) -> str:
         )
     if not report["write_verified"]:
         lines.append(
-            "note: this write has not been verified against this model's hardware"
+            "note: the SET was accepted on this model's hardware on 2026-12-12 "
+            "(status 3, 2, 3), but this write is not verified: no one compared "
+            "the startup configuration or restarted a switch"
         )
     return "\n".join(lines)
 

@@ -837,7 +837,8 @@ def build_parser() -> argparse.ArgumentParser:
         "save-config",
         parents=[child_gp],
         help="save the running configuration to non-volatile memory "
-        "(SNMP; GSM7252PS and S3300 only; the write is unverified)",
+        "(SNMP; GSM7252PS and S3300 only; accepted by both on 2026-12-12, "
+        "not yet checked by a restart)",
     )
     safety.add_write_args(save_config)
     save_config.set_defaults(func=_cmd_save_config)

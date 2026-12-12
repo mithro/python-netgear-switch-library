@@ -78,7 +78,7 @@ def test_confirmed_save_exits_zero_and_says_confirmed() -> None:
     assert "CONFIRMED" in out
     assert "NOT CONFIRMED" not in out
     assert "SAVING_IN_PROCESS -> SAVING_COMPLETE" in out
-    assert "has not been verified" in out  # the write is unverified: say so
+    assert "this write is not verified" in out  # the write is unverified: say so
 
 
 def test_an_unconfirmed_save_does_not_exit_zero_or_claim_success() -> None:

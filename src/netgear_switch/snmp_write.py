@@ -393,12 +393,35 @@ class SaveConfigTimeouts:
     the request. Then a ``savingComplete`` read after it proves nothing by
     itself, so polling continues this long in case the status is just slow to
     leave 3 and the save is caught running. If it never moves, the result is
-    returned with ``confirmed=False``.
+    returned with ``confirmed=False``. Both real switches showed it from within
+    0.15 s of the SET, so 3 s is a wide margin.
     """
 
     timeout: float = 60.0
+    #: Pause between reads once ``fast_window`` seconds have passed.
     poll_interval: float = 1.0
+    #: Pause between reads during the first ``fast_window`` seconds.
+    fast_interval: float = 0.05
+    fast_window: float = 10.0
     settle: float = 3.0
+
+    def interval_after(self, elapsed: float) -> float:
+        """The pause before the next read, ``elapsed`` seconds after the SET.
+
+        MEASURED on 12 December 2026 (net-snmp ``snmpset``, then the status read
+        about every 0.21 s): the GSM7252PS showed ``savingInProcess`` from 0.13 s
+        after the SET for about 5.8 s; the S3300 showed it in three reads only,
+        about half a second (it was gone by 0.79 s). One read is one net-snmp
+        process and costs about 0.21 s, so a one-second pause between reads
+        (the first version of this) would often step over the S3300's whole
+        ``savingInProcess`` and report a real save as unconfirmed.
+
+        So the first ``fast_window`` seconds -- where every observed
+        ``savingInProcess`` started -- read back to back with a 0.05 s pause
+        (about 4 reads a second, at most ~40 reads), and after that one read a
+        second for the rest of ``timeout``.
+        """
+        return self.fast_interval if elapsed < self.fast_window else self.poll_interval
 
 
 _DEFAULT_SAVE_TIMEOUTS = SaveConfigTimeouts()
@@ -1132,11 +1155,15 @@ class SnmpWriter:
         OIDs are in ``oids.SAVE_CONFIG_OIDS``) -- then polls
         ``agentSaveConfigStatus.0`` until the switch says the save is complete.
 
-        UNVERIFIED WRITE: both OIDs were read on a GSM7252PS and an S3300, but
-        no SET of ``agentSaveConfig`` has ever been issued against any model
-        (``SaveConfigResult.write_verified`` says so). Not force-gated: a save
-        changes nothing the switch is running and cannot strand it; ``force`` is
-        accepted for a uniform writer signature.
+        WRITE NOT FULLY VERIFIED: on 12 December 2026 the same SET, sent by
+        net-snmp's ``snmpset``, was accepted by a GSM7252PS and an S3300 and
+        the status went 3, 2, 3 (``savingInProcess`` for about 5.8 s on the
+        first, about half a second on the second). This method has not been run
+        against a real switch, and nobody compared the startup configuration or
+        restarted a switch (``SaveConfigResult.write_verified`` says so).
+
+        Not force-gated: a save changes nothing the switch is running and
+        cannot strand it; ``force`` is accepted for a uniform writer signature.
 
         A save stores the WHOLE running configuration, including changes other
         people made and have not saved. Save only once the changes you meant to
@@ -1164,22 +1191,24 @@ class SnmpWriter:
             self.client.set(SetVarbind(o.save, oids.SAVE_CONFIG_ENABLE, "i"))
         except SnmpError as exc:
             raise _save_refused(self.model.key, o.save, exc) from exc
+        started = clock()
         watch = _SaveWatch(
             model_key=self.model.key,
             oids_=o,
             before=before,
             timeouts=timeouts,
-            started=clock(),
+            started=started,
         )
         while True:
             try:
                 status = self._read_save_status(o)
             except SnmpError as exc:
                 raise _save_status_unreadable(self.model.key, o.status, exc) from exc
-            result = watch.observe(status, clock())
+            now = clock()
+            result = watch.observe(status, now)
             if result is not None:
                 return result
-            sleep(timeouts.poll_interval)
+            sleep(timeouts.interval_after(now - started))
 
     def set_hostname(self, name: str, *, force: bool = False) -> None:
         """Set the switch's host name via the standard MIB-II ``sysName``.
@@ -1732,22 +1761,24 @@ class AsyncSnmpWriter:
             await self.client.set(SetVarbind(o.save, oids.SAVE_CONFIG_ENABLE, "i"))
         except SnmpError as exc:
             raise _save_refused(self.model.key, o.save, exc) from exc
+        started = clock()
         watch = _SaveWatch(
             model_key=self.model.key,
             oids_=o,
             before=before,
             timeouts=timeouts,
-            started=clock(),
+            started=started,
         )
         while True:
             try:
                 status = await self._read_save_status(o)
             except SnmpError as exc:
                 raise _save_status_unreadable(self.model.key, o.status, exc) from exc
-            result = watch.observe(status, clock())
+            now = clock()
+            result = watch.observe(status, now)
             if result is not None:
                 return result
-            await sleep(timeouts.poll_interval)
+            await sleep(timeouts.interval_after(now - started))
 
     async def set_hostname(self, name: str, *, force: bool = False) -> None:
         """Async twin of ``SnmpWriter.set_hostname`` -- see there."""

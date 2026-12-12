@@ -935,9 +935,12 @@ class SyncSwitch:
         """Save the running configuration to the switch's non-volatile memory.
 
         Served over SNMP on the GSM7252PS and the S3300 only; every other model
-        and backend raises ``UnsupportedCapabilityError``. UNVERIFIED WRITE: the
-        two OIDs were read on those switches, but no SET of the save object has
-        been issued against any model (``SaveConfigResult.write_verified``).
+        and backend raises ``UnsupportedCapabilityError``. WRITE NOT FULLY
+        VERIFIED: on 12 December 2026 the SET (net-snmp ``snmpset``, enable(1))
+        was accepted on a GSM7252PS and an S3300 and the status went 3, 2, 3.
+        Not shown: this function has not been run against a real switch, and
+        nobody compared the startup configuration or restarted a switch
+        (``SaveConfigResult.write_verified`` stays False).
 
         Returns what was OBSERVED. The save status reads "complete" on an idle
         switch, so ``result.confirmed`` is True only when the status was not

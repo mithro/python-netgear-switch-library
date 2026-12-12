@@ -248,8 +248,13 @@ class SaveConfigOids:
 
     * both OIDs were READ on the real switches -- ``save`` answered 2 and
       ``status`` answered 3 on a GSM7252PS (4526.10) and on an S3300 (4526.11);
-    * no SET of ``save`` has ever been issued against any model, so
-      ``write_verified`` is False for both;
+    * on 2026-12-12 a SET of ``save`` = enable(1) (net-snmp ``snmpset``, not
+      this library) was accepted by both, and the status read 3, then 2 (about
+      5.8 s on the GSM7252PS, about 0.6 s in three reads on the S3300), then 3;
+    * not shown: this library's own ``save_config`` has not been run against a
+      real switch, and nobody compared the startup configuration or restarted a
+      switch to see that it came back with the change. So ``write_verified`` is
+      False for both;
     * that the S3300 numbers its group like the GSM7252PS (4526.11 versus
       4526.10) is read off the two answers above, not off a MIB for that family.
     """

@@ -508,9 +508,10 @@ class SaveConfigResult:
     statuses_after: tuple[SaveConfigStatus, ...]
     #: See the class docstring.
     confirmed: bool
-    #: False while no SET of the save object has ever been checked against this
-    #: model's hardware (see ``protocols.snmp.oids.SaveConfigOids``). The OIDs
-    #: themselves were read from the real switches; the write was not tried.
+    #: False until this library's own ``save_config`` has been run against this
+    #: model's hardware and the saved configuration compared (see
+    #: ``protocols.snmp.oids.SaveConfigOids``). On 12 December 2026 a SET by
+    #: net-snmp was accepted by both models and the status went 3, 2, 3.
     write_verified: bool
 
     @property

@@ -815,7 +815,9 @@ def _register_write_tools(mcp, resolver) -> None:  # type: ignore[no-untyped-def
         backend: str | None = None,
     ) -> dict[str, Any]:
         """Save the running configuration to non-volatile memory. SNMP only,
-        on the GSM7252PS and S3300 only; the write is unverified on hardware.
+        on the GSM7252PS and S3300 only; the SET was accepted on both
+        on 2026-12-12 (status 3, 2, 3) but no one restarted a switch to see the
+        saved configuration (write_verified stays false).
         Stores EVERYTHING currently running, including others' unsaved changes.
         Returns what was observed: `confirmed` (and `ok`) is true only when the
         status changed around the request and ended complete. False without an

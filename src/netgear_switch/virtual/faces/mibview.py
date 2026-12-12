@@ -37,6 +37,17 @@ class StateMibView:
         self._entries = entries
         self._oids = [e[0] for e in entries]  # parallel key list for bisect
 
+    def _live(self, entry: _Entry) -> _Entry:
+        """The one value that changes with TIME, not with a write: the save status.
+
+        The view is rebuilt after a write, so a status that goes 3, 2, 3 on its
+        own after a SET (``SaveConfigSim``) is read from the state at each read.
+        """
+        live_oid = self._state.save_status_oid()
+        if live_oid is not None and entry[0] == _oid_to_tuple(live_oid):
+            return (entry[0], entry[1], str(self._state.save_config.status_now()))
+        return entry
+
     def get(self, oid: tuple[int, ...]) -> _Entry | None:
         # Callers MUST check `is_implemented(oid)` first (see faces/snmp.py):
         # this flat bisect has no notion of "this whole subtree is not
@@ -44,7 +55,7 @@ class StateMibView:
         # this exact OID within an implemented subtree" (-> NoSuchInstance).
         i = bisect.bisect_left(self._oids, oid)
         if i < len(self._oids) and self._oids[i] == oid:
-            return self._entries[i]
+            return self._live(self._entries[i])
         return None  # caller maps None -> NoSuchInstance
 
     def get_next(self, oid: tuple[int, ...]) -> _Entry | None:
@@ -55,7 +66,7 @@ class StateMibView:
         # bisect_right -> index of the first OID strictly greater than `oid`.
         i = bisect.bisect_right(self._oids, oid)
         if i < len(self._oids):
-            return self._entries[i]
+            return self._live(self._entries[i])
         return None  # caller maps None -> endOfMibView
 
     def rebuild(self) -> None:

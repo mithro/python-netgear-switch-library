@@ -1,12 +1,14 @@
 """``save_config`` against the virtual switch, over the real SNMP face.
 
-What the virtual switch knows about saving is thin and honest: both OIDs were
-READ on a real GSM7252PS and a real S3300 (2026-12-12; ``agentSaveConfig`` 2,
-``agentSaveConfigStatus`` 3), and no SET has ever been tried on real hardware.
-So the mock's reaction to a SET is its own choice, set through
-``state.save_config`` (``SaveConfigSim``) so each test picks the behaviour it
-is checking: instant completion, a failed save, a save that never finishes, a
-refused SET.
+What the virtual switch knows about saving was observed on 2026-12-12: both
+OIDs were READ on a real GSM7252PS and a real S3300 (``agentSaveConfig`` 2,
+``agentSaveConfigStatus`` 3), and a SET by net-snmp was then accepted by both
+and the status went 3, 2 (5.8 s on the first, about 0.44 s on the second), 3.
+The mock reproduces that over time by default. What the switch does with the
+configuration is the mock's own model, set through ``state.save_config``
+(``SaveConfigSim``) so each test picks the behaviour it is checking: the
+observed window, instant completion, a failed save, a save that never
+finishes, a refused SET.
 
 ``SaveConfigSim`` also tracks saved-versus-running (``unsaved``), which is what
 lets a test show that the SET reached the switch and did something, rather than
@@ -54,7 +56,16 @@ N = SaveConfigStatus.NOT_INITIATED
 
 #: Real sleeps, so keep them tiny; settle=0 because the mock reads 3 on both
 #: sides of an instant save and waiting would only cost time.
-FAST = SaveConfigTimeouts(timeout=0.4, poll_interval=0.02, settle=0.0)
+FAST = SaveConfigTimeouts(
+    timeout=3.0, poll_interval=0.02, fast_interval=0.01, settle=0.6
+)
+NO_WAIT = SaveConfigTimeouts(
+    timeout=3.0, poll_interval=0.02, fast_interval=0.01, settle=0.0
+)
+
+#: A short ``savingInProcess`` window for tests that do not check the real one.
+#: A read through net-snmp costs about 0.2 s, so it must span a few reads.
+SHORT = {"in_process_seconds": 1.0}
 
 MODELS = pytest.mark.parametrize("model_key", sorted(SAVE_OIDS))
 
@@ -134,7 +145,7 @@ def test_the_destructive_neighbours_are_not_writable_on_the_mock(
 
 @MODELS
 def test_save_round_trip_over_snmp(started: Any, model_key: str) -> None:
-    mock = started(model_key)
+    mock = started(model_key, **SHORT)
     writer = writer_for(mock, model_key)
     sim = mock.state.save_config
     assert sim.unsaved is False
@@ -142,18 +153,45 @@ def test_save_round_trip_over_snmp(started: Any, model_key: str) -> None:
     result = writer.save_config(timeouts=FAST)
 
     assert sim.requests == 1  # the SET reached the agent, exactly once
-    # The mock reads 3 before and 3 straight after: the "status 3 proves
-    # nothing" case. The honest answer is "unconfirmed", not an error.
-    assert result.confirmed is False
+    assert result.confirmed is True
+    assert result.in_process_seen is True
     assert result.status_before is C
-    assert result.statuses_after == (C,)
+    assert result.status_after is C
     assert result.model_key == model_key
+    assert sim.unsaved is False
+
+
+@MODELS
+def test_a_save_that_completes_at_once_is_not_confirmed(
+    started: Any, model_key: str
+) -> None:
+    """The "status 3 proves nothing" case: 3 before and 3 straight after.
+
+    The honest answer is "unconfirmed", not an error.
+    """
+    mock = started(model_key, in_process_seconds=0)
+    result = writer_for(mock, model_key).save_config(timeouts=NO_WAIT)
+    assert mock.state.save_config.requests == 1
+    assert result.confirmed is False
+    assert result.statuses_after == (C,)
+
+
+@MODELS
+def test_the_default_save_shows_the_observed_window_over_the_wire(
+    started: Any, model_key: str
+) -> None:
+    """The real durations (0.44 s on the S3300, 5.8 s on the GSM7252PS), read
+    with the default timeouts, by the real client, in real time."""
+    mock = started(model_key)
+    result = writer_for(mock, model_key).save_config()
+    assert result.confirmed is True
+    assert result.statuses_after[-2:] == (S, C)
 
 
 @MODELS
 def test_saved_versus_running(started: Any, model_key: str) -> None:
     """A change is unsaved until save_config, and a later change is unsaved again."""
-    mock = started(model_key)
+    mock = started(model_key, **SHORT)
     writer = writer_for(mock, model_key)
     sim = mock.state.save_config
     assert sim.unsaved is False
@@ -171,7 +209,7 @@ def test_saved_versus_running(started: Any, model_key: str) -> None:
 
 def test_a_save_that_the_mock_shows_in_process_is_confirmed(started: Any) -> None:
     """status_before = notInitiated is the way a status-3 end becomes proof."""
-    mock = started("gsm7252ps", status=1)
+    mock = started("gsm7252ps", status=1, in_process_seconds=0)
     writer = writer_for(mock, "gsm7252ps")
     result = writer.save_config(timeouts=FAST)
     assert result.confirmed is True
@@ -181,7 +219,7 @@ def test_a_save_that_the_mock_shows_in_process_is_confirmed(started: Any) -> Non
 
 @MODELS
 def test_save_round_trip_over_the_async_client(started: Any, model_key: str) -> None:
-    mock = started(model_key)
+    mock = started(model_key, **SHORT)
     client = PysnmpClient(mock.host, mock.community, port=mock.port)
     writer = AsyncSnmpWriter(client, get_model(model_key))
     mock.state.apply_write(oids.vendor_oids(get_model(model_key)).syslog_admin_mode, 1)
@@ -192,6 +230,7 @@ def test_save_round_trip_over_the_async_client(started: Any, model_key: str) -> 
     assert mock.state.save_config.unsaved is False
     assert mock.state.save_config.requests == 1
     assert result.status_after is C
+    assert result.confirmed is True
 
 
 # --- failures, over the wire -------------------------------------------------
@@ -265,17 +304,17 @@ def sync_facade(mock: VirtualSwitch, model_key: str) -> SyncSwitch:
 
 @MODELS
 def test_sync_facade_saves_over_snmp(started: Any, model_key: str) -> None:
-    mock = started(model_key)
+    mock = started(model_key, **SHORT)
     switch = sync_facade(mock, model_key)
     result = switch.save_config(timeouts=FAST)
     assert mock.state.save_config.requests == 1
     assert result.model_key == model_key
-    assert result.write_verified is False  # the write was never tried on hardware
+    assert result.write_verified is False  # this library's save has not run on hardware
 
 
 @MODELS
 def test_async_facade_saves_over_snmp(started: Any, model_key: str) -> None:
-    mock = started(model_key)
+    mock = started(model_key, **SHORT)
     client = PysnmpClient(mock.host, mock.community, port=mock.port)
     switch = AsyncSwitch(
         get_model(model_key),
@@ -311,3 +350,54 @@ def test_a_plus_model_refuses_through_its_default_backend() -> None:
     )
     with pytest.raises(UnsupportedCapabilityError):
         switch.save_config(timeouts=FAST)
+
+
+# --- the timeline, on a fake clock (no sleeping) ------------------------------
+
+
+class FakeClock:
+    def __init__(self) -> None:
+        self.now = 100.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+@pytest.mark.parametrize(
+    ("model_key", "window_end"), [("gsm7252ps", 0.13 + 5.8), ("gsm7228ps", 0.13 + 0.44)]
+)
+def test_the_status_goes_3_2_3_over_time_as_the_real_switches_did(
+    model_key: str, window_end: float
+) -> None:
+    state = getattr(seed, f"seed_{model_key}")()
+    sim = state.save_config
+    clock = sim.clock = FakeClock()  # type: ignore[assignment]
+    status_oid = oids.SAVE_CONFIG_OIDS[model_key].status
+    save_oid = oids.SAVE_CONFIG_OIDS[model_key].save
+    assert sim.status_now() == 3
+    state.apply_write(oids.vendor_oids(get_model(model_key)).syslog_admin_mode, 1)
+    assert sim.unsaved is True
+
+    state.apply_write(save_oid, 1)
+    assert sim.unsaved is True  # not saved until it finishes
+    seen = []
+    for t in (0.0, 0.1, 0.14, 0.4, window_end - 0.01, window_end + 0.01, 30.0):
+        clock.now = 100.0 + t
+        seen.append((t, sim.status_now()))
+    assert [v for _, v in seen] == [3, 3, 2, 2, 2, 3, 3], seen
+    assert state.oid_map()[status_oid] == ("INTEGER", "3")
+    assert sim.unsaved is False
+
+
+def test_a_write_during_the_window_is_not_part_of_the_save() -> None:
+    state = seed.seed_gsm7228ps()
+    sim = state.save_config
+    clock = sim.clock = FakeClock()  # type: ignore[assignment]
+    save_oid = oids.SAVE_CONFIG_OIDS["gsm7228ps"].save
+    state.apply_write(save_oid, 1)
+    clock.now += 0.2
+    assert sim.status_now() == 2
+    state.apply_write(oids.vendor_oids(get_model("gsm7228ps")).syslog_admin_mode, 1)
+    clock.now += 5.0
+    assert sim.status_now() == 3
+    assert sim.unsaved is True  # the write came after the SET

@@ -110,7 +110,7 @@ Saving the configuration
 starts a save to nvram) and ``agentSaveConfigStatus`` (object 11, read-only:
 ``notInitiated(1)``, ``savingInProcess(2)``, ``savingComplete(3)``,
 ``savingFailed(4)``). Both were read on a GSM7252PS (``4526.10``) and an S3300
-(``4526.11``); the SET has not been tried on either. See
+(``4526.11``); on 12 December 2026 a SET of ``enable(1)`` was accepted by both and the status went 3, 2, 3 (see :ref:`saving-the-configuration` for what is still not shown). See
 :ref:`saving-the-configuration` for what the result means.
 
 The group also holds the clear-config, startup-config-erase, factory-defaults

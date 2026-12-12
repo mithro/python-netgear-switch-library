@@ -2,9 +2,10 @@
 
 The two OIDs were READ on a real GSM7252PS and a real S3300 on 2026-12-12
 (``agentSaveConfig`` = 2, ``agentSaveConfigStatus`` = 3 on both). A SET of the
-save object has never been issued against any model, so these tests pin the
-design, not a measured behaviour: what is sent, what the observations are
-allowed to prove, and that every failure is loud.
+save object was accepted by both on 2026-12-12 (sent by net-snmp, not by this
+library) and the status went 3, 2, 3; the tests at the end replay those two
+sequences with their times. The rest pin the design: what is sent, what the
+observations are allowed to prove, and that every failure is loud.
 
 The OIDs below are typed out in full, deliberately NOT derived from the code
 under test. Their neighbours in the same MIB group erase the configuration
@@ -211,8 +212,9 @@ def test_the_save_object_is_never_one_of_its_destructive_neighbours() -> None:
 def test_only_the_two_read_models_have_oids() -> None:
     assert set(oids.SAVE_CONFIG_OIDS) == set(SAVE_MODELS)
     for key, entry in oids.SAVE_CONFIG_OIDS.items():
-        # The write has never been tried on any model. Flip this only with a
-        # recorded live run.
+        # This library's save_config has never run on a real switch and nobody
+        # compared the startup configuration. Flip this only with a recorded
+        # live run that does both.
         assert entry.write_verified is False, key
 
 
@@ -544,3 +546,123 @@ def test_a_non_snmp_backend_of_a_supported_model_says_snmp_only() -> None:
     cap = support("gsm7252ps", Backend.SSH, "save_config")
     assert not cap.supported
     assert "only over SNMP" in cap.reason
+
+
+# --- the two real status sequences (12 December 2026) ------------------------
+#
+# The coordinator saved both switches by hand with net-snmp's snmpset and read
+# the status about every 0.21 s from 2 s before the SET. Times below are seconds
+# after the SET returned:
+#
+#   GSM7252PS  3, then 2 from +0.13 s for about 5.8 s, then 3
+#   S3300      3, then 2 in THREE reads only (first +0.142, last +0.572; the
+#              next read, +0.786, was 3), then 3
+#
+# The S3300 window is the hard case, so it is modelled at its SHORTEST that is
+# consistent with those reads: 2 on [0.142, 0.58) -- 0.44 s long. A read costs
+# 0.21 s (one net-snmp process, measured from the spacing of the log).
+
+READ_COST = 0.21
+REAL_WINDOWS = {"gsm7252ps": (0.13, 5.8), "gsm7228ps": (0.142, 0.58)}
+
+
+class Trace:
+    """A switch whose status follows a timeline on a fake clock.
+
+    The clock moves only when something costs time: a read takes READ_COST, a
+    SET a hundredth of a second, and ``sleep`` the time it is asked for. Nothing
+    really sleeps. A read sees the status at the middle of the read.
+    """
+
+    def __init__(self, model_key: str) -> None:
+        self.window = REAL_WINDOWS[model_key]
+        self.now = 0.0
+        self.set_at: float | None = None
+        self.sets: list[SetVarbind] = []
+        self.get_log: list[list[str]] = []
+        self.set_error = None
+
+    def clock(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+    async def asleep(self, seconds: float) -> None:
+        self.sleep(seconds)
+
+    def answer_get(self, oids_: list[str]) -> list[SnmpRow]:
+        self.get_log.append(list(oids_))
+        status = 3
+        if self.set_at is not None:
+            rel = self.now + READ_COST / 2 - self.set_at
+            if self.window[0] <= rel < self.window[1]:
+                status = 2
+        self.now += READ_COST
+        return [SnmpRow(oids_[0], status, "INTEGER")]
+
+    def record_set(self, vbs: list[SetVarbind]) -> None:
+        self.sets.extend(vbs)
+        self.now += 0.01
+        self.set_at = self.now
+
+
+def run_trace(model_key: str, timeouts: SaveConfigTimeouts, *, is_async: bool) -> Any:
+    trace = Trace(model_key)
+    if is_async:
+        writer = AsyncSnmpWriter(AsyncClient(trace), get_model(model_key))  # type: ignore[arg-type]
+        return asyncio.run(
+            writer.save_config(timeouts=timeouts, sleep=trace.asleep, clock=trace.clock)
+        )
+    writer = SnmpWriter(SyncClient(trace), get_model(model_key))  # type: ignore[arg-type]
+    return writer.save_config(timeouts=timeouts, sleep=trace.sleep, clock=trace.clock)
+
+
+#: The interval the first version shipped with: one read a second, always.
+OLD_INTERVAL = SaveConfigTimeouts(poll_interval=1.0, fast_interval=1.0)
+
+
+@pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+@MODELS_UNDER_TEST
+def test_the_real_status_sequences_are_confirmed_with_default_timeouts(
+    model_key: str, is_async: bool
+) -> None:
+    result = run_trace(model_key, SaveConfigTimeouts(), is_async=is_async)
+    assert result.confirmed is True
+    assert result.in_process_seen is True
+    # the first read lands before the 2 starts: 3, 2, 3
+    assert result.statuses_after == (C, S, C)
+
+
+def test_the_old_interval_misses_the_s3300_and_calls_a_real_save_unconfirmed() -> None:
+    """Why the interval had to change: the S3300's 2 lasts about half a second."""
+    result = run_trace("gsm7228ps", OLD_INTERVAL, is_async=False)
+    assert result.confirmed is False
+    assert result.in_process_seen is False
+
+
+def test_the_old_interval_was_enough_for_the_gsm7252ps() -> None:
+    assert run_trace("gsm7252ps", OLD_INTERVAL, is_async=False).confirmed is True
+
+
+def test_the_default_polls_fast_at_first_then_slowly() -> None:
+    t = SaveConfigTimeouts()
+    assert t.interval_after(0.0) == t.fast_interval
+    assert t.interval_after(t.fast_window - 0.01) == t.fast_interval
+    assert t.interval_after(t.fast_window) == t.poll_interval
+    # One read costs about READ_COST; the whole period must be well under the
+    # S3300's shortest 2 (0.44 s) with room to spare.
+    assert READ_COST + t.fast_interval < 0.44 / 1.5
+
+
+def test_the_fast_phase_ends_and_costs_a_bounded_number_of_reads() -> None:
+    """A switch that never completes: reads are bounded by timeout and interval."""
+    trace = Trace("gsm7252ps")
+    trace.window = (0.0, 1e9)  # stays "in process" forever
+    writer = SnmpWriter(SyncClient(trace), get_model("gsm7252ps"))  # type: ignore[arg-type]
+    t = SaveConfigTimeouts(timeout=30.0)
+    with pytest.raises(WriteVerificationError):
+        writer.save_config(timeouts=t, sleep=trace.sleep, clock=trace.clock)
+    fast = t.fast_window / (READ_COST + t.fast_interval)
+    slow = (30.0 - t.fast_window) / (READ_COST + t.poll_interval)
+    assert len(trace.get_log) <= fast + slow + 4
