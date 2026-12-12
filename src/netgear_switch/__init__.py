@@ -70,6 +70,8 @@ from .errors import (
 )
 from .models import (
     DetectedModel,
+    Event,
+    EventLog,
     IpMode,
     LLDPNeighbor,
     MacEntry,
@@ -149,6 +151,8 @@ __all__ = [  # noqa: RUF022 -- grouped by source module below, not alphabetical
     "PortStats",
     "MgmtIpConfig",
     "Sensor",
+    "Event",
+    "EventLog",
     "SwitchData",
     "DetectedModel",
     # NSDP full-device types (SyncSwitch.nsdp_device()/AsyncSwitch.nsdp_device())

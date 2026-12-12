@@ -55,6 +55,7 @@ __all__ = [
     "backends_for",
     "matrix",
     "operation",
+    "require_supported",
     "support",
 ]
 
@@ -176,6 +177,18 @@ READ_OPERATIONS: tuple[Operation, ...] = (
         # sweep of a live GS110EMX, so it is measured absence, not an unsearched
         # one.
         backends=frozenset({Backend.SNMP, Backend.HTTP}) | _CLI_BACKENDS,
+    ),
+    Operation(
+        "get_event_log",
+        OperationKind.READ,
+        "The switch's own event log (link up/down, PoE, spanning tree)",
+        # SNMP only, and only the two models a capture proves. Both captures
+        # (12 Dec 2026: a GSM7252PS under 4526.10 and an S3300 under 4526.11)
+        # hold the full 256-entry vendor table at <base>.1.1.2. No CLI command
+        # or web page for the event log has been captured, so those backends
+        # refuse by name (CliReader/HttpReader/NsdpReader.get_event_log) until
+        # one is; that is a missing implementation, not a device limit.
+        backends=frozenset({Backend.SNMP}),
     ),
     Operation(
         "nsdp_device",
@@ -484,6 +497,14 @@ def _snmp_support(model: SwitchModel, op: Operation) -> tuple[Support, str]:
             oids.save_config_oids(model)
         except UnsupportedCapabilityError as exc:
             return Support.UNSUPPORTED, str(exc)
+    if op.name == "get_event_log":
+        # The reader's own refusals, so the table and the code cannot drift.
+        from .snmp_read import _NO_VENDOR_EVENT_LOG, _UNPROVEN_EVENT_LOG
+
+        if not oids.has_vendor_oids(model):
+            return Support.UNSUPPORTED, _NO_VENDOR_EVENT_LOG.format(key=model.key)
+        if not model.snmp_event_log:
+            return Support.UNVERIFIED, _UNPROVEN_EVENT_LOG.format(key=model.key)
     if op.name == "create_vlan" and not model.snmp_can_create_vlan:
         # Reuse the writer's own refusal text so the table and the code that
         # enforces it cannot drift apart.
@@ -759,6 +780,25 @@ def support(
     else:
         verdict, reason = _cli_support(m, o)
     return Capability(m.key, backend, o, verdict, reason)
+
+
+def require_supported(
+    model: SwitchModel | str, backend: Backend, op: Operation | str
+) -> None:
+    """Raise ``UnsupportedCapabilityError`` unless ``backend`` serves ``op``.
+
+    For a caller that wants the refusal BEFORE doing other work on that
+    backend (looking a port up, which may ask for a credential the refused
+    backend would need), with the same reason ``support`` reports.
+    """
+    from .errors import UnsupportedCapabilityError
+
+    cap = support(model, backend, op)
+    if not cap.supported:
+        raise UnsupportedCapabilityError(
+            f"model {cap.model_key!r}: the {backend.name} backend cannot serve "
+            f"{cap.operation.name} ({cap.operation.summary}): {cap.reason}"
+        )
 
 
 def backends_for(model: SwitchModel | str) -> tuple[Backend, ...]:

@@ -60,6 +60,7 @@ _OP_TO_COMMAND = {
     "get_hostname": "hostname",
     "set_hostname": "hostname",
     "save_config": "save-config",
+    "get_event_log": "events",
     "get_syslog": "syslog",
     "set_syslog_enabled": "syslog",
     "add_syslog_collector": "syslog",

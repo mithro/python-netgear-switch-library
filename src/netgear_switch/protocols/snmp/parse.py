@@ -3,11 +3,16 @@
 
 from __future__ import annotations
 
+import datetime
+import re
 import string
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
+from ...errors import ConfigError
 from ...models import (
+    Event,
+    EventLog,
     IpMode,
     LLDPNeighbor,
     MacEntry,
@@ -883,6 +888,223 @@ def parse_syslog(
         local_port=_first_int(local_port) or 0,
         servers=servers,
     )
+
+
+#: How many events the switch's own table holds. Both captured switches
+#: (GSM7252PS and S3300, 12 Dec 2026) answered exactly 256 rows with their
+#: totals at 12137 and 3773 -- far past one lap.
+EVENT_LOG_CAPACITY = 256
+
+#: A switch with no clock set stamps its events 1 January 1970 plus its uptime
+#: ("MAY 23 03:47:16 1970" is 142 days 3:47:16 after the start), so the year
+#: runs on to 1971 after 365 days. Any year before this one is such a stamp; from
+#: it on a clock has been set.
+_FIRST_CLOCK_YEAR = 2000
+_EPOCH_1970 = datetime.datetime(1970, 1, 1)
+#: sysUpTime is a 32-bit count of 1/100 s and wraps every 2**32 ticks (~497 days).
+_UPTIME_WRAP_TICKS = 2**32
+#: How far a stamp may be ahead of sysUpTime before it counts as a wrap: the
+#: log's clock and sysUpTime need not agree to the second.
+_STAMP_TOLERANCE_TICKS = 60 * 100
+#: A read that began this close (10 minutes) to the wrap may have crossed it, so
+#: a lower sysUpTime at its end is then not taken for a restart.
+_WRAP_WINDOW_TICKS = 10 * 60 * 100
+
+_EVENT_TIME_RE = re.compile(
+    r"^(?P<mon>[A-Za-z]{3})\s+(?P<day>\d{1,2})\s+"
+    r"(?P<h>\d{2}):(?P<m>\d{2}):(?P<s>\d{2})\s+(?P<year>\d{4})$"
+)
+_MONTHS = {
+    name: number
+    for number, name in enumerate(
+        (
+            "jan",
+            "feb",
+            "mar",
+            "apr",
+            "may",
+            "jun",
+            "jul",
+            "aug",
+            "sep",
+            "oct",
+            "nov",
+            "dec",
+        ),
+        start=1,
+    )
+}
+
+
+def _event_time(text: str, oid_base: str, index: int) -> datetime.datetime:
+    """The switch's ``"Mon DD HH:MM:SS YYYY"`` text as a naive datetime.
+
+    Naive on purpose: the switch states no time zone. Anything else -- a
+    different layout, an unknown month, a day the calendar lacks -- is table
+    drift and raises, rather than being skipped or guessed at.
+    """
+    where = f"{oid_base}.{index}"
+    match = _EVENT_TIME_RE.match(text)
+    month = _MONTHS.get(match["mon"].lower()) if match else None
+    if match is None or month is None:
+        raise SnmpError(f"event time {text!r} at {where} is not 'Mon DD HH:MM:SS YYYY'")
+    try:
+        return datetime.datetime(
+            int(match["year"]),
+            month,
+            int(match["day"]),
+            int(match["h"]),
+            int(match["m"]),
+            int(match["s"]),
+        )
+    except ValueError as exc:
+        raise SnmpError(f"event time {text!r} at {where} is not a real time") from exc
+
+
+def parse_port_name(
+    names: Sequence[SnmpRow], if_types: Sequence[SnmpRow], port: int
+) -> str:
+    """The ifName of physical port ``port`` from an ifName and an ifType walk.
+
+    Raises ``ConfigError`` for a number that is not a physical port of the
+    switch, or one with no name.
+    """
+    from . import oids
+
+    physical = physical_ports(if_types)
+    named = index_str_column(names, oids.IF_NAME)
+    if port not in named or (physical is not None and port not in physical):
+        raise ConfigError(f"port {port} is not a port of this switch")
+    if not named[port]:
+        raise ConfigError(f"port {port} has no interface name on this switch")
+    return named[port]
+
+
+def parse_event_log(
+    total: Sequence[SnmpRow],
+    up_time: Sequence[SnmpRow],
+    times: Sequence[SnmpRow],
+    messages: Sequence[SnmpRow],
+    total_after: Sequence[SnmpRow],
+    up_time_after: Sequence[SnmpRow],
+    *,
+    time_base: str,
+    message_base: str,
+) -> EventLog:
+    """Vendor event-log columns -> ``EventLog``, newest event first.
+
+    The table is a ring of ``EVENT_LOG_CAPACITY`` rows: event number ``n``
+    (counting from 0 since the switch started) lives in row ``n % 256``.
+    MEASURED on both captured switches: the newest event sits at
+    ``(total - 1) % 256`` (GSM7252PS: total 12137, row 104; S3300: total 3773,
+    row 188) and, reading forward from the next row round to it, the times never
+    go back. Events are returned newest first by event number, so events that
+    share a second keep the table's order.
+
+    The walk takes a few seconds, during which a busy switch logs more
+    events, so ``total`` (T0) is read before the walk and ``total_after`` (T1)
+    after it. New events overwrite exactly the rows ``(T0 .. T1-1) % 256`` and
+    nothing else, so every other row held still for the whole walk and its time
+    and message belong together. The result holds the events numbered below T0
+    that were not overwritten -- ``256 - (T1 - T0)`` of them once the ring is
+    full -- and ``EventLog.total`` is T0. Before the first lap the same
+    numbering holds: rows that appeared during the walk are left out. It raises
+    only when nothing trustworthy is left: ``T1 - T0 >= 256`` (every row may
+    have been replaced), ``T1 < T0`` or an uptime that went backwards (the
+    switch restarted or its log was cleared), or a table that lacks a row it
+    should hold or holds one it should not.
+
+    ``age_seconds`` is set only for a stamp of a year before 2000, which is the
+    switch's uptime counted from 1 January 1970 (a switch with no clock set;
+    from 2000 on a clock is set and the age stays ``None``). The switch has been
+    up for ``sysUpTime + k * 2**32/100`` s -- sysUpTime wraps every ~497 days
+    and the GSM7252PS has no counter that does not wrap -- with the smallest
+    ``k`` that is not before the newest such stamp, allowing 60 s for the log's
+    clock and sysUpTime to differ. The age is that uptime minus the stamp, and 0
+    for a stamp up to 60 s ahead. ``sysUpTime`` is the one read just BEFORE the
+    walk. A restart between the walks is caught by the total going down, or by
+    sysUpTime going down (when the read did not begin within 10 minutes of the
+    wrap). Still possible: a switch that had been up for less time than the read
+    took, or a restart within 10 minutes of a wrap, can go unseen. An age that
+    cannot be worked out is ``None``, never an error.
+
+    The one case this cannot see: when the switch has logged nothing since
+    sysUpTime last wrapped, no stamp shows the wrap and every age is too small by
+    a multiple of ~497 days (42949673 s).
+    """
+    t0 = _first_int(total)
+    t1 = _first_int(total_after)
+    ticks = _first_int(up_time)
+    ticks_after = _first_int(up_time_after)
+    if t0 is None or t0 < 0 or t1 is None:
+        raise SnmpError(
+            f"event log total is not a count: {[r.value for r in total]!r}, "
+            f"then {[r.value for r in total_after]!r}"
+        )
+    if ticks is None or ticks < 0 or ticks_after is None or ticks_after < 0:
+        raise SnmpError(
+            f"sysUpTime is not a tick count: {[r.value for r in up_time]!r}, "
+            f"then {[r.value for r in up_time_after]!r}"
+        )
+    if t1 < t0:
+        # Only the total going down proves it: sysUpTime also goes down when it
+        # wraps, which is not a restart.
+        raise SnmpError(
+            f"the switch restarted or its event log was cleared during the read "
+            f"(total {t0}, then {t1})"
+        )
+    if ticks_after < ticks and ticks < _UPTIME_WRAP_TICKS - _WRAP_WINDOW_TICKS:
+        # sysUpTime went down although the total did not, and the start was too
+        # far from the 32-bit wrap for that to be one: the switch restarted
+        # between the walks, so old times may sit beside new messages.
+        raise SnmpError(
+            f"the switch restarted during the read (sysUpTime {ticks}, then "
+            f"{ticks_after}; total {t0}, then {t1})"
+        )
+    if t1 - t0 >= EVENT_LOG_CAPACITY:
+        raise SnmpError(
+            f"{t1 - t0} events were logged while the event log was read (total "
+            f"{t0}, then {t1}), enough to have replaced every row"
+        )
+    time_text = index_str_column(times, time_base)
+    message_text = index_str_column(messages, message_base)
+    # Events still in their rows when the walk ended, newest first.
+    kept = range(t0 - 1, max(0, t1 - EVENT_LOG_CAPACITY) - 1, -1)
+    rows = [n % EVENT_LOG_CAPACITY for n in kept]
+    # Rows this read may legitimately hold besides those: the ones events
+    # logged during the walk wrote to.
+    moved = {n % EVENT_LOG_CAPACITY for n in range(t0, t1)}
+    for name, column in (("time", time_text), ("message", message_text)):
+        missing = [r for r in rows if r not in column]
+        extra = set(column) - set(rows) - moved
+        if missing or extra:
+            raise SnmpError(
+                f"event log {name} column does not match its total: the switch "
+                f"counts {t0} events (then {t1}), so rows {sorted(missing)[:5]} "
+                f"are missing and rows {sorted(extra)[:5]} should not exist"
+            )
+    parsed = [
+        (row, time_text[row], _event_time(time_text[row], time_base, row))
+        for row in rows
+    ]
+    # Stamps that count from the switch's start (no clock set), in ticks.
+    stamps = [
+        int((when - _EPOCH_1970).total_seconds()) * 100
+        for _row, _text, when in parsed
+        if when >= _EPOCH_1970 and when.year < _FIRST_CLOCK_YEAR
+    ]
+    up_ticks = ticks
+    if stamps:
+        lap = -(-(max(stamps) - _STAMP_TOLERANCE_TICKS - ticks) // _UPTIME_WRAP_TICKS)
+        up_ticks = ticks + max(0, lap) * _UPTIME_WRAP_TICKS
+    events: list[Event] = []
+    for row, text, when in parsed:
+        age: int | None = None
+        if when >= _EPOCH_1970 and when.year < _FIRST_CLOCK_YEAR:
+            stamp = int((when - _EPOCH_1970).total_seconds()) * 100
+            age = max(0, up_ticks - stamp) // 100
+        events.append(Event(message=message_text[row], time_text=text, age_seconds=age))
+    return EventLog(total=t0, events=tuple(events))
 
 
 def parse_mgmt_ip(

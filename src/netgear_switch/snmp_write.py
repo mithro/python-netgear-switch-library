@@ -418,7 +418,7 @@ class SaveConfigTimeouts:
 
         So the first ``fast_window`` seconds -- where every observed
         ``savingInProcess`` started -- read back to back with a 0.05 s pause
-        (about 4 reads a second, at most ~40 reads), and after that one read a
+        (about 4 reads a second with the net-snmp programs), and after that one read a
         second for the rest of ``timeout``.
         """
         return self.fast_interval if elapsed < self.fast_window else self.poll_interval

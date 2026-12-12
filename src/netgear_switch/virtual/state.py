@@ -335,7 +335,7 @@ class SaveConfigSim:
     status: int = 3
     status_on_save: int = 3
     refuse: bool = False
-    #: Seconds from the SET to the first 2 (observed: 0.13 and 0.14).
+    #: Seconds from the SET to the first 2. The real switches took 0.13 and 0.14.
     in_process_delay: float = 0.13
     #: How long the status reads 2; None = the observed time for the model.
     in_process_seconds: float | None = None
@@ -383,6 +383,39 @@ class SaveConfigSim:
         """True while some accepted write has not been saved."""
         self.status_now()  # a save whose time is up counts as done
         return self.running_generation != self.saved_generation
+
+
+@dataclass
+class EventLogSim:
+    """The switch's own event log, as the vendor ``<base>.1.1.2`` subtree holds it.
+
+    ``rows`` is the table in INDEX order (row ``i`` is index ``i``), exactly as
+    the agent publishes it -- NOT sorted by time. The real switch writes the
+    indices round and round, so the mock must not hand the reader the events
+    already in order; ordering them is the reader's job. SEEDED from captures
+    (see ``virtual/event_logs.py``), never computed.
+
+    ``up_time_ticks`` is the ``sysUpTime`` read in the same capture: a switch
+    with no clock set counts its event times from that start, so the two values
+    only make sense together.
+    """
+
+    total: int
+    unviewed: int
+    up_time_ticks: int
+    rows: list[tuple[str, str]]
+
+    def append(self, time_text: str, message: str, *, capacity: int = 256) -> None:
+        """Log one more event the way the switch does: event number ``total``
+        goes to row ``total % capacity``, overwriting the oldest once the ring
+        is full. Lets a test log an event in the middle of a walk."""
+        row = self.total % capacity
+        if row == len(self.rows):
+            self.rows.append((time_text, message))
+        else:
+            self.rows[row] = (time_text, message)
+        self.total += 1
+        self.unviewed += 1
 
 
 @dataclass
@@ -626,6 +659,10 @@ class VirtualSwitchState:
     #: models in ``oids.SAVE_CONFIG_OIDS`` (the only ones whose agent was read
     #: answering those objects).
     save_config: SaveConfigSim = field(default_factory=SaveConfigSim)
+    #: The switch's own event log, plus the ``sysUpTime`` it is read against.
+    #: ``None`` for a model with no capture of the table: it then serves neither,
+    #: so the mock claims no more than the captures prove.
+    event_log: EventLogSim | None = None
     #: Local login accounts, as userManagement.html lists them. Empty for a
     #: model whose UI has no such page located, so its HTTP face 404s that URL
     #: exactly as the real switch does.
@@ -1023,6 +1060,18 @@ class VirtualSwitchState:
             # A snapshot of the moment; reads of this OID go through
             # ``save_status_oid`` / ``SaveConfigSim.status_now`` (faces/mibview.py).
             m[save_oids.status] = ("INTEGER", str(self.save_config.status_now()))
+
+        # The switch's own event log, under <vendor base>.1.1.2, with the
+        # sysUpTime it is read against. Only for a model with a captured table.
+        if v is not None and self.event_log is not None:
+            log = self.event_log
+            m[oids.SYS_UP_TIME] = ("TimeTicks", str(log.up_time_ticks))
+            m[v.event_log_total] = ("INTEGER", str(log.total))
+            m[f"{v.base}.1.1.2.3.0"] = ("INTEGER", str(log.unviewed))
+            for i, (time_text, message) in enumerate(log.rows):
+                m[f"{v.base}.1.1.2.4.1.1.{i}"] = ("INTEGER", str(i))
+                m[f"{v.event_log_time}.{i}"] = ("OCTETSTR", time_text)
+                m[f"{v.event_log_message}.{i}"] = ("OCTETSTR", message)
 
         for port, sim in self.ports.items():
             m[f"{oids.IF_ADMIN_STATUS}.{port}"] = ("INTEGER", "1" if sim.admin else "2")

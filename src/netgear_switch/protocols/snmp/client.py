@@ -57,7 +57,9 @@ class SnmpClient(Protocol):
 
     def get(self, oids: list[str]) -> list[SnmpRow]: ...
 
-    def walk(self, base_oid: str) -> list[SnmpRow]: ...
+    def walk(
+        self, base_oid: str, *, max_repetitions: int | None = None
+    ) -> list[SnmpRow]: ...
 
 
 class AsyncSnmpClient(Protocol):
@@ -65,7 +67,9 @@ class AsyncSnmpClient(Protocol):
 
     async def get(self, oids: list[str]) -> list[SnmpRow]: ...
 
-    async def walk(self, base_oid: str) -> list[SnmpRow]: ...
+    async def walk(
+        self, base_oid: str, *, max_repetitions: int | None = None
+    ) -> list[SnmpRow]: ...
 
 
 class SnmpWriteClient(SnmpClient, Protocol):

@@ -141,7 +141,7 @@ by both, and the status, read about every 0.2 s, went ``savingComplete`` (3),
      - about 5.8 s
    * - S3300
      - about 0.14 s after the SET
-     - three reads, about 0.6 s; the next read, 0.79 s after the SET, was 3
+     - three reads, so 0.4 to 0.9 s; the next read, 0.79 s after the SET, was 3
 
 **What has not been seen.** That SET was sent by net-snmp's ``snmpset``; this
 library's own ``save_config`` has not been run against a real switch. Nobody
@@ -155,7 +155,7 @@ those two answers, not off a MIB for that family.
 every second would often step over all of it and call a real save unconfirmed.
 ``SaveConfigTimeouts`` therefore reads back to back (a 0.05 s pause,
 ``fast_interval``) for the first ``fast_window`` seconds, about 4 reads a
-second and at most about 40 reads, and once a second (``poll_interval``) after
+second with the net-snmp programs, and once a second (``poll_interval``) after
 that until ``timeout``. ``settle`` stays 3 s: both switches showed the 2 within
 0.15 s of the SET.
 

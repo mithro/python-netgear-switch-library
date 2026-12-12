@@ -151,6 +151,7 @@ if TYPE_CHECKING:
     from .config import SwitchConfig
     from .models import (
         DetectedModel,
+        EventLog,
         LLDPNeighbor,
         MacEntry,
         MgmtIpConfig,
@@ -565,6 +566,49 @@ class SyncSwitch:
         collectors configured.
         """
         return self._read(lambda r: r.get_syslog(), backend)
+
+    def _event_log_port_name(self, port: int, backend: Backend | None = None) -> str:
+        """The switch's name for ``port``, as event-log messages spell it: one
+        narrow read over the same backend, not ``get_ports``. Private: a helper
+        for the CLI and the MCP tool, not an operation."""
+
+        def read(r: object) -> str:
+            if not isinstance(r, SnmpReader):
+                raise UnsupportedCapabilityError(
+                    "only the SNMP backend reads the event log, so only it names "
+                    "a port for it"
+                )
+            return r.get_port_name(port)
+
+        return self._read(read, backend)
+
+    def get_event_log(self, *, backend: Backend | None = None) -> EventLog:
+        """The switch's own event log, newest event first.
+
+        Link up/down, PoE power and spanning-tree events from the last 256 the
+        switch keeps -- what ``get_syslog`` does NOT give, which is only where
+        the switch sends its log. Served over SNMP, for the GSM7252PS and the
+        S3300 (the two models a capture proves); other models refuse by name.
+
+        ``Event.age_seconds`` is set only for a switch with no clock set (its
+        log counts from 1 January 1970 at its start); otherwise it is ``None``
+        and ``Event.time_text`` is the switch's own text, in an unstated zone.
+        The read walks 256 rows and takes about 5 s.
+        """
+        requested = backend or self.backend
+        chosen = self.resolve_backend(requested)
+        if chosen is not Backend.SNMP:
+            # Said before the backend's reader is built, so a backend that
+            # would first ask for a credential (HTTP's password) never does.
+            raise self._cannot_serve(
+                chosen,
+                requested,
+                UnsupportedCapabilityError(
+                    "this backend cannot serve the event log "
+                    "(it is read over SNMP only)"
+                ),
+            )
+        return self._read(lambda r: r.get_event_log(), backend)
 
     def get_users(self, *, backend: Backend | None = None) -> list[SwitchUser]:
         """The switch's local login accounts.

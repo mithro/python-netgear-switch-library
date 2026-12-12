@@ -10,6 +10,7 @@ state capture, and the mock switch daemons.
    ngsw --host 10.1.5.22 --model gsm7252ps --community public ports
    ngsw --switch core vlans --json
    ngsw --switch core --backend http vlans
+   ngsw --switch core events --port 14 --limit 20     # the switch's own event log
 
 Selecting a switch
 ------------------

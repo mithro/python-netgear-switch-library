@@ -16,6 +16,7 @@ if TYPE_CHECKING:
 
     from netgear_switch.models import (
         DetectedModel,
+        EventLog,
         LLDPNeighbor,
         MacEntry,
         MgmtIpConfig,
@@ -305,6 +306,27 @@ def syslog_text(cfg: SyslogConfig) -> str:
         [[s.host, str(s.port), str(s.severity), str(s.active)] for s in cfg.servers],
     )
     return "\n".join([*head, "collectors:", rows])
+
+
+def event_log_text(log: EventLog) -> str:
+    """The event log, newest first. ``age`` is blank (``-``) where the switch's
+    own time text cannot be turned into an age; the text is shown as it stands.
+    """
+    head = f"events logged since the switch started: {log.total}"
+    if not log.events:
+        return "\n".join([head, "no events"])
+    rows = _table(
+        ["age (s)", "time (as the switch states it)", "event"],
+        [
+            [
+                "-" if e.age_seconds is None else str(e.age_seconds),
+                e.time_text,
+                e.message.rstrip(),
+            ]
+            for e in log.events
+        ],
+    )
+    return "\n".join([head, rows])
 
 
 def snapshot_text(data: SwitchData) -> str:

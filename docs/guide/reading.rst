@@ -71,10 +71,95 @@ The operations
      - :py:obj:`~netgear_switch.models.SyslogConfig`
      - Whether remote logging is on, the local source port, and the configured
        collectors.
+   * - :py:obj:`~netgear_switch.sync_api.SyncSwitch.get_event_log`
+     - :py:obj:`~netgear_switch.models.EventLog`
+     - The switch's own log of its last 256 events (link up/down, PoE power,
+       spanning tree), **newest first**, with the total since it started.
+       Not ``get_syslog``, which says only where the switch *sends* its log.
+       SNMP only, and only for the GSM7252PS and S3300, the two models a
+       capture proves; a read takes about 5 s. Each
+       :py:obj:`~netgear_switch.models.Event` keeps the switch's time text as
+       it stands and gives ``age_seconds`` only for a switch with no clock set
+       (see below).
 
 Not every model serves every one of these on every backend.
 :doc:`../models/support` has the complete grid, and
 `netgear_switch.capabilities.support` answers the question in code.
+
+The event log
+-------------
+
+The switch keeps its last 256 events in a ring. The table's index is *not* the
+order of the events: the switch writes index 0, 1, 2 ... 255 and then starts
+again at 0, so the newest event is at ``(total - 1) % 256``. Both captured
+switches (12 December 2026) agree: the GSM7252PS, with 12137 events logged, has
+its newest row at index 104, and the S3300, with 3773, at index 188; reading
+forward from the next index round to that one the times never go back.
+``get_event_log`` walks the indices down from the newest, wrapping, so the list
+is newest first, and events of the same second come newest first too, which is
+the reverse of the table's order.
+
+``Event.time_text`` is the switch's own text, never converted. What it means
+depends on the switch:
+
+* **No clock set** (the GSM7252PS in the capture). The switch counts from
+  1 January 1970 at its start, so ``MAY 23 03:47:16 1970`` is 142 days 3:47:16
+  after the start. For these ``age_seconds`` is the uptime minus that count
+  (see below for long uptimes).
+* **Clock set** (the S3300 in the capture, ``Dec 12 02:25:46 2026``). The text
+  is a wall-clock time in a zone the switch does not state, and the switch
+  publishes no clock to compare it with, so ``age_seconds`` is ``None``. The
+  capture cannot say whether its text is UTC or local time: its newest event
+  is 1 h 07 m before the read if the text is UTC and 11 h 37 m before it if the
+  text is local.
+
+``Event.message`` is also the firmware's own: padding is kept
+(``"PoE: 1/g14     power down"``). A message names a port by its interface
+name, which differs between models (``1/0/12`` on a GSM7252PS, ``1/g14`` and
+``1/xg51`` on an S3300); the CLI and MCP ``port`` option takes a port *number*
+and looks the name up on the switch, then matches it as a whole word, so
+``1/0/1`` does not match ``1/0/12``.
+
+A read takes about 5 s, and 9 to 20 s with ``port``, whose name has to be looked
+up first (a GSM7252PS and an S3300, 12 December 2026). A busy switch logs events
+meanwhile. The
+total is read before the walk (T0) and after it (T1). New events overwrite
+exactly the rows ``(T0 .. T1-1) % 256`` and no others, so every other row held
+still and its time and message belong together. The result is the events
+numbered below T0 that were not overwritten (``256 - (T1 - T0)`` of them once
+the ring is full), newest first, and ``total`` is T0. It raises only when
+nothing trustworthy is left: ``T1 - T0 >= 256``, or ``T1 < T0`` (the switch
+restarted or its log was cleared), or ``sysUpTime`` is lower at the end than at
+the start although the total did not go down (a restart between the walks),
+unless the read began within 10 minutes of the 497-day wrap, when that is just
+the wrap. What stays possible: a restart of a switch that had been up for less
+time than the read took, or one within 10 minutes of a wrap, can go unseen.
+
+``age_seconds`` is relative to the ``sysUpTime`` read just before the walk. A
+switch with no clock stamps 1970 plus its uptime, so after 365 days the stamps
+say 1971: any stamp of a year before 2000 counts from the switch's start, and
+from 2000 on a clock is set and the age is ``None``. ``sysUpTime`` wraps every
+497 days (2\ :sup:`32` hundredths of a second) and the GSM7252PS has no counter
+that does not wrap, so the uptime is taken as ``sysUpTime + k * 497 days`` with
+the smallest ``k`` that is not before the newest such stamp. The log's clock and
+``sysUpTime`` may differ a little: a stamp up to 60 s ahead gives age 0, and a
+stamp further ahead counts as a wrap. An age that cannot be worked out is
+``None``, never an error.
+
+One case cannot be seen: when the switch has logged nothing since the last wrap,
+no stamp shows it and every age is too small by a multiple of 497 days.
+
+``port`` takes a port number. The name the switch uses for it is read from the
+switch and matched as a whole word in the message: port 1 (``1/0/1``)
+does not match ``1/0/10``, and ``1/g14`` does not match ``1/g4``. An uplink
+such as ``1/xg51`` selects every message that names it, which on the captured
+S3300 means the spanning-tree topology changes *received on* that port as well
+as its link and PoE events.
+
+Other failures raise ``SnmpError``: a table that lacks a row it should hold or
+holds one it should not, and a time text of any other form. Other models refuse
+by name: the M4300s share the GSM7252PS's vendor subtree but have no capture
+(``UNVERIFIED``), and the GS728TPP has no vendor subtree at all.
 
 Absent data is ``None``, never a substitute
 -------------------------------------------

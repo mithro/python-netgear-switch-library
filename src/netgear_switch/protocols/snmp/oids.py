@@ -41,6 +41,10 @@ SYS_OBJECT_ID = "1.3.6.1.2.1.1.2.0"  # sysObjectID: read-only signal, unused
 # no hostname at all. sysName tracks `show hosts`, which is therefore what the
 # CLI reader parses so that the two backends cannot disagree.
 SYS_NAME = "1.3.6.1.2.1.1.5.0"
+# sysUpTime (TimeTicks, 1/100 s). Read by the event log: a switch with no clock
+# stamps its events as a count from 1 January 1970 at its own start, so the age
+# of an event is sysUpTime minus that count.
+SYS_UP_TIME = "1.3.6.1.2.1.1.3.0"
 IF_TYPE = "1.3.6.1.2.1.2.2.1.3"  # ifType (6=ethernetCsmacd=physical)
 IF_ADMIN_STATUS = "1.3.6.1.2.1.2.2.1.7"  # ifAdminStatus (1=up,2=down)
 IF_OPER_STATUS = "1.3.6.1.2.1.2.2.1.8"  # ifOperStatus  (1=up,2=down)
@@ -214,6 +218,21 @@ class VendorOids:
     enabled", and the console column reads 2 while it says "Console Logging :
     disabled". The console severity column independently reads 3 against a CLI
     "error", matching the same syslog scale."""
+    event_log_total: str
+    event_log_time: str
+    event_log_message: str
+    """The switch's own event log (link up/down, PoE power, spanning tree), at
+    ``<base>.1.1.2`` on both vendor families: ``.1.0`` the events logged since
+    the switch started, ``.4.1.<column>.<index>`` the table of the last 256 --
+    column 1 the index, 2 the time text, 3 the message. The scalar ``.3.0``
+    (events since the log was last viewed) is a different, stateful question and
+    is not read.
+
+    Read off two captures taken 12 December 2026 (committed as
+    ``tests/fixtures/snmp/gsm7252ps_event_log.txt`` and
+    ``gsm7228ps_event_log.txt``): a GSM7252PS under 4526.10 and an S3300 under
+    4526.11. No other model has a capture, so ``SwitchModel.snmp_event_log``
+    is set on those two alone."""
     mgmt_write_addr_unverified: str
     mgmt_write_netmask_unverified: str
     mgmt_write_gateway_unverified: str
@@ -250,7 +269,7 @@ class SaveConfigOids:
       ``status`` answered 3 on a GSM7252PS (4526.10) and on an S3300 (4526.11);
     * on 2026-12-12 a SET of ``save`` = enable(1) (net-snmp ``snmpset``, not
       this library) was accepted by both, and the status read 3, then 2 (about
-      5.8 s on the GSM7252PS, about 0.6 s in three reads on the S3300), then 3;
+      5.8 s on the GSM7252PS, 0.4 to 0.9 s (three reads) on the S3300), then 3;
     * not shown: this library's own ``save_config`` has not been run against a
       real switch, and nobody compared the startup configuration or restarted a
       switch to see that it came back with the change. So ``write_verified`` is
@@ -395,6 +414,9 @@ def vendor_oids(model: SwitchModel) -> VendorOids:
         syslog_host_port=f"{base}.14.1.4.5.1.4",
         syslog_host_severity=f"{base}.14.1.4.5.1.5",
         syslog_host_status=f"{base}.14.1.4.5.1.7",
+        event_log_total=f"{base}.1.1.2.1.0",
+        event_log_time=f"{base}.1.1.2.4.1.2",
+        event_log_message=f"{base}.1.1.2.4.1.3",
         mgmt_write_addr_unverified=f"{base}.98.1",
         mgmt_write_netmask_unverified=f"{base}.98.2",
         mgmt_write_gateway_unverified=f"{base}.98.3",

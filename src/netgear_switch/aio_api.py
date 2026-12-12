@@ -89,6 +89,7 @@ if TYPE_CHECKING:
     from .config import SwitchConfig
     from .models import (
         DetectedModel,
+        EventLog,
         LLDPNeighbor,
         MacEntry,
         MgmtIpConfig,
@@ -455,6 +456,40 @@ class AsyncSwitch:
     async def get_syslog(self, *, backend: Backend | None = None) -> SyslogConfig:
         """Async twin of ``SyncSwitch.get_syslog`` -- see there."""
         return await self._read(lambda r: r.get_syslog(), backend)
+
+    async def _event_log_port_name(
+        self, port: int, backend: Backend | None = None
+    ) -> str:
+        """The switch's name for ``port``, as event-log messages spell it: one
+        narrow read over the same backend, not ``get_ports``. Private: a helper
+        for the CLI and the MCP tool, not an operation."""
+
+        async def read(r: object) -> str:
+            if not isinstance(r, AsyncSnmpReader):
+                raise UnsupportedCapabilityError(
+                    "only the SNMP backend reads the event log, so only it names "
+                    "a port for it"
+                )
+            return await r.get_port_name(port)
+
+        return await self._read(read, backend)
+
+    async def get_event_log(self, *, backend: Backend | None = None) -> EventLog:
+        """Async twin of ``SyncSwitch.get_event_log`` -- see there."""
+        requested = backend or self.backend
+        chosen = self.resolve_backend(requested)
+        if chosen is not Backend.SNMP:
+            # Said before the backend's reader is built, so a backend that
+            # would first ask for a credential (HTTP's password) never does.
+            raise self._cannot_serve(
+                chosen,
+                requested,
+                UnsupportedCapabilityError(
+                    "this backend cannot serve the event log "
+                    "(it is read over SNMP only)"
+                ),
+            )
+        return await self._read(lambda r: r.get_event_log(), backend)
 
     async def get_users(self, *, backend: Backend | None = None) -> list[SwitchUser]:
         """Async twin of ``SyncSwitch.get_users``.

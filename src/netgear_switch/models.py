@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import enum
+import re
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TYPE_CHECKING
@@ -523,6 +524,65 @@ class SaveConfigResult:
     def in_process_seen(self) -> bool:
         """Was ``SAVING_IN_PROCESS`` ever observed after the request?"""
         return SaveConfigStatus.SAVING_IN_PROCESS in self.statuses_after
+
+
+@dataclass(frozen=True)
+class Event:
+    """One entry of the switch's own event log (link up/down, PoE, spanning tree).
+
+    Distinct from the remote-logging configuration (``SyslogConfig``): this is
+    what the switch itself remembers, not where it sends its log.
+    """
+
+    #: The event text exactly as the switch holds it, e.g. ``"Link Down: 1/0/12"``.
+    #: Trailing and inner padding is the firmware's own and is kept.
+    message: str
+    #: The switch's time text exactly as it stands, e.g. ``"Dec 10 18:38:17 2026"``.
+    #: Its time zone is not stated by the switch, so it is never converted.
+    time_text: str
+    #: Whole seconds between this event and the switch's ``sysUpTime`` read just
+    #: BEFORE the table was walked, or ``None`` when that cannot be computed. It
+    #: can be computed only on a switch with no clock set, which stamps an event
+    #: 1 January 1970 plus its uptime (so the year runs on to 1971 after 365
+    #: days); from the year 2000 on a clock is set, the text is a wall-clock time
+    #: in an unstated zone, and this stays ``None``. sysUpTime wraps every ~497
+    #: days, so the uptime is sysUpTime plus the whole number of wraps the newest
+    #: stamp shows; a stamp up to 60 s ahead of it gives 0. The one case that
+    #: cannot be seen: with nothing logged since the last wrap, every age is too
+    #: small by a multiple of ~497 days.
+    age_seconds: int | None
+
+
+@dataclass(frozen=True)
+class EventLog:
+    """The switch's event log, newest event first.
+
+    Events of the same second come newest first too: the reverse of the order
+    the switch's table holds them in.
+    """
+
+    #: Events logged since the switch started, read before the table was
+    #: walked. More than ``len(events)`` once the 256-entry table has wrapped,
+    #: and by the number of rows overwritten during a walk on a busy switch.
+    total: int
+    events: tuple[Event, ...]
+
+    def for_port(self, port_name: str) -> EventLog:
+        """The events whose message names ``port_name`` (an ifName such as
+        ``"1/0/12"`` or ``"1/g14"``) as a whole word, so ``1/0/1`` does not
+        match ``1/0/12``. ``total`` is kept: it describes the switch, not the
+        selection."""
+        pattern = re.compile(rf"(?<![\w/]){re.escape(port_name)}(?![\w/])")
+        return EventLog(
+            total=self.total,
+            events=tuple(e for e in self.events if pattern.search(e.message)),
+        )
+
+    def newest(self, limit: int) -> EventLog:
+        """At most the ``limit`` newest events (``limit`` must be positive)."""
+        if limit < 1:
+            raise ValueError(f"event limit must be at least 1, not {limit}")
+        return EventLog(total=self.total, events=self.events[:limit])
 
 
 @dataclass(frozen=True)
