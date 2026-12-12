@@ -23,6 +23,11 @@ Each option also has an environment form, ``NGSW_MCP_TRANSPORT``,
 service unit can set them once and keep ``ExecStart=ngsw-mcp``. An invalid
 transport or port — from either tier — is rejected at start-up.
 
+The HTTP transport has no login, and the server does not check the ``Host``
+header when it listens on an address other than loopback: whoever reaches the
+port can use every tool. Keep it on ``127.0.0.1`` (the default), above all with
+writes enabled.
+
 Configuring a client
 --------------------
 

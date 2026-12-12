@@ -611,6 +611,35 @@ def test_the_client_is_told_which_switch_is_unknown(tmp_path) -> None:
     )
 
 
+def test_the_client_is_told_why_the_inventory_cannot_be_read(tmp_path) -> None:
+    srv = mod.build_server(env={})
+    args = {"switch": "core", "config": str(tmp_path / "none.toml")}
+    assert "none.toml" in _client_text(srv, "get_ports", args)
+    broken = tmp_path / "broken.toml"
+    broken.write_text('[switches.core.snmp]\ncommunity = "SECRETCOMM\n')
+    text = _client_text(srv, "get_ports", {"switch": "core", "config": str(broken)})
+    assert "not valid TOML" in text
+    assert "SECRETCOMM" not in text
+
+
+def test_an_error_text_never_holds_a_credential(tmp_path) -> None:
+    inv = tmp_path / "inv.toml"
+    inv.write_text(
+        '[switches.core]\nmodel = "nosuchmodel"\nhost = "10.1.5.20"\n'
+        '[switches.core.snmp]\ncommunity = "SECRETCOMM"\n'
+        'write_community = "SECRETWRITE"\n'
+        '[switches.plus]\nmodel = "gs110emx"\nhost = "10.1.5.25"\n'
+        '[switches.plus.snmp]\ncommunity = "SECRETCOMM"\n'
+    )
+    srv = mod.build_server(env={"NGSW_INVENTORY": str(inv)})
+    texts = [
+        _client_text(srv, "get_ports", {"switch": "core"}),
+        _client_text(srv, "get_ports", {"switch": "plus", "backend": "x"}),
+    ]
+    assert "nosuchmodel" in texts[0]
+    assert not [t for t in texts if "SECRET" in t]
+
+
 def test_get_device_returns_the_nsdp_record(monkeypatch) -> None:
     def fake_resolve(_ns, *, env=None, prompt=None):  # type: ignore[no-untyped-def]
         return SyncSwitch(get_model("gs110emx"), "10.1.5.25", nsdp_client=_CannedNsdp())

@@ -180,10 +180,11 @@ def _sdk_server(  # type: ignore[no-untyped-def]
     ``run()``; SDK 1 takes it in the constructor. Both are in use: PyPI and
     Debian sid serve 2, existing installs have 1.
 
-    On both, a library error that a tool raises (an unknown switch, a bad
-    ``backend``) is re-raised as the SDK's ``ToolError``: SDK 2 shows the client
-    only the text of a ``ToolError`` and replaces any other exception's text
-    with "Error executing tool <name>", which would hide what to correct.
+    On both, an error the caller can correct (a library error such as an unknown
+    switch or a bad ``backend``; an inventory that cannot be read or parsed) is
+    re-raised as the SDK's ``ToolError``: SDK 2 shows the client only the text of
+    a ``ToolError`` and replaces any other exception's text with "Error executing
+    tool <name>", which would hide what to correct.
     """
     bind: dict[str, Any] = {}
     if host is not None:
@@ -212,8 +213,12 @@ def _sdk_server(  # type: ignore[no-untyped-def]
                 def call(*a, **kw):  # type: ignore[no-untyped-def]
                     try:
                         return fn(*a, **kw)
-                    except NetgearSwitchError as exc:
+                    except (NetgearSwitchError, OSError) as exc:
                         raise ToolError(str(exc)) from exc
+                    except tomllib.TOMLDecodeError as exc:
+                        raise ToolError(
+                            f"the inventory is not valid TOML: {exc}"
+                        ) from exc
 
                 register(call)
                 return fn
