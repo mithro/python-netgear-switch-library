@@ -29,7 +29,7 @@ class MeasuredEventLog(NamedTuple):
     rows: tuple[tuple[str, str], ...]
 
 
-#: GSM7252PS (vendor base 4526.10), a switch with no clock set: its times
+#: GSM7252PS (vendor base 4526.10), a switch with no clock set. Its times
 #: count from 1 January 1970 at its start.
 GSM7252PS_EVENT_LOG = MeasuredEventLog(
     total=12137,
