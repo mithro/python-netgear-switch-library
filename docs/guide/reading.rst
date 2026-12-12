@@ -96,14 +96,16 @@ switches (12 December 2026) agree: the GSM7252PS, with 12137 events logged, has
 its newest row at index 104, and the S3300, with 3773, at index 188; reading
 forward from the next index round to that one the times never go back.
 ``get_event_log`` walks the indices down from the newest, wrapping, so the list
-is newest first and events that share a second keep the table's order.
+is newest first, and events of the same second come newest first too, which is
+the reverse of the table's order.
 
 ``Event.time_text`` is the switch's own text, never converted. What it means
 depends on the switch:
 
 * **No clock set** (the GSM7252PS in the capture). The switch counts from
   1 January 1970 at its start, so ``MAY 23 03:47:16 1970`` is 142 days 3:47:16
-  after the start. For these ``age_seconds`` is ``sysUpTime`` minus that count.
+  after the start. For these ``age_seconds`` is the uptime minus that count
+  (see below for long uptimes).
 * **Clock set** (the S3300 in the capture, ``Dec 12 02:25:46 2026``). The text
   is a wall-clock time in a zone the switch does not state, and the switch
   publishes no clock to compare it with, so ``age_seconds`` is ``None``. The
@@ -124,12 +126,23 @@ exactly the rows ``(T0 .. T1-1) % 256`` and no others, so every other row held
 still and its time and message belong together. The result is the events
 numbered below T0 that were not overwritten (``256 - (T1 - T0)`` of them once
 the ring is full), newest first, and ``total`` is T0. It raises only when
-nothing trustworthy is left: ``T1 - T0 >= 256``, or ``T1 < T0`` or a smaller
-``sysUpTime`` (the switch restarted or its log was cleared).
+nothing trustworthy is left: ``T1 - T0 >= 256``, or or ``T1 < T0`` (the switch
+restarted or its log was cleared; ``sysUpTime`` going down proves nothing, it
+also wraps).
 
-``age_seconds`` is relative to the ``sysUpTime`` read just before the walk,
-and every kept event was logged before that read, so it is never negative (an
-event stamped later raises).
+``age_seconds`` is relative to the ``sysUpTime`` read just before the walk. A
+switch with no clock stamps 1970 plus its uptime, so after 365 days the stamps
+say 1971: any stamp of a year before 2000 counts from the switch's start, and
+from 2000 on a clock is set and the age is ``None``. ``sysUpTime`` wraps every
+497 days (2\ :sup:`32` hundredths of a second) and the GSM7252PS has no counter
+that does not wrap, so the uptime is taken as ``sysUpTime + k * 497 days`` with
+the smallest ``k`` that is not before the newest such stamp. The log's clock and
+``sysUpTime`` may differ a little: a stamp up to 60 s ahead gives age 0, and a
+stamp further ahead counts as a wrap. An age that cannot be worked out is
+``None``, never an error.
+
+One case cannot be seen: when the switch has logged nothing since the last wrap,
+no stamp shows it and every age is too small by a multiple of 497 days.
 
 ``port`` takes a port number. The name the switch uses for it is looked up with
 ``get_ports`` and matched as a whole word in the message: port 1 (``1/0/1``)

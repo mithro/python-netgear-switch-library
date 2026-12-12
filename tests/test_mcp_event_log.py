@@ -152,3 +152,23 @@ def test_a_model_that_cannot_serve_it_is_reported_as_unsupported(monkeypatch) ->
     got = _call(srv, {"host": "h", "model": "m4300-24x"})
     assert got["unsupported"] is True
     assert got["op"] == "get_event_log"
+
+
+def test_the_port_is_chosen_before_the_limit_is_applied(monkeypatch) -> None:
+    """The newest event is for port 16: port 12 with limit 1 must give port 12's
+    newest, not an empty list."""
+    srv = _server(monkeypatch, _Switch(_FASTPATH, "1/0/12", 12))
+    got = _call(srv, {"host": "h", "model": "gsm7252ps", "port": 12, "limit": 1})
+    assert [e["message"] for e in got["events"]] == ["Link Up: 1/0/12"]
+    assert got["total"] == 12137  # every event since the start, not the pick
+
+
+def test_the_description_says_what_total_counts_and_what_is_left_out() -> None:
+    srv = mod.build_server(env={})
+    tool = {t.name: t for t in asyncio.run(srv.list_tools())}["get_event_log"]
+    text = tool.description
+    assert "every event the switch has logged since it started" in text
+    assert "NOT the selection" in text
+    assert "GSM7252PS and S3300" in text
+    assert "during the read" in text
+    assert "left out" in text

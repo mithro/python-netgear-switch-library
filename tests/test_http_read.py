@@ -157,9 +157,7 @@ def _gsm7228ps_pages() -> dict[str, str]:
         ).read_text(),
         # LIVE capture 2026-07-30 from 10.1.5.11. This page is why the old
         # "the S3300's mgmt IP is unreachable over HTTP" note was WRONG.
-        "/ipConfiguration.html": (
-            _FIX / "gsm7228ps_ipConfiguration.html"
-        ).read_text(),
+        "/ipConfiguration.html": (_FIX / "gsm7228ps_ipConfiguration.html").read_text(),
         # The VLAN-Membership page, captured 2026-07-30 -- only VLAN 5 was
         # captured on this switch, so get_vlans() (which needs all five VLANs)
         # is exercised against the MOCK instead; see
@@ -643,9 +641,7 @@ def _gsm7252ps_pages() -> dict[str, str]:
         ).read_text(),
         # LIVE capture 2026-07-30 from 10.1.5.22 -- the page that adds the
         # gateway and the DHCP/static method sysInfo does not carry.
-        "/ipConfiguration.html": (
-            _FIX / "gsm7252ps_ipConfiguration.html"
-        ).read_text(),
+        "/ipConfiguration.html": (_FIX / "gsm7252ps_ipConfiguration.html").read_text(),
         # VLAN-Membership, captured 2026-07-30 (VLANs 1 and 141 on this switch).
         "/switching/dot1q/vlan_port_cfg.html": _membership(
             "gsm7252ps_vlanPortCfg_vlan1.html",
@@ -672,9 +668,7 @@ def test_http_reader_refuses_unverified_model() -> None:
     from netgear_switch.protocols.http import endpoints
 
     original = endpoints._SPECS["gsm7228ps"]
-    endpoints._SPECS["gsm7228ps"] = dataclasses.replace(
-        original, reads_verified=False
-    )
+    endpoints._SPECS["gsm7228ps"] = dataclasses.replace(original, reads_verified=False)
     try:
         with pytest.raises(UnsupportedCapabilityError):
             HttpReader(_FakeSession({}), get_model("gsm7228ps"))

@@ -354,13 +354,18 @@ def build_server(  # type: ignore[no-untyped-def]
         name="get_event_log",
         description=(
             "The switch's own event log: link up/down, PoE power and "
-            "spanning-tree events from the last 256 it keeps, newest first. "
-            "Not the remote-logging configuration (see get_syslog). 'port' "
-            "(a port number) keeps only events whose message names that port, "
-            "'limit' (default 50) keeps the newest that many. Each event has "
-            "the message, the switch's own time text (its time zone is not "
-            "stated) and age_seconds, which is null unless the switch has no "
-            "clock set. The read takes about ten seconds." + _BACKEND_DOC
+            "spanning-tree events from the last 256 it keeps, newest first "
+            "(same-second events too). Served over SNMP for the GSM7252PS and "
+            "S3300 only; other models say so. Not the remote-logging "
+            "configuration (see get_syslog). 'port' (a port number) keeps only "
+            "events whose message names that port; 'limit' (default 50) then "
+            "keeps the newest that many of those. 'total' counts every event "
+            "the switch has logged since it started, read before the table, "
+            "NOT the selection returned. Events the switch logged during the "
+            "read overwrite rows, and those are left out rather than guessed. "
+            "Each event has the message, the switch's own time text (its zone "
+            "is not stated) and age_seconds, which is null unless the switch "
+            "has no clock set. The read takes about ten seconds." + _BACKEND_DOC
         ),
     )
     def get_event_log(

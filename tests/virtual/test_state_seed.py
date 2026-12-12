@@ -272,8 +272,10 @@ def test_seed_emits_real_fixed_vlan_portlist_width():
         ]
         assert egress, f"{seed.__name__}: no VLAN egress rows emitted"
         for _typ, value in egress + untagged:
-            raw = value if isinstance(value, (bytes, bytearray)) else value.encode(
-                "latin-1"
+            raw = (
+                value
+                if isinstance(value, (bytes, bytearray))
+                else value.encode("latin-1")
             )
             assert len(raw) == expected, (
                 f"{seed.__name__}: PortList {len(raw)}B, expected fixed {expected}B"

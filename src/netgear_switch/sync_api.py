@@ -579,6 +579,19 @@ class SyncSwitch:
         and ``Event.time_text`` is the switch's own text, in an unstated zone.
         The read walks 256 rows and takes about ten seconds.
         """
+        requested = backend or self.backend
+        chosen = self.resolve_backend(requested)
+        if chosen is not Backend.SNMP:
+            # Said before the backend's reader is built, so a backend that
+            # would first ask for a credential (HTTP's password) never does.
+            raise self._cannot_serve(
+                chosen,
+                requested,
+                UnsupportedCapabilityError(
+                    "this backend cannot serve the event log "
+                    "(it is read over SNMP only)"
+                ),
+            )
         return self._read(lambda r: r.get_event_log(), backend)
 
     def get_users(self, *, backend: Backend | None = None) -> list[SwitchUser]:

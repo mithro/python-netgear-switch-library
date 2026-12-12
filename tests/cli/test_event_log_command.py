@@ -121,3 +121,18 @@ def test_a_limit_below_one_is_a_usage_error(capsys) -> None:
         _run(["events", "--limit", "0"], _Switch())
     assert exc.value.code == 2
     assert "at least 1" in capsys.readouterr().err
+
+
+def test_the_port_is_chosen_before_the_limit_is_applied() -> None:
+    """The newest two events are for other ports; ``--port 14 --limit 1`` must
+    still give port 14's newest, not an empty list."""
+    events = (
+        Event("Link Up: 1/g3", "t3", None),
+        Event("Link Down: 1/g3", "t2", None),
+        Event("Link Up: 1/g14", "t1", None),
+        Event("Link Down: 1/g14", "t0", None),
+    )
+    _, out, _ = _run(["events", "--port", "14", "--limit", "1"], _Switch(events))
+    assert "Link Up: 1/g14" in out
+    assert "Link Down: 1/g14" not in out
+    assert "no events" not in out

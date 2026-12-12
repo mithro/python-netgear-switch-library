@@ -62,7 +62,6 @@ def _parse(key: str, **override: list[SnmpRow]) -> EventLog:
         "times": under(vo.event_log_time),
         "messages": under(vo.event_log_message),
         "total_after": scalar(vo.event_log_total),
-        "up_time_after": scalar(oids.SYS_UP_TIME),
     }
     args.update(override)
     return parse.parse_event_log(
@@ -71,7 +70,6 @@ def _parse(key: str, **override: list[SnmpRow]) -> EventLog:
         args["times"],
         args["messages"],
         args["total_after"],
-        args["up_time_after"],
         time_base=vo.event_log_time,
         message_base=vo.event_log_message,
     )
@@ -161,7 +159,6 @@ def _synthetic(
             for i, (_t, m) in enumerate(rows)
         ],
         [SnmpRow(vo.event_log_total, n_after or n, "INTEGER")],
-        [SnmpRow(oids.SYS_UP_TIME, up, "Timeticks")],
         time_base=vo.event_log_time,
         message_base=vo.event_log_message,
     )
@@ -250,10 +247,13 @@ def test_a_total_that_went_down_means_a_restart_and_raises() -> None:
         _parse("gsm7252ps", total_after=earlier)
 
 
-def test_an_uptime_that_went_down_means_a_restart_and_raises() -> None:
-    back = [SnmpRow(oids.SYS_UP_TIME, 5, "Timeticks")]
-    with pytest.raises(SnmpError, match="restarted"):
-        _parse("gsm7252ps", up_time_after=back)
+def test_an_uptime_that_went_down_is_a_wrap_not_a_restart() -> None:
+    """Only the total going down proves a restart; sysUpTime also wraps."""
+    log = _parse("gsm7252ps", up_time=[SnmpRow(oids.SYS_UP_TIME, 5, "Timeticks")])
+    # sysUpTime 0.05 s but the newest stamp is 142 days in: one wrap has passed,
+    # so the switch has been up 2**32 + 5 ticks.
+    stamp = 142 * 86400 + 3 * 3600 + 59 * 60 + 34
+    assert log.events[0].age_seconds == (_WRAP + 5) // 100 - stamp
 
 
 def test_rows_that_appeared_during_a_walk_of_an_unfilled_table_are_left_out() -> None:
@@ -324,12 +324,65 @@ def test_a_gap_in_the_indices_raises() -> None:
                 SnmpRow(f"{vo.event_log_message}.5", "b", "STRING"),
             ],
             [SnmpRow(vo.event_log_total, 2, "INTEGER")],
-            [SnmpRow(oids.SYS_UP_TIME, 1, "Timeticks")],
             time_base=vo.event_log_time,
             message_base=vo.event_log_message,
         )
 
 
-def test_an_event_stamped_after_the_switchs_own_uptime_raises() -> None:
-    with pytest.raises(SnmpError, match="after the switch's own uptime"):
-        _synthetic([("Jan 02 00:00:00 1970", "a")], up=100)
+def _stamp(seconds: int) -> str:
+    """The text a switch with no clock writes for ``seconds`` of uptime."""
+    when = datetime.datetime(1970, 1, 1) + datetime.timedelta(seconds=seconds)
+    months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun"]
+    months += ["Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    return f"{months[when.month - 1]} {when.day:02d} {when:%H:%M:%S} {when.year}"
+
+
+_DAY = 86400
+_WRAP = 2**32  # ticks
+
+
+def _aged(uptime_seconds: int, *stamp_seconds: int) -> list[int | None]:
+    """Ages of events stamped at ``stamp_seconds`` of uptime (oldest first in
+    the ring), when the switch has been up ``uptime_seconds`` and sysUpTime
+    shows that modulo its 32-bit wrap."""
+    rows = [(_stamp(t), f"e{t}") for t in stamp_seconds]
+    log = _synthetic(rows, up=(uptime_seconds * 100) % _WRAP)
+    return [e.age_seconds for e in log.events]
+
+
+@pytest.mark.parametrize("day", [364, 366, 496, 498, 600])
+def test_the_age_survives_the_year_and_the_uptime_wrap(day: int) -> None:
+    """An old row (day 50) is left in the ring beside a recent one. On day 366
+    the stamps read 1971; on day 498 sysUpTime has wrapped; on day 600 an event
+    of day 50 is 550 days old, not 52.9."""
+    up = day * _DAY + 7
+    recent = up - 30
+    assert _aged(up, 50 * _DAY, recent) == [30, (day - 50) * _DAY + 7]
+    if day == 366:
+        assert _stamp(recent).endswith("1971")
+
+
+def test_a_stamp_a_little_ahead_of_sysuptime_is_age_zero_not_a_wrap() -> None:
+    up = 100 * _DAY
+    assert _aged(up, up - 10, up + 59) == [0, 10]
+    # ... and 61 s ahead is a wrap: the switch has been up one wrap longer.
+    ages = _aged(up, up + 61)
+    assert ages == [(_WRAP // 100) - 61]
+
+
+def test_an_age_is_none_from_the_year_2000_on_and_never_an_error() -> None:
+    log = _synthetic([("Dec 10 18:38:17 2026", "a"), ("Jan  1 00:00:00 1999", "b")])
+    ages = [e.age_seconds for e in log.events]
+    assert ages[0] is not None  # 1999: still an uptime stamp
+    assert ages[1] is None  # 2026: a clock is set
+    assert _synthetic([("Dec 10 18:38:17 2026", "a")]).events[0].age_seconds is None
+
+
+def test_with_nothing_logged_since_a_wrap_the_age_is_too_small_by_whole_wraps() -> None:
+    """The one case that cannot be seen: up 498 days (sysUpTime reads 0.9 days)
+    and the only stamp is half a day in -- before the wrap, so it looks like
+    0.4 days ago instead of 497.5."""
+    up = 498 * _DAY
+    (age,) = _aged(up, _DAY // 2)
+    true_age = up - _DAY // 2
+    assert abs((true_age - age) - _WRAP // 100) <= 1

@@ -241,9 +241,7 @@ def test_delete_vlan_guards_protected_member_ports() -> None:
     sw = VirtualSwitch(_MODEL)
     member = sorted(sw.state.vlans[model_vlan].member)[0]
     session = _RecordingSession(sw.cli_session())
-    writer = CliWriter(
-        session, get_model(_MODEL), protected_ports=frozenset({member})
-    )
+    writer = CliWriter(session, get_model(_MODEL), protected_ports=frozenset({member}))
     with pytest.raises(ProtectedPortError):
         writer.delete_vlan(model_vlan)
     assert session.config_commands() == []

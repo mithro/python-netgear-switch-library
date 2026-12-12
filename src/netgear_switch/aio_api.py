@@ -458,6 +458,19 @@ class AsyncSwitch:
 
     async def get_event_log(self, *, backend: Backend | None = None) -> EventLog:
         """Async twin of ``SyncSwitch.get_event_log`` -- see there."""
+        requested = backend or self.backend
+        chosen = self.resolve_backend(requested)
+        if chosen is not Backend.SNMP:
+            # Said before the backend's reader is built, so a backend that
+            # would first ask for a credential (HTTP's password) never does.
+            raise self._cannot_serve(
+                chosen,
+                requested,
+                UnsupportedCapabilityError(
+                    "this backend cannot serve the event log "
+                    "(it is read over SNMP only)"
+                ),
+            )
         return await self._read(lambda r: r.get_event_log(), backend)
 
     async def get_users(self, *, backend: Backend | None = None) -> list[SwitchUser]:

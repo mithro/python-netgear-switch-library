@@ -54,7 +54,6 @@ def _from_capture(key: str):
         [r for r in rows if r.oid.startswith(vo.event_log_time + ".")],
         [r for r in rows if r.oid.startswith(vo.event_log_message + ".")],
         scalar(vo.event_log_total),
-        scalar(oids.SYS_UP_TIME),
         time_base=vo.event_log_time,
         message_base=vo.event_log_message,
     )
@@ -229,3 +228,65 @@ def test_port_selection_on_the_captured_logs() -> None:
     assert len(uplink) == 218
     assert all(e.message.startswith("Spanning Tree Topology Change") for e in uplink)
     assert s3300.for_port("1/xg5").events == ()
+
+
+class _AsyncBusyClient:
+    """The async twin: a real pysnmp client, logging events after the time walk."""
+
+    def __init__(self, mock: VirtualSwitch, key: str, burst: int = 1) -> None:
+        self._inner = PysnmpClient(mock.host, mock.community, port=mock.port)
+        self._mock = mock
+        self._time = oids.vendor_oids(get_model(key)).event_log_time
+        self._burst = burst
+        self.logged = 0
+
+    async def get(self, oid_list):
+        return await self._inner.get(oid_list)
+
+    async def walk(self, base):
+        rows = await self._inner.walk(base)
+        if base == self._time:
+            for _ in range(self._burst):
+                self.logged += 1
+                self._mock.log_event("MAY 23 03:59:35 1970", f"BUSY {self.logged}")
+        return rows
+
+
+@pytest.mark.parametrize("key", MEASURED)
+def test_the_async_reader_on_a_busy_switch_returns_only_rows_that_held_still(
+    key: str,
+) -> None:
+    expected = _from_capture(key)
+    with VirtualSwitch(model=key) as mock:
+        client = _AsyncBusyClient(mock, key, burst=2)
+        log = asyncio.run(AsyncSnmpReader(client, get_model(key)).get_event_log())
+        assert client.logged == 2
+    assert log.total == expected.total
+    assert log.events == expected.events[:254]
+    assert not any("BUSY" in e.message for e in log.events)
+
+
+def test_the_async_reader_raises_when_the_log_lapped() -> None:
+    key = "gsm7252ps"
+    with VirtualSwitch(model=key) as mock:
+        client = _AsyncBusyClient(mock, key, burst=256)
+        with pytest.raises(SnmpError, match="replaced every row"):
+            asyncio.run(AsyncSnmpReader(client, get_model(key)).get_event_log())
+
+
+def test_a_backend_that_cannot_serve_it_says_so_before_asking_for_a_password() -> None:
+    from netgear_switch import AsyncSwitch
+
+    model = get_model("gsm7252ps")
+    for call in (
+        lambda: SyncSwitch(model, host="192.0.2.1").get_event_log(backend=Backend.HTTP),
+        lambda: asyncio.run(
+            AsyncSwitch(model, host="192.0.2.1").get_event_log(backend=Backend.HTTP)
+        ),
+    ):
+        with pytest.raises(UnsupportedCapabilityError) as exc:
+            call()
+        text = str(exc.value)
+        assert "cannot serve the event log" in text
+        assert "HTTP" in text
+        assert "password" not in text

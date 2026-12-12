@@ -89,9 +89,7 @@ def test_vlan_create_uses_set_not_add() -> None:
     body = goahead.vlan_create_body(4001, "ngsw-tmp")
     assert '<VLANList action="set">' in body
     assert "add" not in body
-    assert (
-        "<VLAN><VLANID>4001</VLANID><VLANName>ngsw-tmp</VLANName></VLAN>"
-    ) in body
+    assert ("<VLAN><VLANID>4001</VLANID><VLANName>ngsw-tmp</VLANName></VLAN>") in body
 
 
 def test_vlan_delete_body_matches_the_pages_literal_envelope() -> None:

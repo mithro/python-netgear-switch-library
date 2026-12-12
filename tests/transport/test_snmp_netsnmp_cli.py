@@ -236,6 +236,7 @@ def test_set_timeout_names_the_write_community_as_a_likely_cause(monkeypatch):
     "pib"/"public" -- both Read/Write -- while the fleet default write community is
     "private": every read succeeded and every write "timed out".
     """
+
     def fake_runner(argv, **_kw):
         return _FakeProc(1, "", "Timeout: No Response from 10.1.5.11")
 
@@ -250,6 +251,7 @@ def test_set_timeout_names_the_write_community_as_a_likely_cause(monkeypatch):
 
 def test_non_timeout_set_error_is_passed_through_unchanged(monkeypatch):
     """commitFailed and friends must NOT get the write-community hint bolted on."""
+
     def fake_runner(argv, **_kw):
         return _FakeProc(2, "", "Error in packet.\nReason: commitFailed")
 

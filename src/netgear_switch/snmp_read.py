@@ -293,14 +293,13 @@ class SnmpReader:
         head = self.client.get([vo.event_log_total, oids.SYS_UP_TIME])
         times = self.client.walk(vo.event_log_time)
         messages = self.client.walk(vo.event_log_message)
-        tail = self.client.get([vo.event_log_total, oids.SYS_UP_TIME])
+        tail = self.client.get([vo.event_log_total])
         return parse.parse_event_log(
             _rows_for(head, vo.event_log_total),
             _rows_for(head, oids.SYS_UP_TIME),
             times,
             messages,
             _rows_for(tail, vo.event_log_total),
-            _rows_for(tail, oids.SYS_UP_TIME),
             time_base=vo.event_log_time,
             message_base=vo.event_log_message,
         )
@@ -499,14 +498,13 @@ class AsyncSnmpReader:
         head = await self.client.get([vo.event_log_total, oids.SYS_UP_TIME])
         times = await self.client.walk(vo.event_log_time)
         messages = await self.client.walk(vo.event_log_message)
-        tail = await self.client.get([vo.event_log_total, oids.SYS_UP_TIME])
+        tail = await self.client.get([vo.event_log_total])
         return parse.parse_event_log(
             _rows_for(head, vo.event_log_total),
             _rows_for(head, oids.SYS_UP_TIME),
             times,
             messages,
             _rows_for(tail, vo.event_log_total),
-            _rows_for(tail, oids.SYS_UP_TIME),
             time_base=vo.event_log_time,
             message_base=vo.event_log_message,
         )

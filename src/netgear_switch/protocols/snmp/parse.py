@@ -893,10 +893,17 @@ def parse_syslog(
 #: totals at 12137 and 3773 -- far past one lap.
 EVENT_LOG_CAPACITY = 256
 
-#: A switch with no clock set counts its event times from this year, at its own
-#: start ("MAY 23 03:47:16 1970" is 142 days 3:47:16 after the start).
-_CLOCKLESS_YEAR = 1970
-_EPOCH_1970 = datetime.datetime(_CLOCKLESS_YEAR, 1, 1)
+#: A switch with no clock set stamps its events 1 January 1970 plus its uptime
+#: ("MAY 23 03:47:16 1970" is 142 days 3:47:16 after the start), so the year
+#: runs on to 1971 after 365 days. Any year before this one is such a stamp; from
+#: it on a clock has been set.
+_FIRST_CLOCK_YEAR = 2000
+_EPOCH_1970 = datetime.datetime(1970, 1, 1)
+#: sysUpTime is a 32-bit count of 1/100 s and wraps every 2**32 ticks (~497 days).
+_UPTIME_WRAP_TICKS = 2**32
+#: How far a stamp may be ahead of sysUpTime before it counts as a wrap: the
+#: log's clock and sysUpTime need not agree to the second.
+_STAMP_TOLERANCE_TICKS = 60 * 100
 
 _EVENT_TIME_RE = re.compile(
     r"^(?P<mon>[A-Za-z]{3})\s+(?P<day>\d{1,2})\s+"
@@ -955,7 +962,6 @@ def parse_event_log(
     times: Sequence[SnmpRow],
     messages: Sequence[SnmpRow],
     total_after: Sequence[SnmpRow],
-    up_time_after: Sequence[SnmpRow],
     *,
     time_base: str,
     message_base: str,
@@ -983,30 +989,38 @@ def parse_event_log(
     switch restarted or its log was cleared), or a table that lacks a row it
     should hold or holds one it should not.
 
-    ``age_seconds`` is set only for a time text in the clockless year (see
-    ``Event.age_seconds``): ``up_time`` -- the ``sysUpTime`` read in the same
-    request as ``total``, BEFORE the walk -- minus the count since 1 January
-    1970. Every kept event was logged before that read, so the age is never
-    negative; if one is, the table is inconsistent and it raises.
+    ``age_seconds`` is set only for a stamp of a year before 2000, which is the
+    switch's uptime counted from 1 January 1970 (a switch with no clock set;
+    from 2000 on a clock is set and the age stays ``None``). The switch has been
+    up for ``sysUpTime + k * 2**32/100`` s -- sysUpTime wraps every ~497 days
+    and the GSM7252PS has no counter that does not wrap -- with the smallest
+    ``k`` that is not before the newest such stamp, allowing 60 s for the log's
+    clock and sysUpTime to differ. The age is that uptime minus the stamp, and 0
+    for a stamp up to 60 s ahead. ``sysUpTime`` is the one read just BEFORE the
+    walk. An age that cannot be worked out is ``None``, never an error.
+
+    The one case this cannot see: when the switch has logged nothing since
+    sysUpTime last wrapped, no stamp shows the wrap and every age is too small by
+    a multiple of ~497 days (42949673 s).
     """
     t0 = _first_int(total)
     t1 = _first_int(total_after)
     ticks = _first_int(up_time)
-    ticks_after = _first_int(up_time_after)
     if t0 is None or t0 < 0 or t1 is None:
         raise SnmpError(
             f"event log total is not a count: {[r.value for r in total]!r}, "
             f"then {[r.value for r in total_after]!r}"
         )
-    if ticks is None or ticks < 0 or ticks_after is None:
+    if ticks is None or ticks < 0:
         raise SnmpError(
-            f"sysUpTime is not a tick count: {[r.value for r in up_time]!r}, "
-            f"then {[r.value for r in up_time_after]!r}"
+            f"sysUpTime is not a tick count: {[r.value for r in up_time]!r}"
         )
-    if t1 < t0 or ticks_after < ticks:
+    if t1 < t0:
+        # Only the total going down proves it: sysUpTime also goes down when it
+        # wraps, which is not a restart.
         raise SnmpError(
             f"the switch restarted or its event log was cleared during the read "
-            f"(total {t0}, then {t1}; sysUpTime {ticks}, then {ticks_after})"
+            f"(total {t0}, then {t1})"
         )
     if t1 - t0 >= EVENT_LOG_CAPACITY:
         raise SnmpError(
@@ -1030,22 +1044,27 @@ def parse_event_log(
                 f"counts {t0} events (then {t1}), so rows {sorted(missing)[:5]} "
                 f"are missing and rows {sorted(extra)[:5]} should not exist"
             )
-    up_seconds = ticks // 100
+    parsed = [
+        (row, time_text[row], _event_time(time_text[row], time_base, row))
+        for row in rows
+    ]
+    # Stamps that count from the switch's start (no clock set), in ticks.
+    stamps = [
+        int((when - _EPOCH_1970).total_seconds()) * 100
+        for _row, _text, when in parsed
+        if when >= _EPOCH_1970 and when.year < _FIRST_CLOCK_YEAR
+    ]
+    up_ticks = ticks
+    if stamps:
+        lap = -(-(max(stamps) - _STAMP_TOLERANCE_TICKS - ticks) // _UPTIME_WRAP_TICKS)
+        up_ticks = ticks + max(0, lap) * _UPTIME_WRAP_TICKS
     events: list[Event] = []
-    for row in rows:
-        text = time_text[row]
-        when = _event_time(text, time_base, row)
+    for row, text, when in parsed:
         age: int | None = None
-        if when.year == _CLOCKLESS_YEAR:
-            age = up_seconds - int((when - _EPOCH_1970).total_seconds())
-            if age < 0:
-                raise SnmpError(
-                    f"event row {row} is stamped {text!r}, after the switch's "
-                    f"own uptime of {up_seconds} s when the read began"
-                )
-        events.append(
-            Event(message=message_text[row], time_text=text, age_seconds=age)
-        )
+        if when >= _EPOCH_1970 and when.year < _FIRST_CLOCK_YEAR:
+            stamp = int((when - _EPOCH_1970).total_seconds()) * 100
+            age = max(0, up_ticks - stamp) // 100
+        events.append(Event(message=message_text[row], time_text=text, age_seconds=age))
     return EventLog(total=t0, events=tuple(events))
 
 

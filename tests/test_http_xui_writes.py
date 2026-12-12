@@ -171,9 +171,7 @@ def test_set_port_enabled_needs_the_row_checkbox(xe) -> None:
     which is why the writer verifies after writing instead of trusting the 200."""
     page = xe.ports_page()
     row = page.rows[1]
-    body = forms.xui_row_apply_form(
-        page, row, {"v_1_2_6": "Disable"}, button="v_2_1_2"
-    )
+    body = forms.xui_row_apply_form(page, row, {"v_1_2_6": "Disable"}, button="v_2_1_2")
     assert row.checkbox is not None
     del body[row.checkbox]
     xe.client.post_form(page.action, body)
@@ -229,9 +227,7 @@ def test_clear_poe_fault_uses_the_pages_own_reset_button_label(poe_managed) -> N
     page = parse.parse_xui_list_page(
         poe_managed.client.get_page(poe_managed.spec.poe_config_path)
     )
-    expected = (
-        "Power Cycle Port(s)" if poe_managed.key.startswith("m4300") else "RESET"
-    )
+    expected = "Power Cycle Port(s)" if poe_managed.key.startswith("m4300") else "RESET"
     assert page.buttons["v_2_1_3"] == expected
 
 
@@ -414,9 +410,7 @@ def test_set_mgmt_ip_applies_and_verifies(managed) -> None:
     move its management address and drop the session mid-write. The wire shape
     is grounded in each model's captured page (see XuiMgmtIpFields); this drives
     it end-to-end against the mock, including the read-back verification."""
-    managed.writer().set_mgmt_ip(
-        "10.9.9.9", "255.255.0.0", "10.9.0.1", force=True
-    )
+    managed.writer().set_mgmt_ip("10.9.9.9", "255.255.0.0", "10.9.0.1", force=True)
     cfg = managed.reader().get_mgmt_ip()
     assert (cfg.address, cfg.netmask, cfg.gateway) == (
         "10.9.9.9",
@@ -627,9 +621,11 @@ def test_fixture_m4300_24x_poe_page_is_present_but_has_no_rows() -> None:
     assert page.rows == ()
     assert page.buttons["v_2_1_3"] == "Power Cycle Port(s)"
     assert (
-        len(parse.parse_xui_list_page(
-            _fixture("m4300_16x_poeInterfaceConfiguration.html")
-        ).rows)
+        len(
+            parse.parse_xui_list_page(
+                _fixture("m4300_16x_poeInterfaceConfiguration.html")
+            ).rows
+        )
         == 16
     )
 
