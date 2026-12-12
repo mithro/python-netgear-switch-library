@@ -88,6 +88,7 @@ if TYPE_CHECKING:
     from .config import SwitchConfig
     from .models import (
         DetectedModel,
+        EventLog,
         LLDPNeighbor,
         MacEntry,
         MgmtIpConfig,
@@ -454,6 +455,10 @@ class AsyncSwitch:
     async def get_syslog(self, *, backend: Backend | None = None) -> SyslogConfig:
         """Async twin of ``SyncSwitch.get_syslog`` -- see there."""
         return await self._read(lambda r: r.get_syslog(), backend)
+
+    async def get_event_log(self, *, backend: Backend | None = None) -> EventLog:
+        """Async twin of ``SyncSwitch.get_event_log`` -- see there."""
+        return await self._read(lambda r: r.get_event_log(), backend)
 
     async def get_users(self, *, backend: Backend | None = None) -> list[SwitchUser]:
         """Async twin of ``SyncSwitch.get_users``.

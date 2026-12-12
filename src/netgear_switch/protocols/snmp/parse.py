@@ -3,11 +3,15 @@
 
 from __future__ import annotations
 
+import datetime
+import re
 import string
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 from ...models import (
+    Event,
+    EventLog,
     IpMode,
     LLDPNeighbor,
     MacEntry,
@@ -882,6 +886,154 @@ def parse_syslog(
         local_port=_first_int(local_port) or 0,
         servers=servers,
     )
+
+
+#: How many events the switch's own table holds. Both captured switches
+#: (GSM7252PS and S3300, 12 Dec 2026) answered exactly 256 rows with their
+#: totals at 12137 and 3773 -- far past one lap.
+EVENT_LOG_CAPACITY = 256
+
+#: A switch with no clock set counts its event times from this year, at its own
+#: start ("MAY 23 03:47:16 1970" is 142 days 3:47:16 after the start).
+_CLOCKLESS_YEAR = 1970
+_EPOCH_1970 = datetime.datetime(_CLOCKLESS_YEAR, 1, 1)
+
+_EVENT_TIME_RE = re.compile(
+    r"^(?P<mon>[A-Za-z]{3})\s+(?P<day>\d{1,2})\s+"
+    r"(?P<h>\d{2}):(?P<m>\d{2}):(?P<s>\d{2})\s+(?P<year>\d{4})$"
+)
+_MONTHS = {
+    name: number
+    for number, name in enumerate(
+        (
+            "jan",
+            "feb",
+            "mar",
+            "apr",
+            "may",
+            "jun",
+            "jul",
+            "aug",
+            "sep",
+            "oct",
+            "nov",
+            "dec",
+        ),
+        start=1,
+    )
+}
+
+
+def _event_time(text: str, oid_base: str, index: int) -> datetime.datetime:
+    """The switch's ``"Mon DD HH:MM:SS YYYY"`` text as a naive datetime.
+
+    Naive on purpose: the switch states no time zone. Anything else -- a
+    different layout, an unknown month, a day the calendar lacks -- is table
+    drift and raises, rather than being skipped or guessed at.
+    """
+    where = f"{oid_base}.{index}"
+    match = _EVENT_TIME_RE.match(text)
+    month = _MONTHS.get(match["mon"].lower()) if match else None
+    if match is None or month is None:
+        raise SnmpError(f"event time {text!r} at {where} is not 'Mon DD HH:MM:SS YYYY'")
+    try:
+        return datetime.datetime(
+            int(match["year"]),
+            month,
+            int(match["day"]),
+            int(match["h"]),
+            int(match["m"]),
+            int(match["s"]),
+        )
+    except ValueError as exc:
+        raise SnmpError(f"event time {text!r} at {where} is not a real time") from exc
+
+
+def parse_event_log(
+    total: Sequence[SnmpRow],
+    up_time: Sequence[SnmpRow],
+    times: Sequence[SnmpRow],
+    messages: Sequence[SnmpRow],
+    total_after: Sequence[SnmpRow],
+    *,
+    time_base: str,
+    message_base: str,
+) -> EventLog:
+    """Vendor event-log columns -> ``EventLog``, newest event first.
+
+    The table is a ring of ``EVENT_LOG_CAPACITY`` rows written in index order
+    and then over again from index 0. MEASURED on both captured switches: the
+    newest event sits at index ``(total - 1) % 256`` (GSM7252PS: total 12137,
+    newest index 104; S3300: total 3773, newest index 188), and walking forward
+    from the next index to it the times never go backwards. So the events are
+    returned by walking the indices DOWN from that newest index, wrapping --
+    which also keeps the table's own order among events that share a second.
+
+    Before the first lap the table is not full; it then holds exactly ``total``
+    rows at indices ``0..total-1`` (not captured, so any other shape raises
+    rather than being ordered on a guess). The rows must be exactly those
+    indices, in both columns.
+
+    ``age_seconds`` is set only for a time text in the clockless year (see
+    ``Event.age_seconds``): ``sysUpTime`` minus the count since 1 January 1970.
+    An event stamped after the switch's own uptime cannot be, and raises.
+
+    ``total_after`` is the total read again once both columns were walked (the
+    walk takes about ten seconds). A different value means events were logged
+    during the walk, so slots were overwritten between the two column reads and
+    the pairing of time to message -- and the choice of newest index -- cannot
+    be trusted; that raises instead of returning a table that may be torn.
+    """
+    total_n = _first_int(total)
+    after_n = _first_int(total_after)
+    if after_n != total_n:
+        raise SnmpError(
+            f"the event log advanced while it was read (total {total_n}, then "
+            f"{after_n}); its slots were overwritten mid-walk, so read it again"
+        )
+    ticks = _first_int(up_time)
+    if total_n is None or total_n < 0:
+        raise SnmpError(
+            f"event log total is not a count: {[r.value for r in total]!r}"
+        )
+    if ticks is None or ticks < 0:
+        raise SnmpError(
+            f"sysUpTime is not a tick count: {[r.value for r in up_time]!r}"
+        )
+    time_text = index_str_column(times, time_base)
+    message_text = index_str_column(messages, message_base)
+    count = len(time_text)
+    expected = min(total_n, EVENT_LOG_CAPACITY)
+    if (
+        count != expected
+        or set(time_text) != set(range(count))
+        or set(message_text) != set(time_text)
+    ):
+        raise SnmpError(
+            f"event log table does not match its total: the switch counts "
+            f"{total_n} events, so the table should hold the indices "
+            f"0..{expected - 1} in both the time and message columns, but the "
+            f"time column has {count} rows and the message column "
+            f"{len(message_text)}"
+        )
+    up_seconds = ticks // 100
+    events: list[Event] = []
+    for step in range(count):
+        index = (total_n - 1 - step) % count
+        text = time_text[index]
+        when = _event_time(text, time_base, index)
+        age: int | None = None
+        if when.year == _CLOCKLESS_YEAR:
+            age = up_seconds - int((when - _EPOCH_1970).total_seconds())
+            if age < 0:
+                raise SnmpError(
+                    f"event {index} is stamped {text!r}, after the switch's own "
+                    f"uptime of {up_seconds} s"
+                )
+        events.append(
+            Event(message=message_text[index], time_text=text, age_seconds=age)
+        )
+    return EventLog(total=total_n, events=tuple(events))
 
 
 def parse_mgmt_ip(

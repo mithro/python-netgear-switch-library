@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import enum
+import re
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
+from .errors import ConfigError
+
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
 
 
 class PoEDetect(enum.Enum):
@@ -462,6 +465,73 @@ class SyslogConfig:
     #: not the collector's port -- that is per-server in ``servers``.
     local_port: int
     servers: tuple[SyslogServer, ...]
+
+
+@dataclass(frozen=True)
+class Event:
+    """One entry of the switch's own event log (link up/down, PoE, spanning tree).
+
+    Distinct from the remote-logging configuration (``SyslogConfig``): this is
+    what the switch itself remembers, not where it sends its log.
+    """
+
+    #: The event text exactly as the switch holds it, e.g. ``"Link Down: 1/0/12"``.
+    #: Trailing and inner padding is the firmware's own and is kept.
+    message: str
+    #: The switch's time text exactly as it stands, e.g. ``"Dec 10 18:38:17 2026"``.
+    #: Its time zone is not stated by the switch, so it is never converted.
+    time_text: str
+    #: Whole seconds between this event and the start of the read, or ``None``
+    #: when that cannot be computed. It can be computed only on a switch with no
+    #: clock set, whose log counts from 1 January 1970 at its own start (text
+    #: with the year 1970): the age is then ``sysUpTime`` minus that count. With
+    #: a real clock the text is a wall-clock time in an unstated zone and the
+    #: switch publishes no clock to compare it to, so this stays ``None``.
+    age_seconds: int | None
+
+
+@dataclass(frozen=True)
+class EventLog:
+    """The switch's event log, newest event first.
+
+    Events that share a second keep the order the switch's table holds them in.
+    """
+
+    #: Events logged since the switch started, which is more than ``len(events)``
+    #: once the table (256 entries) has wrapped.
+    total: int
+    events: tuple[Event, ...]
+
+    def for_port(self, port_name: str) -> EventLog:
+        """The events whose message names ``port_name`` (an ifName such as
+        ``"1/0/12"`` or ``"1/g14"``) as a whole word, so ``1/0/1`` does not
+        match ``1/0/12``. ``total`` is kept: it describes the switch, not the
+        selection."""
+        pattern = re.compile(rf"(?<![\w/]){re.escape(port_name)}(?![\w/])")
+        return EventLog(
+            total=self.total,
+            events=tuple(e for e in self.events if pattern.search(e.message)),
+        )
+
+    def newest(self, limit: int) -> EventLog:
+        """At most the ``limit`` newest events (``limit`` must be positive)."""
+        if limit < 1:
+            raise ValueError(f"event limit must be at least 1, not {limit}")
+        return EventLog(total=self.total, events=self.events[:limit])
+
+
+def port_ifname(ports: Sequence[PortStatus], port: int) -> str:
+    """The switch's own name for port number ``port`` (its ifName, e.g.
+    ``"1/0/12"`` on a GSM7252PS or ``"1/g14"`` on an S3300), taken from a
+    ``get_ports`` result -- never composed from a pattern, because the naming
+    differs between models. Raises ``ConfigError`` for a number the switch does
+    not have, or one it reports without a name."""
+    for status in ports:
+        if status.port == port:
+            if status.name is None:
+                raise ConfigError(f"port {port} has no interface name on this switch")
+            return status.name
+    raise ConfigError(f"port {port} is not a port of this switch")
 
 
 @dataclass(frozen=True)

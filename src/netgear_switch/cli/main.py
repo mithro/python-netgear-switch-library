@@ -10,7 +10,7 @@ import traceback
 from typing import TYPE_CHECKING, TypedDict
 
 from netgear_switch.errors import NetgearSwitchError
-from netgear_switch.models import PortSpeed, VlanMode
+from netgear_switch.models import PortSpeed, VlanMode, port_ifname
 from netgear_switch.registry import MODELS, Backend
 
 from . import capture, safety
@@ -293,6 +293,20 @@ def _cmd_services(
 ) -> int:
     del args
     fmt.emit(ctx, get_switch().get_services(), fmt.services_table)
+    return EXIT_OK
+
+
+def _cmd_events(
+    args: argparse.Namespace, ctx: CliContext, get_switch: Callable[[], SyncSwitch]
+) -> int:
+    switch = get_switch()
+    # The port's name is looked up first, so a port the switch does not have
+    # fails at once rather than after the ten-second event-table walk.
+    name = None if args.port is None else port_ifname(switch.get_ports(), args.port)
+    log = switch.get_event_log()
+    if name is not None:
+        log = log.for_port(name)
+    fmt.emit(ctx, log.newest(args.limit), fmt.event_log_text)
     return EXIT_OK
 
 
@@ -703,6 +717,16 @@ def _cmd_serve(
     return EXIT_OK if served else EXIT_ERROR
 
 
+def _positive_int(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a number") from None
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"{text!r} is not at least 1")
+    return value
+
+
 def build_parser() -> argparse.ArgumentParser:
     gp = _global_parser()
     parser = argparse.ArgumentParser(
@@ -731,6 +755,26 @@ def build_parser() -> argparse.ArgumentParser:
     read_cmd("sensors", _cmd_sensors, "show sensors")
     read_cmd("users", _cmd_users, "show local login accounts")
     read_cmd("services", _cmd_services, "show which management services are enabled")
+    events = sub.add_parser(
+        "events",
+        parents=[child_gp],
+        help="show the switch's own event log (link, PoE, spanning tree), "
+        "newest first; takes about ten seconds",
+    )
+    events.add_argument(
+        "--port",
+        type=int,
+        metavar="N",
+        help="only events whose message names this port number",
+    )
+    events.add_argument(
+        "--limit",
+        type=_positive_int,
+        default=50,
+        metavar="N",
+        help="show at most N events (default 50)",
+    )
+    events.set_defaults(func=_cmd_events)
     read_cmd("show", _cmd_show, "show a full switch snapshot")
     read_cmd("identify", _cmd_identify, "detect the switch's real model over SNMP")
     read_cmd(

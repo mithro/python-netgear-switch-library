@@ -283,6 +283,27 @@ class SyslogSim:
 
 
 @dataclass
+class EventLogSim:
+    """The switch's own event log, as the vendor ``<base>.1.1.2`` subtree holds it.
+
+    ``rows`` is the table in INDEX order (row ``i`` is index ``i``), exactly as
+    the agent publishes it -- NOT sorted by time. The real switch writes the
+    indices round and round, so the mock must not hand the reader the events
+    already in order; ordering them is the reader's job. SEEDED from captures
+    (see ``virtual/event_logs.py``), never computed.
+
+    ``up_time_ticks`` is the ``sysUpTime`` read in the same capture: a switch
+    with no clock set counts its event times from that start, so the two values
+    only make sense together.
+    """
+
+    total: int
+    unviewed: int
+    up_time_ticks: int
+    rows: list[tuple[str, str]]
+
+
+@dataclass
 class VlanSim:
     """One dot1q VLAN: display name plus egress-member and untagged port sets.
 
@@ -519,6 +540,10 @@ class VirtualSwitchState:
     #: oid_map() projects it under <vendor base>.14 for those models only, which
     #: is what makes gs728tpp (no vendor OIDs) correctly unable to answer.
     syslog: SyslogSim = field(default_factory=SyslogSim)
+    #: The switch's own event log, plus the ``sysUpTime`` it is read against.
+    #: ``None`` for a model with no capture of the table: it then serves neither,
+    #: so the mock claims no more than the captures prove.
+    event_log: EventLogSim | None = None
     #: Local login accounts, as userManagement.html lists them. Empty for a
     #: model whose UI has no such page located, so its HTTP face 404s that URL
     #: exactly as the real switch does.
@@ -908,6 +933,18 @@ class VirtualSwitchState:
                 m[f"{v.base}.14.1.4.5.1.4.{i}"] = ("Gauge32", str(col.port))
                 m[f"{v.base}.14.1.4.5.1.5.{i}"] = ("INTEGER", str(col.severity))
                 m[f"{v.base}.14.1.4.5.1.7.{i}"] = ("INTEGER", str(col.status))
+
+        # The switch's own event log, under <vendor base>.1.1.2, with the
+        # sysUpTime it is read against. Only for a model with a captured table.
+        if v is not None and self.event_log is not None:
+            log = self.event_log
+            m[oids.SYS_UP_TIME] = ("TimeTicks", str(log.up_time_ticks))
+            m[v.event_log_total] = ("INTEGER", str(log.total))
+            m[f"{v.base}.1.1.2.3.0"] = ("INTEGER", str(log.unviewed))
+            for i, (time_text, message) in enumerate(log.rows):
+                m[f"{v.base}.1.1.2.4.1.1.{i}"] = ("INTEGER", str(i))
+                m[f"{v.event_log_time}.{i}"] = ("OCTETSTR", time_text)
+                m[f"{v.event_log_message}.{i}"] = ("OCTETSTR", message)
 
         for port, sim in self.ports.items():
             m[f"{oids.IF_ADMIN_STATUS}.{port}"] = ("INTEGER", "1" if sim.admin else "2")

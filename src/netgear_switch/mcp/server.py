@@ -34,7 +34,7 @@ from ..errors import (
     NetgearSwitchError,
     UnsupportedCapabilityError,
 )
-from ..models import PortSpeed, VlanMode
+from ..models import PortSpeed, VlanMode, port_ifname
 from ..registry import Backend
 
 if TYPE_CHECKING:
@@ -346,6 +346,56 @@ def build_server(  # type: ignore[no-untyped-def]
         "sensors), each routed to the first backend that serves it. Fields no "
         "backend can serve come back empty rather than failing the whole call.",
     )
+
+    # By hand, not _register_read: the tool selects (``port``) and trims
+    # (``limit``) what the library returns, and says which port by NUMBER while
+    # the switch's messages name it by interface name.
+    @mcp.tool(
+        name="get_event_log",
+        description=(
+            "The switch's own event log: link up/down, PoE power and "
+            "spanning-tree events from the last 256 it keeps, newest first. "
+            "Not the remote-logging configuration (see get_syslog). 'port' "
+            "(a port number) keeps only events whose message names that port, "
+            "'limit' (default 50) keeps the newest that many. Each event has "
+            "the message, the switch's own time text (its time zone is not "
+            "stated) and age_seconds, which is null unless the switch has no "
+            "clock set. The read takes about ten seconds." + _BACKEND_DOC
+        ),
+    )
+    def get_event_log(
+        switch: str | None = None,
+        host: str | None = None,
+        model: str | None = None,
+        config: str | None = None,
+        community: str | None = None,
+        http_password: str | None = None,
+        nsdp_interface: str | None = None,
+        backend: str | None = None,
+        port: int | None = None,
+        limit: int = 50,
+    ):  # type: ignore[no-untyped-def]
+        sw = resolver(
+            switch, host, model, config, community, http_password, nsdp_interface
+        )
+        chosen = _as_backend(backend)
+
+        def run():  # type: ignore[no-untyped-def]
+            if limit < 1:
+                raise ConfigError(f"limit must be at least 1, not {limit}")
+            # Name the port first, so a port the switch lacks fails before the
+            # slow event-table walk. Same backend as the read itself.
+            name = (
+                None
+                if port is None
+                else port_ifname(sw.get_ports(backend=chosen), port)
+            )
+            log = sw.get_event_log(backend=chosen)
+            if name is not None:
+                log = log.for_port(name)
+            return log.newest(limit)
+
+        return _read("get_event_log", run)
 
     # By hand, not _register_read: NSDP is the only backend that can serve it, so
     # nsdp_device() takes no `backend` and the tool offers none.

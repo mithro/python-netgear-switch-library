@@ -150,6 +150,7 @@ if TYPE_CHECKING:
     from .config import SwitchConfig
     from .models import (
         DetectedModel,
+        EventLog,
         LLDPNeighbor,
         MacEntry,
         MgmtIpConfig,
@@ -564,6 +565,21 @@ class SyncSwitch:
         collectors configured.
         """
         return self._read(lambda r: r.get_syslog(), backend)
+
+    def get_event_log(self, *, backend: Backend | None = None) -> EventLog:
+        """The switch's own event log, newest event first.
+
+        Link up/down, PoE power and spanning-tree events from the last 256 the
+        switch keeps -- what ``get_syslog`` does NOT give, which is only where
+        the switch sends its log. Served over SNMP, for the GSM7252PS and the
+        S3300 (the two models a capture proves); other models refuse by name.
+
+        ``Event.age_seconds`` is set only for a switch with no clock set (its
+        log counts from 1 January 1970 at its start); otherwise it is ``None``
+        and ``Event.time_text`` is the switch's own text, in an unstated zone.
+        The read walks 256 rows and takes about ten seconds.
+        """
+        return self._read(lambda r: r.get_event_log(), backend)
 
     def get_users(self, *, backend: Backend | None = None) -> list[SwitchUser]:
         """The switch's local login accounts.
