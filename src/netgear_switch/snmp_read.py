@@ -289,8 +289,8 @@ class SnmpReader:
         """The switch's own name (ifName) for physical port ``port``.
 
         A narrow read for selecting event-log messages, which name a port by
-        this: two column walks, not the six ``get_ports`` makes (about 24 s
-        against 0.x s on a real switch). Not a facade operation. Raises
+        this: two column walks, not the eight ``get_ports`` makes (about 24 s
+        on a real switch). Not a facade operation. Raises
         ``ConfigError`` for a number that is not a physical port.
         """
         return parse.parse_port_name(

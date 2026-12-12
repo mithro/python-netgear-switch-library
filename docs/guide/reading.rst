@@ -117,7 +117,7 @@ depends on the switch:
 (``"PoE: 1/g14     power down"``). A message names a port by its interface
 name, which differs between models (``1/0/12`` on a GSM7252PS, ``1/g14`` and
 ``1/xg51`` on an S3300); the CLI and MCP ``port`` option takes a port *number*
-and looks the name up with ``get_ports``, then matches it as a whole word, so
+and looks the name up on the switch, then matches it as a whole word, so
 ``1/0/1`` does not match ``1/0/12``.
 
 The walk takes about ten seconds, and a busy switch logs events meanwhile. The
@@ -147,8 +147,8 @@ stamp further ahead counts as a wrap. An age that cannot be worked out is
 One case cannot be seen: when the switch has logged nothing since the last wrap,
 no stamp shows it and every age is too small by a multiple of 497 days.
 
-``port`` takes a port number. The name the switch uses for it is looked up with
-``get_ports`` and matched as a whole word in the message: port 1 (``1/0/1``)
+``port`` takes a port number. The name the switch uses for it is read from the
+switch and matched as a whole word in the message: port 1 (``1/0/1``)
 does not match ``1/0/10``, and ``1/g14`` does not match ``1/g4``. An uplink
 such as ``1/xg51`` selects every message that names it, which on the captured
 S3300 means the spanning-tree topology changes *received on* that port as well
