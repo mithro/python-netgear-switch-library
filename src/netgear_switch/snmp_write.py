@@ -19,10 +19,20 @@ from .errors import (
     UnsupportedCapabilityError,
     WriteVerificationError,
 )
-from .models import PoEDetect, VlanMode, poe_cycle_complete
+from .models import (
+    PoEDetect,
+    SaveConfigResult,
+    SaveConfigStatus,
+    VlanMode,
+    poe_cycle_complete,
+)
 from .protocols.snmp import oids
 from .protocols.snmp.client import SnmpError
-from .protocols.snmp.parse import decode_port_bitmap, physical_ports
+from .protocols.snmp.parse import (
+    decode_port_bitmap,
+    parse_save_config_status,
+    physical_ports,
+)
 from .protocols.snmp.write import (
     SetVarbind,
     encode_port_bitmap,
@@ -368,6 +378,181 @@ def _poe_recovered(before: PoEStatus | None, status: PoEStatus | None) -> bool:
 #: what counts as a port having come back is a property of the port rather than
 #: of the protocol that asked.
 _poe_cycled_back = poe_cycle_complete
+
+
+@dataclass(frozen=True)
+class SaveConfigTimeouts:
+    """Injectable ``save_config`` deadlines (seconds); tests pass tiny values.
+
+    ``timeout``: how long the status may stay short of ``savingComplete`` after
+    the request before ``save_config`` gives up and raises. It is checked after
+    each read of the status, so a switch that answers slowly can exceed it by the
+    time one read takes (the SNMP client's own timeout and retries).
+
+    ``settle``: only used when the status already read ``savingComplete`` BEFORE
+    the request. Then a ``savingComplete`` read after it proves nothing by
+    itself, so polling continues this long in case the status is just slow to
+    leave 3 and the save is caught running. If it never moves, the result is
+    returned with ``confirmed=False``. Both real switches showed it from within
+    0.15 s of the SET, so 3 s is a wide margin.
+    """
+
+    timeout: float = 60.0
+    #: Pause between reads once ``fast_window`` seconds have passed.
+    poll_interval: float = 1.0
+    #: Pause between reads during the first ``fast_window`` seconds.
+    fast_interval: float = 0.05
+    fast_window: float = 10.0
+    settle: float = 3.0
+
+    def interval_after(self, elapsed: float) -> float:
+        """The pause before the next read, ``elapsed`` seconds after the SET.
+
+        MEASURED on 12 December 2026 (net-snmp ``snmpset``, then the status read
+        about every 0.21 s): the GSM7252PS showed ``savingInProcess`` from 0.13 s
+        after the SET for about 5.8 s; the S3300 showed it in three reads only,
+        about half a second (it was gone by 0.79 s). One read is one net-snmp
+        process and costs about 0.21 s, so a one-second pause between reads
+        (the first version of this) would often step over the S3300's whole
+        ``savingInProcess`` and report a real save as unconfirmed.
+
+        So the first ``fast_window`` seconds -- where every observed
+        ``savingInProcess`` started -- read back to back with a 0.05 s pause
+        (about 4 reads a second with the net-snmp programs), and after that one read a
+        second for the rest of ``timeout``.
+        """
+        return self.fast_interval if elapsed < self.fast_window else self.poll_interval
+
+
+_DEFAULT_SAVE_TIMEOUTS = SaveConfigTimeouts()
+
+
+def save_config_snmp_only_message(model_key: str) -> str:
+    """Why a non-SNMP backend refuses ``save_config``.
+
+    Says what the limit is: this operation has an SNMP implementation only. It
+    is a statement about this library, not about the switch -- the FASTPATH CLI
+    has ``write memory`` -- so a caller is not told the hardware cannot do it.
+    """
+    return (
+        f"model {model_key!r}: save_config is implemented over SNMP only "
+        "(GSM7252PS and S3300); this backend has no implementation of it. "
+        "That is a limit of this library, not a finding about the switch"
+    )
+
+
+class _SaveWatch:
+    """The decision logic of ``save_config``, shared by the sync and async writers.
+
+    Pure: fed one status read at a time with the time it was read, and either
+    answers with the result, raises, or says "keep polling" (``None``). No I/O,
+    so the sync and async writers cannot disagree about what a sequence of
+    statuses means.
+    """
+
+    def __init__(
+        self,
+        *,
+        model_key: str,
+        oids_: oids.SaveConfigOids,
+        before: SaveConfigStatus,
+        timeouts: SaveConfigTimeouts,
+        started: float,
+    ) -> None:
+        self._model_key = model_key
+        self._oids = oids_
+        self._before = before
+        self._timeouts = timeouts
+        self._started = started
+        self._seen: list[SaveConfigStatus] = []
+        self._settle_deadline: float | None = None
+
+    def _result(self, *, confirmed: bool) -> SaveConfigResult:
+        return SaveConfigResult(
+            model_key=self._model_key,
+            status_before=self._before,
+            statuses_after=tuple(self._seen),
+            confirmed=confirmed,
+            write_verified=self._oids.write_verified,
+        )
+
+    def observe(self, status: SaveConfigStatus, now: float) -> SaveConfigResult | None:
+        if not self._seen or self._seen[-1] is not status:
+            self._seen.append(status)
+        if status is SaveConfigStatus.SAVING_FAILED:
+            stale = (
+                " It read savingFailed before the request too, and nothing else "
+                "since, so this may be the earlier failure."
+                if self._before is status and len(self._seen) == 1
+                else ""
+            )
+            raise WriteVerificationError(
+                f"model {self._model_key!r} reports the save FAILED "
+                f"(savingFailed, {self._oids.status}); the running configuration "
+                f"is NOT known to be saved. Status before the request: "
+                f"{self._before.name}; after: {[s.name for s in self._seen]}.{stale}",
+                before=self._before,
+                after=tuple(self._seen),
+            )
+        if status is SaveConfigStatus.SAVING_COMPLETE:
+            # Proof that THIS save ran: the status was not already "complete"
+            # when we asked, or it visibly left "complete" after we asked. A
+            # "complete" on both sides of the request, with nothing between,
+            # is what an idle switch says too.
+            moved = self._before is not SaveConfigStatus.SAVING_COMPLETE or any(
+                s is not SaveConfigStatus.SAVING_COMPLETE for s in self._seen
+            )
+            if moved:
+                return self._result(confirmed=True)
+            if self._settle_deadline is None:
+                self._settle_deadline = now + self._timeouts.settle
+            if now >= self._settle_deadline:
+                return self._result(confirmed=False)
+            return None
+        if now >= self._started + self._timeouts.timeout:
+            raise WriteVerificationError(
+                f"model {self._model_key!r}: after the save request the status "
+                f"did not reach savingComplete within {self._timeouts.timeout}s "
+                f"({self._oids.status}). Status before the request: "
+                f"{self._before.name}; after: {[s.name for s in self._seen]}. "
+                "The running configuration is NOT known to be saved.",
+                before=self._before,
+                after=tuple(self._seen),
+            )
+        return None
+
+
+def _refuse_save_in_flight(model_key: str, oid: str, before: SaveConfigStatus) -> None:
+    """Refuse to start a save while the switch says one is already running.
+
+    Nothing has been sent. A second request on top of a running save could not
+    be told apart from it afterwards, so ``confirmed`` would mean nothing.
+    """
+    if before is SaveConfigStatus.SAVING_IN_PROCESS:
+        raise WriteVerificationError(
+            f"model {model_key!r}: a save is already in process ({oid} reads "
+            "savingInProcess); not sending another request. Nothing was sent.",
+            before=before,
+            after=before,
+        )
+
+
+def _save_refused(model_key: str, oid: str, exc: SnmpError) -> SnmpError:
+    return SnmpError(
+        f"save_config on model {model_key!r}: SET {oid} = "
+        f"{oids.SAVE_CONFIG_ENABLE} (INTEGER enable) failed: {exc}. "
+        "If the switch refused it, nothing was saved; if only its answer was "
+        "lost, the request may have been carried out. The running configuration "
+        "is NOT known to be saved."
+    )
+
+
+def _save_status_unreadable(model_key: str, oid: str, exc: SnmpError) -> SnmpError:
+    return SnmpError(
+        f"save_config on model {model_key!r}: the save request WAS sent but "
+        f"the status could not be read afterwards ({oid}): {exc}. Whether the "
+        "configuration was saved is unknown."
+    )
 
 
 class SnmpWriter:
@@ -953,6 +1138,78 @@ class SnmpWriter:
                 after=after,
             )
 
+    def _read_save_status(self, o: oids.SaveConfigOids) -> SaveConfigStatus:
+        return parse_save_config_status(self.client.get([o.status]), o.status)
+
+    def save_config(
+        self,
+        *,
+        force: bool = False,
+        timeouts: SaveConfigTimeouts = _DEFAULT_SAVE_TIMEOUTS,
+        sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> SaveConfigResult:
+        """Save the running configuration to non-volatile memory.
+
+        Sends exactly ONE SET -- ``agentSaveConfig.0 := enable(1)`` (the full
+        OIDs are in ``oids.SAVE_CONFIG_OIDS``) -- then polls
+        ``agentSaveConfigStatus.0`` until the switch says the save is complete.
+
+        WRITE NOT FULLY VERIFIED: on 12 December 2026 the same SET, sent by
+        net-snmp's ``snmpset``, was accepted by a GSM7252PS and an S3300 and
+        the status went 3, 2, 3 (``savingInProcess`` for about 5.8 s on the
+        first, about half a second on the second). This method has not been run
+        against a real switch, and nobody compared the startup configuration or
+        restarted a switch (``SaveConfigResult.write_verified`` says so).
+
+        Not force-gated: a save changes nothing the switch is running and
+        cannot strand it; ``force`` is accepted for a uniform writer signature.
+
+        A save stores the WHOLE running configuration, including changes other
+        people made and have not saved. Save only once the changes you meant to
+        keep have read back clean.
+
+        What the result proves is deliberate: the status reads ``savingComplete``
+        on an idle switch, so a 3 after the request does not prove THIS save ran.
+        See ``SaveConfigResult.confirmed`` and ``SaveConfigTimeouts.settle``.
+
+        Raises:
+            UnsupportedCapabilityError: the model is not one whose agent is
+                known to answer the save objects. Nothing is sent.
+            SnmpError: the status could not be read before the request (nothing
+                sent); the SET was refused (not saved); or the status could not
+                be read after the request (unknown).
+            WriteVerificationError: a save was already running (nothing sent);
+                the switch reported ``savingFailed``; or the status did not
+                reach ``savingComplete`` within ``timeouts.timeout``.
+        """
+        del force  # accepted for a uniform writer signature; nothing to gate
+        o = oids.save_config_oids(self.model)
+        before = self._read_save_status(o)
+        _refuse_save_in_flight(self.model.key, o.status, before)
+        try:
+            self.client.set(SetVarbind(o.save, oids.SAVE_CONFIG_ENABLE, "i"))
+        except SnmpError as exc:
+            raise _save_refused(self.model.key, o.save, exc) from exc
+        started = clock()
+        watch = _SaveWatch(
+            model_key=self.model.key,
+            oids_=o,
+            before=before,
+            timeouts=timeouts,
+            started=started,
+        )
+        while True:
+            try:
+                status = self._read_save_status(o)
+            except SnmpError as exc:
+                raise _save_status_unreadable(self.model.key, o.status, exc) from exc
+            now = clock()
+            result = watch.observe(status, now)
+            if result is not None:
+                return result
+            sleep(timeouts.interval_after(now - started))
+
     def set_hostname(self, name: str, *, force: bool = False) -> None:
         """Set the switch's host name via the standard MIB-II ``sysName``.
 
@@ -1483,6 +1740,45 @@ class AsyncSnmpWriter:
                 before=before,
                 after=after,
             )
+
+    async def _read_save_status(self, o: oids.SaveConfigOids) -> SaveConfigStatus:
+        return parse_save_config_status(await self.client.get([o.status]), o.status)
+
+    async def save_config(
+        self,
+        *,
+        force: bool = False,
+        timeouts: SaveConfigTimeouts = _DEFAULT_SAVE_TIMEOUTS,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> SaveConfigResult:
+        """Async twin of ``SnmpWriter.save_config`` -- see there."""
+        del force  # accepted for a uniform writer signature; nothing to gate
+        o = oids.save_config_oids(self.model)
+        before = await self._read_save_status(o)
+        _refuse_save_in_flight(self.model.key, o.status, before)
+        try:
+            await self.client.set(SetVarbind(o.save, oids.SAVE_CONFIG_ENABLE, "i"))
+        except SnmpError as exc:
+            raise _save_refused(self.model.key, o.save, exc) from exc
+        started = clock()
+        watch = _SaveWatch(
+            model_key=self.model.key,
+            oids_=o,
+            before=before,
+            timeouts=timeouts,
+            started=started,
+        )
+        while True:
+            try:
+                status = await self._read_save_status(o)
+            except SnmpError as exc:
+                raise _save_status_unreadable(self.model.key, o.status, exc) from exc
+            now = clock()
+            result = watch.observe(status, now)
+            if result is not None:
+                return result
+            await sleep(timeouts.interval_after(now - started))
 
     async def set_hostname(self, name: str, *, force: bool = False) -> None:
         """Async twin of ``SnmpWriter.set_hostname`` -- see there."""

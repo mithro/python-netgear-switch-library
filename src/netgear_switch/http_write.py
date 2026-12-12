@@ -67,12 +67,12 @@ from .protocols.http.session import MultipartFile
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
 
-    from .models import PoEStatus, PortSpeed
+    from .models import PoEStatus, PortSpeed, SaveConfigResult
     from .protocols.http.endpoints import HttpModelSpec, XuiMgmtIpFields
     from .protocols.http.session import AsyncHttpSession, HttpSession
     from .protocols.http.types import FastpathMembership, XuiListPage, XuiRow
     from .registry import SwitchModel
-    from .snmp_write import PoeCycleTimeouts
+    from .snmp_write import PoeCycleTimeouts, SaveConfigTimeouts
 
 
 # Models whose real SSL-certificate upload mechanism is KNOWN but is NOT an HTTP
@@ -1664,6 +1664,23 @@ class HttpWriter:
             "a remote-logging toggle"
         )
 
+    def save_config(
+        self,
+        *,
+        force: bool = False,
+        timeouts: SaveConfigTimeouts | None = None,
+    ) -> SaveConfigResult:
+        """Not implemented on this backend: saving is served over SNMP only.
+
+        Refused by name. This is the scope of the change that added
+        ``save_config`` (SNMP on two models), not a finding that this backend
+        cannot do it. ``timeouts`` is accepted-but-unused so the facade's
+        writer-union call site type-checks.
+        """
+        from .snmp_write import save_config_snmp_only_message
+
+        raise UnsupportedCapabilityError(save_config_snmp_only_message(self.model.key))
+
 
 class AsyncHttpWriter:
     def __init__(
@@ -2371,3 +2388,20 @@ class AsyncHttpWriter:
             f"model {self.model.key!r}: this backend does not expose "
             "a remote-logging toggle"
         )
+
+    async def save_config(
+        self,
+        *,
+        force: bool = False,
+        timeouts: SaveConfigTimeouts | None = None,
+    ) -> SaveConfigResult:
+        """Not implemented on this backend: saving is served over SNMP only.
+
+        Refused by name. This is the scope of the change that added
+        ``save_config`` (SNMP on two models), not a finding that this backend
+        cannot do it. ``timeouts`` is accepted-but-unused so the facade's
+        writer-union call site type-checks.
+        """
+        from .snmp_write import save_config_snmp_only_message
+
+        raise UnsupportedCapabilityError(save_config_snmp_only_message(self.model.key))

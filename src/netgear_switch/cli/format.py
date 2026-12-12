@@ -23,6 +23,7 @@ if TYPE_CHECKING:
         PoEStatus,
         PortStats,
         PortStatus,
+        SaveConfigResult,
         Sensor,
         ServiceStatus,
         SwitchData,
@@ -223,6 +224,47 @@ def mgmt_ip_text(cfg: MgmtIpConfig) -> str:
 
 def hostname_text(name: str) -> str:
     return name
+
+
+def save_config_report(result: SaveConfigResult) -> dict[str, object]:
+    """``SaveConfigResult`` as a JSON-friendly dict, statuses by their MIB names."""
+    return {
+        "model": result.model_key,
+        "status_before": result.status_before.name,
+        "statuses_after": [s.name for s in result.statuses_after],
+        "in_process_seen": result.in_process_seen,
+        "confirmed": result.confirmed,
+        "write_verified": result.write_verified,
+    }
+
+
+def save_config_text(report: dict[str, object]) -> str:
+    """Human-readable ``save_config`` outcome that never overstates it."""
+    after = report["statuses_after"]
+    assert isinstance(after, list)
+    lines = [
+        f"model {report['model']}",
+        f"status before the request:  {report['status_before']}",
+        f"statuses after the request: {' -> '.join(str(a) for a in after)}",
+    ]
+    if report["confirmed"]:
+        lines.append(
+            "CONFIRMED: the status changed around this request and ended complete"
+        )
+    else:
+        lines.append(
+            "NOT CONFIRMED: the status read savingComplete before the request "
+            "and at every poll after it, which is also what an idle switch "
+            "reads. The save may have run and finished before the first poll; "
+            "nothing observed shows it."
+        )
+    if not report["write_verified"]:
+        lines.append(
+            "note: the SET was accepted on this model's hardware on 2026-12-12 "
+            "(status 3, 2, 3), but this write is not verified: no one compared "
+            "the startup configuration or restarted a switch"
+        )
+    return "\n".join(lines)
 
 
 def users_table(users: Sequence[SwitchUser]) -> str:

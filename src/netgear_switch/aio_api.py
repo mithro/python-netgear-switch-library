@@ -18,14 +18,15 @@ from ._dispatch import (
 from .errors import CredentialError, ProtectedPortError, UnsupportedCapabilityError
 from .http_read import AsyncHttpReader
 from .http_write import AsyncHttpWriter, _reject_known_unimplemented_cert_upload
-from .models import SwitchData
+from .models import SaveConfigResult, SwitchData
 from .nsdp_read import AsyncNsdpReader
 from .nsdp_write import AsyncNsdpWriter
 from .registry import Backend
 from .snmp_read import AsyncSnmpReader, async_read_system_info
-from .snmp_write import AsyncSnmpWriter, PoeCycleTimeouts
+from .snmp_write import AsyncSnmpWriter, PoeCycleTimeouts, SaveConfigTimeouts
 
 _DEFAULT_POE_TIMEOUTS = PoeCycleTimeouts()
+_DEFAULT_SAVE_TIMEOUTS = SaveConfigTimeouts()
 
 _R = TypeVar("_R")
 # DEFAULT backend resolution order, used ONLY when the caller does not name a
@@ -406,15 +407,15 @@ class AsyncSwitch:
     async def _write(
         self,
         op: Callable[
-            [AsyncSnmpWriter | AsyncNsdpWriter | AsyncHttpWriter], Awaitable[None]
+            [AsyncSnmpWriter | AsyncNsdpWriter | AsyncHttpWriter], Awaitable[_R]
         ],
         backend: Backend | None,
-    ) -> None:
+    ) -> _R:
         requested = backend or self.backend
         chosen = self.resolve_backend(requested)
         writer = self._writer_for(chosen)
         try:
-            await op(writer)
+            return await op(writer)
         except UnsupportedCapabilityError as exc:
             raise self._cannot_serve(chosen, requested, exc) from exc
 
@@ -791,6 +792,18 @@ class AsyncSwitch:
         """Async twin of ``SyncSwitch.remove_syslog_collector`` -- see it."""
         await self._write(
             lambda w: w.remove_syslog_collector(host, force=force), backend
+        )
+
+    async def save_config(
+        self,
+        *,
+        force: bool = False,
+        timeouts: SaveConfigTimeouts = _DEFAULT_SAVE_TIMEOUTS,
+        backend: Backend | None = None,
+    ) -> SaveConfigResult:
+        """Async twin of ``SyncSwitch.save_config`` -- see there."""
+        return await self._write(
+            lambda w: w.save_config(force=force, timeouts=timeouts), backend
         )
 
     async def set_hostname(

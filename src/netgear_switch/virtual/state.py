@@ -13,12 +13,15 @@ from __future__ import annotations
 import copy
 import dataclasses
 import struct
+import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from ..registry import get_model
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from ..protocols.nsdp.protocol import Tag, TLVEntry
 
 
@@ -280,6 +283,106 @@ class SyslogSim:
     admin_mode: int = 2
     local_port: int = 514
     collectors: list[SyslogCollectorSim] = field(default_factory=list)
+
+
+#: How long ``agentSaveConfigStatus`` read ``savingInProcess`` after a real SET
+#: on 12 December 2026 (seconds; read about every 0.21 s, so +-0.2): a GSM7252PS
+#: 5.8, an S3300 0.44 (three reads from 0.14 s after the SET, gone by 0.79 s).
+REAL_IN_PROCESS_SECONDS: dict[str, float] = {"gsm7252ps": 5.8, "gsm7228ps": 0.44}
+
+
+@dataclass
+class SaveConfigSim:
+    """The switch's configuration-save state, as ``agentSystemGroup`` reports it.
+
+    Modelled on what was OBSERVED on 12 December 2026, when both welland
+    switches were saved by hand with net-snmp's ``snmpset`` and the status was
+    read about every 0.21 s: it reads ``savingComplete`` (3) before, goes to
+    ``savingInProcess`` (2) shortly after the SET, and returns to 3. The 2 lasted
+    about 5.8 s on a GSM7252PS (from 0.13 s after the SET) and about half a
+    second on an S3300 (three reads, from 0.14 s). ``agentSaveConfig`` read 2
+    (disable) before and was not read after. What is NOT known is what the
+    switch does with the configuration; "saved" here is this mock's own model.
+
+    The transition happens over TIME, on ``clock`` (``time.monotonic``): a status
+    read sees 3 until ``in_process_delay`` has passed since the SET, then 2 for
+    ``in_process_seconds``, then 3, and only then does the running configuration
+    count as saved. ``in_process_seconds=None`` means the observed duration for
+    the model (``REAL_IN_PROCESS_SECONDS``); ``0`` completes the save at once, at
+    the SET, for a test that does not care about the window.
+
+    Tests pick the behaviour they are checking:
+
+    * ``status_on_save`` -- what the status becomes when a save is requested.
+      3 (the default) is the observed save (the window above, then 3). 4 models a
+      failed save, 2 a save that never finishes, 1 a request the agent took and
+      did nothing with: all four take effect at once.
+    * ``refuse`` -- the SET itself is answered commitFailed.
+
+    Saved-versus-running is tracked with two counters rather than a second copy
+    of the state: ``running_generation`` goes up on every accepted write to
+    anything else, and a save that completes copies the value it had AT THE SET
+    into ``saved_generation``. They are equal exactly when nothing written since
+    the last completed save is unsaved.
+    """
+
+    #: ``agentSaveConfig`` as read: 2 = disable, which is what both real
+    #: switches reported while idle. A SET of enable(1) is a trigger and does
+    #: not change what is read back (an assumption; it was not read after the
+    #: real SETs).
+    save_value: int = 2
+    #: ``agentSaveConfigStatus``: 3 = savingComplete, as both real switches read.
+    status: int = 3
+    status_on_save: int = 3
+    refuse: bool = False
+    #: Seconds from the SET to the first 2. The real switches took 0.13 and 0.14.
+    in_process_delay: float = 0.13
+    #: How long the status reads 2; None = the observed time for the model.
+    in_process_seconds: float | None = None
+    clock: Callable[[], float] = time.monotonic
+    running_generation: int = 0
+    saved_generation: int = 0
+    #: How many accepted enable(1) requests this switch has taken.
+    requests: int = 0
+    #: When the save in flight was requested, and what it will save.
+    _requested_at: float | None = None
+    _pending_generation: int = 0
+
+    def start(self, model_key: str) -> None:
+        """A save was requested: begin the observed 3 -> 2 -> 3, or finish now."""
+        window = self.in_process_seconds
+        if window is None:
+            window = REAL_IN_PROCESS_SECONDS[model_key]
+        self._pending_generation = self.running_generation
+        if self.status_on_save != 3 or window <= 0:
+            self.status = self.status_on_save
+            self._requested_at = None
+            if self.status == 3:
+                self.saved_generation = self._pending_generation
+            return
+        self._requested_at = self.clock()
+        self.in_process_seconds = window
+
+    def status_now(self) -> int:
+        """The status a read sees now (finishing the save if its time is up)."""
+        if self._requested_at is None:
+            return self.status
+        assert self.in_process_seconds is not None
+        elapsed = self.clock() - self._requested_at
+        if elapsed < self.in_process_delay:
+            return self.status
+        if elapsed < self.in_process_delay + self.in_process_seconds:
+            return 2
+        self._requested_at = None
+        self.status = 3
+        self.saved_generation = self._pending_generation
+        return 3
+
+    @property
+    def unsaved(self) -> bool:
+        """True while some accepted write has not been saved."""
+        self.status_now()  # a save whose time is up counts as done
+        return self.running_generation != self.saved_generation
 
 
 @dataclass
@@ -552,6 +655,10 @@ class VirtualSwitchState:
     #: oid_map() projects it under <vendor base>.14 for those models only, which
     #: is what makes gs728tpp (no vendor OIDs) correctly unable to answer.
     syslog: SyslogSim = field(default_factory=SyslogSim)
+    #: Configuration-save state. Projected under ``agentSystemGroup`` only for the
+    #: models in ``oids.SAVE_CONFIG_OIDS`` (the only ones whose agent was read
+    #: answering those objects).
+    save_config: SaveConfigSim = field(default_factory=SaveConfigSim)
     #: The switch's own event log, plus the ``sysUpTime`` it is read against.
     #: ``None`` for a model with no capture of the table: it then serves neither,
     #: so the mock claims no more than the captures prove.
@@ -946,6 +1053,14 @@ class VirtualSwitchState:
                 m[f"{v.base}.14.1.4.5.1.5.{i}"] = ("INTEGER", str(col.severity))
                 m[f"{v.base}.14.1.4.5.1.7.{i}"] = ("INTEGER", str(col.status))
 
+        # Configuration save, for the models whose agent was read answering it.
+        save_oids = oids.SAVE_CONFIG_OIDS.get(self.model_key)
+        if save_oids is not None:
+            m[save_oids.save] = ("INTEGER", str(self.save_config.save_value))
+            # A snapshot of the moment; reads of this OID go through
+            # ``save_status_oid`` / ``SaveConfigSim.status_now`` (faces/mibview.py).
+            m[save_oids.status] = ("INTEGER", str(self.save_config.status_now()))
+
         # The switch's own event log, under <vendor base>.1.1.2, with the
         # sysUpTime it is read against. Only for a model with a captured table.
         if v is not None and self.event_log is not None:
@@ -1240,6 +1355,27 @@ class VirtualSwitchState:
                 f"(inconsistentValue at {oid})"
             )
 
+    def save_status_oid(self) -> str | None:
+        """The OID whose value moves with time (see ``SaveConfigSim``), if any."""
+        from ..protocols.snmp import oids as _oids
+
+        save_oids = _oids.SAVE_CONFIG_OIDS.get(self.model_key)
+        return None if save_oids is None else save_oids.status
+
+    def _apply_save_request(self, value: int) -> None:
+        """Handle a SET of ``agentSaveConfig`` (enable(1) / disable(2))."""
+        sim = self.save_config
+        if value not in (1, 2):
+            raise ValueError(
+                f"agentSaveConfig takes enable(1) or disable(2), got {value}"
+            )
+        if sim.refuse:
+            raise CommitFailedError("this agent refuses to save the configuration")
+        if value == 2:
+            return  # disable(2): nothing to do, nothing changes
+        sim.requests += 1
+        sim.start(self.model_key)
+
     def apply_write(self, oid: str, value: int | bytes | str) -> None:
         """Mutate this state from one SNMP SET varbind, with device coherence.
 
@@ -1258,6 +1394,16 @@ class VirtualSwitchState:
 
         model = get_model(self.model_key)
         v = oids.vendor_oids(model) if oids.has_vendor_oids(model) else None
+
+        # The save trigger is not a configuration change. Matched on the EXACT
+        # OID, never a prefix, so no neighbour in the group (clear config,
+        # startup-config erase) can reach it.
+        save_oids = oids.SAVE_CONFIG_OIDS.get(self.model_key)
+        if save_oids is not None and oid == save_oids.save:
+            self._apply_save_request(int(value))
+            return
+        # Every other accepted write changes the running configuration.
+        self.save_config.running_generation += 1
 
         def _tail(base: str) -> int | None:
             prefix = base + "."
@@ -1718,6 +1864,11 @@ class VirtualSwitchState:
             prefix = base + "."
             return oid.startswith(prefix) and oid[len(prefix) :].isdigit()
 
+        # Exactly the save trigger. Its destructive neighbours in the same group
+        # (factory defaults, startup-config erase) are NOT writable here.
+        save_oids = oids.SAVE_CONFIG_OIDS.get(self.model_key)
+        if save_oids is not None and oid == save_oids.save:
+            return True
         if _is_col(oids.IF_ADMIN_STATUS):
             return True
         # ifAlias, the standard per-port description column. WRITABLE on real

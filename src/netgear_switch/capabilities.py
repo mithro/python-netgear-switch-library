@@ -311,6 +311,29 @@ WRITE_OPERATIONS: tuple[Operation, ...] = (
         backends=frozenset({Backend.SNMP, Backend.NSDP, Backend.HTTP}) | _CLI_BACKENDS,
     ),
     Operation(
+        "save_config",
+        OperationKind.WRITE,
+        "Save the running configuration to non-volatile memory",
+        # SNMP only, on the GSM7252PS and the S3300 only -- an exemption of
+        # SCOPE recorded here with its reason (CLAUDE.md principle 2), not a
+        # finding about the hardware:
+        #   SNMP  agentSaveConfig / agentSaveConfigStatus (NETGEAR-SWITCHING-MIB
+        #         agentSystemGroup .1 / .11). Both OIDs were READ on a real
+        #         GSM7252PS and a real S3300, and on 2026-12-12 a SET of
+        #         enable(1) (net-snmp snmpset) was accepted by both and the
+        #         status went 3, 2, 3. This library's own function has not been
+        #         run against a real switch and no one compared the startup
+        #         configuration or restarted a switch, so the write stays
+        #         unverified (oids.SaveConfigOids.write_verified, and the
+        #         result's write_verified). The other SNMP models (m4300, gs728tpp, ...)
+        #         share a MIB family but nobody has read the objects there.
+        #   CLI   FASTPATH has `write memory` (the transport already drives it
+        #         for the SCP certificate flow); a save_config over it is not
+        #         built yet. That is the missing implementation, not a limit.
+        #   HTTP / NSDP  not looked at.
+        backends=frozenset({Backend.SNMP}),
+    ),
+    Operation(
         "set_syslog_enabled",
         OperationKind.WRITE,
         "Turn remote logging on or off",
@@ -432,6 +455,7 @@ def _no_pse(model: SwitchModel) -> tuple[Support, str]:
 def _snmp_support(model: SwitchModel, op: Operation) -> tuple[Support, str]:
     # SnmpReader/SnmpWriter serve almost everything from standard MIBs; the
     # model-dependent refusals are the guards they raise themselves.
+    from .errors import UnsupportedCapabilityError
     from .protocols.snmp import oids
 
     if op.name in _POE_OPS and model.poe_port_count == 0:
@@ -466,6 +490,13 @@ def _snmp_support(model: SwitchModel, op: Operation) -> tuple[Support, str]:
             f"model {model.key!r} registers no Netgear vendor OID subtree, and "
             "the logging columns are vendor-only",
         )
+    if op.name == "save_config" and model.key not in oids.SAVE_CONFIG_OIDS:
+        # Same allow-list the writer consults, and the writer's own refusal
+        # text, so the table and the code cannot drift apart.
+        try:
+            oids.save_config_oids(model)
+        except UnsupportedCapabilityError as exc:
+            return Support.UNSUPPORTED, str(exc)
     if op.name == "get_event_log":
         # The reader's own refusals, so the table and the code cannot drift.
         from .snmp_read import _NO_VENDOR_EVENT_LOG, _UNPROVEN_EVENT_LOG

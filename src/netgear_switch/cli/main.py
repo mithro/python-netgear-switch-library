@@ -16,7 +16,14 @@ from netgear_switch.registry import MODELS, Backend
 
 from . import capture, safety
 from . import format as fmt
-from .context import EXIT_ERROR, EXIT_OK, EXIT_USAGE, CliContext, exit_code_for
+from .context import (
+    EXIT_ERROR,
+    EXIT_OK,
+    EXIT_USAGE,
+    EXIT_VERIFY,
+    CliContext,
+    exit_code_for,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -393,6 +400,34 @@ def _cmd_hostname_set(
         description=f"set hostname to {args.name!r}",
         action=lambda: switch.set_hostname(args.name, force=args.force),
     )
+
+
+def _cmd_save_config(
+    args: argparse.Namespace, ctx: CliContext, get_switch: Callable[[], SyncSwitch]
+) -> int:
+    """Save the running configuration; exit 0 only when the save is CONFIRMED.
+
+    Written out instead of going through ``safety.do_write``, which prints
+    ``ok: <description>`` after the action -- a claim this command cannot make
+    when the result is not confirmed. Exit codes: 0 confirmed; 3 completed but
+    not confirmed (see ``SaveConfigResult.confirmed``); the usual 1/3 for a
+    failure, a timeout or a refused write.
+    """
+    switch = get_switch()
+    description = "save the running configuration to non-volatile memory"
+    if args.dry_run:
+        print(
+            f"DRY-RUN: would {description} on {switch.host} (nothing sent)",
+            file=ctx.out,
+        )
+        return EXIT_OK
+    prompt = f"About to {description} on {switch.host}."
+    if not safety.confirm(prompt, assume_yes=args.yes, ctx=ctx):
+        print("aborted: no changes made", file=ctx.err)
+        return EXIT_ERROR
+    result = switch.save_config(force=args.force)
+    fmt.emit(ctx, fmt.save_config_report(result), fmt.save_config_text)
+    return EXIT_OK if result.confirmed else EXIT_VERIFY
 
 
 def _cmd_show(
@@ -845,6 +880,16 @@ def build_parser() -> argparse.ArgumentParser:
     flow_control.add_argument("state", choices=("on", "off"), help="flow-control state")
     safety.add_write_args(flow_control)
     flow_control.set_defaults(func=_cmd_flow_control)
+
+    save_config = sub.add_parser(
+        "save-config",
+        parents=[child_gp],
+        help="save the running configuration to non-volatile memory "
+        "(SNMP; GSM7252PS and S3300 only; accepted by both on 2026-12-12, "
+        "not yet checked by a restart)",
+    )
+    safety.add_write_args(save_config)
+    save_config.set_defaults(func=_cmd_save_config)
 
     cycle_poe = sub.add_parser(
         "cycle-poe", parents=[child_gp], help="power-cycle a port's PoE"
