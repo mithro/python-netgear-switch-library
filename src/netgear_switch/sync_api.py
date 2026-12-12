@@ -592,7 +592,7 @@ class SyncSwitch:
         ``Event.age_seconds`` is set only for a switch with no clock set (its
         log counts from 1 January 1970 at its start); otherwise it is ``None``
         and ``Event.time_text`` is the switch's own text, in an unstated zone.
-        The read walks 256 rows and takes about ten seconds.
+        The read walks 256 rows and takes about 5 s.
         """
         requested = backend or self.backend
         chosen = self.resolve_backend(requested)

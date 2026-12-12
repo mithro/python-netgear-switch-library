@@ -763,7 +763,7 @@ def build_parser() -> argparse.ArgumentParser:
         "events",
         parents=[child_gp],
         help="show the switch's own event log (link, PoE, spanning tree), "
-        "newest first; takes about ten seconds",
+        "newest first; takes about 5 s, with --port up to 20 s",
     )
     events.add_argument(
         "--port",

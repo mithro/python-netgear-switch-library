@@ -1000,7 +1000,7 @@ def parse_event_log(
     go back. Events are returned newest first by event number, so events that
     share a second keep the table's order.
 
-    The walk takes about ten seconds, during which a busy switch logs more
+    The walk takes a few seconds, during which a busy switch logs more
     events, so ``total`` (T0) is read before the walk and ``total_after`` (T1)
     after it. New events overwrite exactly the rows ``(T0 .. T1-1) % 256`` and
     nothing else, so every other row held still for the whole walk and its time

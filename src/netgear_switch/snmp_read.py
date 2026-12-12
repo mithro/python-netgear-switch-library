@@ -302,7 +302,7 @@ class SnmpReader:
 
         Not the remote-logging configuration -- see ``get_syslog`` for that.
         Read from the vendor table of the last 256 events; the walk is slow
-        (about ten seconds on a real switch). Newest event first. Events
+        (about 5 s on a real switch). Newest event first. Events
         logged during the walk do not fail it: the rows they overwrote are left
         out and the rest returned -- see ``parse.parse_event_log`` for the ring
         order, that rule and what ``age_seconds`` is relative to.

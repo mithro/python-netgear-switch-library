@@ -366,7 +366,8 @@ def build_server(  # type: ignore[no-untyped-def]
             "read overwrite rows, and those are left out rather than guessed. "
             "Each event has the message, the switch's own time text (its zone "
             "is not stated) and age_seconds, which is null unless the switch "
-            "has no clock set. The read takes about ten seconds." + _BACKEND_DOC
+            "has no clock set. The read takes about 5 s, with port up to 20 s."
+            + _BACKEND_DOC
         ),
     )
     def get_event_log(
@@ -995,8 +996,7 @@ def _parse_args(
         "--port",
         type=int,
         default=env.get(_PORT_ENV),
-        help=f"TCP port for streamable-http (default: ${_PORT_ENV}, "
-        "else 8000)",
+        help=f"TCP port for streamable-http (default: ${_PORT_ENV}, else 8000)",
     )
     args = ap.parse_args(argv)
     # argparse validates `choices` only for values given on the command line,

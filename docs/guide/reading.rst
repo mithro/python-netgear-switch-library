@@ -77,7 +77,7 @@ The operations
        spanning tree), **newest first**, with the total since it started.
        Not ``get_syslog``, which says only where the switch *sends* its log.
        SNMP only, and only for the GSM7252PS and S3300, the two models a
-       capture proves; walking 256 rows takes about ten seconds. Each
+       capture proves; a read takes about 5 s. Each
        :py:obj:`~netgear_switch.models.Event` keeps the switch's time text as
        it stands and gives ``age_seconds`` only for a switch with no clock set
        (see below).
@@ -120,7 +120,9 @@ name, which differs between models (``1/0/12`` on a GSM7252PS, ``1/g14`` and
 and looks the name up on the switch, then matches it as a whole word, so
 ``1/0/1`` does not match ``1/0/12``.
 
-The walk takes about ten seconds, and a busy switch logs events meanwhile. The
+A read takes about 5 s, and 9 to 20 s with ``port``, whose name has to be looked
+up first (a GSM7252PS and an S3300, 12 December 2026). A busy switch logs events
+meanwhile. The
 total is read before the walk (T0) and after it (T1). New events overwrite
 exactly the rows ``(T0 .. T1-1) % 256`` and no others, so every other row held
 still and its time and message belong together. The result is the events
