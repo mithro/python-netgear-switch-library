@@ -9,8 +9,9 @@ import pytest
 
 from netgear_switch.cli import context
 from netgear_switch.cli.main import main
-from netgear_switch.models import Event, EventLog, PortStatus
-from netgear_switch.registry import get_model
+from netgear_switch.errors import ConfigError
+from netgear_switch.models import Event, EventLog
+from netgear_switch.registry import Backend, get_model
 
 # Shaped like the S3300 capture of 12 Dec 2026: padded messages, no age.
 _EVENTS = (
@@ -29,9 +30,14 @@ class _Switch:
         self._events = events
         self.calls: list[str] = []
 
-    def get_ports(self) -> list[PortStatus]:
-        self.calls.append("get_ports")
-        return [PortStatus(14, "1/g14", True, True, 1000)]
+    def resolve_backend(self, backend=None):
+        return Backend.SNMP
+
+    def _event_log_port_name(self, port: int, backend=None) -> str:
+        self.calls.append("port_name")
+        if port != 14:
+            raise ConfigError(f"port {port} is not a port of this switch")
+        return "1/g14"
 
     def get_event_log(self) -> EventLog:
         self.calls.append("get_event_log")
@@ -82,7 +88,7 @@ def test_port_names_the_port_by_the_switchs_own_name() -> None:
     assert "1/g142" not in out
     assert "xg51" not in out
     # The slow table read comes after the quick port lookup.
-    assert switch.calls == ["get_ports", "get_event_log"]
+    assert switch.calls == ["port_name", "get_event_log"]
 
 
 def test_a_port_the_switch_lacks_fails_before_the_slow_read() -> None:
@@ -90,7 +96,7 @@ def test_a_port_the_switch_lacks_fails_before_the_slow_read() -> None:
     code, _, err = _run(["events", "--port", "99"], switch)
     assert code != context.EXIT_OK
     assert "port 99" in err
-    assert switch.calls == ["get_ports"]
+    assert switch.calls == ["port_name"]
 
 
 def test_json_carries_every_field() -> None:
@@ -136,3 +142,17 @@ def test_the_port_is_chosen_before_the_limit_is_applied() -> None:
     assert "Link Up: 1/g14" in out
     assert "Link Down: 1/g14" not in out
     assert "no events" not in out
+
+
+def test_a_backend_that_cannot_serve_it_is_refused_before_the_port_is_looked_up() -> (
+    None
+):
+    """HTTP would ask for a password when the port is looked up; the refusal comes
+    first and says so, with the port given."""
+    from netgear_switch.sync_api import SyncSwitch
+
+    switch = SyncSwitch(get_model("gsm7252ps"), host="192.0.2.1", backend=Backend.HTTP)
+    code, _, err = _run(["events", "--port", "14"], switch)
+    assert code != context.EXIT_OK
+    assert "cannot serve get_event_log" in err
+    assert "password" not in err

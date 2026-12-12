@@ -28,13 +28,14 @@ import tomllib
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from ..capabilities import require_supported
 from ..cli.resolve import resolve_switch
 from ..errors import (
     ConfigError,
     NetgearSwitchError,
     UnsupportedCapabilityError,
 )
-from ..models import PortSpeed, VlanMode, port_ifname
+from ..models import PortSpeed, VlanMode
 from ..registry import Backend
 
 if TYPE_CHECKING:
@@ -388,12 +389,13 @@ def build_server(  # type: ignore[no-untyped-def]
         def run():  # type: ignore[no-untyped-def]
             if limit < 1:
                 raise ConfigError(f"limit must be at least 1, not {limit}")
+            # A backend that cannot serve the log is refused before the port is
+            # looked up, which would ask that backend for a credential.
+            require_supported(sw.model, sw.resolve_backend(chosen), "get_event_log")
             # Name the port first, so a port the switch lacks fails before the
             # slow event-table walk. Same backend as the read itself.
             name = (
-                None
-                if port is None
-                else port_ifname(sw.get_ports(backend=chosen), port)
+                None if port is None else sw._event_log_port_name(port, backend=chosen)
             )
             log = sw.get_event_log(backend=chosen)
             if name is not None:

@@ -278,6 +278,18 @@ class SnmpReader:
             status_base=vo.syslog_host_status,
         )
 
+    def get_port_name(self, port: int) -> str:
+        """The switch's own name (ifName) for physical port ``port``.
+
+        A narrow read for selecting event-log messages, which name a port by
+        this: two column walks, not the six ``get_ports`` makes (about 24 s
+        against 0.x s on a real switch). Not a facade operation. Raises
+        ``ConfigError`` for a number that is not a physical port.
+        """
+        return parse.parse_port_name(
+            self.client.walk(oids.IF_NAME), self.client.walk(oids.IF_TYPE), port
+        )
+
     def get_event_log(self) -> EventLog:
         """The switch's own event log (link up/down, PoE, spanning tree).
 
@@ -293,13 +305,14 @@ class SnmpReader:
         head = self.client.get([vo.event_log_total, oids.SYS_UP_TIME])
         times = self.client.walk(vo.event_log_time)
         messages = self.client.walk(vo.event_log_message)
-        tail = self.client.get([vo.event_log_total])
+        tail = self.client.get([vo.event_log_total, oids.SYS_UP_TIME])
         return parse.parse_event_log(
             _rows_for(head, vo.event_log_total),
             _rows_for(head, oids.SYS_UP_TIME),
             times,
             messages,
             _rows_for(tail, vo.event_log_total),
+            _rows_for(tail, oids.SYS_UP_TIME),
             time_base=vo.event_log_time,
             message_base=vo.event_log_message,
         )
@@ -491,6 +504,11 @@ class AsyncSnmpReader:
             status_base=vo.syslog_host_status,
         )
 
+    async def get_port_name(self, port: int) -> str:
+        """Async twin of ``SnmpReader.get_port_name`` -- see there."""
+        names = await self.client.walk(oids.IF_NAME)
+        return parse.parse_port_name(names, await self.client.walk(oids.IF_TYPE), port)
+
     async def get_event_log(self) -> EventLog:
         """Async twin of ``SnmpReader.get_event_log`` -- see there."""
         _require_event_log(self.model)
@@ -498,13 +516,14 @@ class AsyncSnmpReader:
         head = await self.client.get([vo.event_log_total, oids.SYS_UP_TIME])
         times = await self.client.walk(vo.event_log_time)
         messages = await self.client.walk(vo.event_log_message)
-        tail = await self.client.get([vo.event_log_total])
+        tail = await self.client.get([vo.event_log_total, oids.SYS_UP_TIME])
         return parse.parse_event_log(
             _rows_for(head, vo.event_log_total),
             _rows_for(head, oids.SYS_UP_TIME),
             times,
             messages,
             _rows_for(tail, vo.event_log_total),
+            _rows_for(tail, oids.SYS_UP_TIME),
             time_base=vo.event_log_time,
             message_base=vo.event_log_message,
         )

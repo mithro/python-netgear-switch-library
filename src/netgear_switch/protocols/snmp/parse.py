@@ -9,6 +9,7 @@ import string
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
+from ...errors import ConfigError
 from ...models import (
     Event,
     EventLog,
@@ -904,6 +905,9 @@ _UPTIME_WRAP_TICKS = 2**32
 #: How far a stamp may be ahead of sysUpTime before it counts as a wrap: the
 #: log's clock and sysUpTime need not agree to the second.
 _STAMP_TOLERANCE_TICKS = 60 * 100
+#: A read that began this close (10 minutes) to the wrap may have crossed it, so
+#: a lower sysUpTime at its end is then not taken for a restart.
+_WRAP_WINDOW_TICKS = 10 * 60 * 100
 
 _EVENT_TIME_RE = re.compile(
     r"^(?P<mon>[A-Za-z]{3})\s+(?P<day>\d{1,2})\s+"
@@ -956,12 +960,32 @@ def _event_time(text: str, oid_base: str, index: int) -> datetime.datetime:
         raise SnmpError(f"event time {text!r} at {where} is not a real time") from exc
 
 
+def parse_port_name(
+    names: Sequence[SnmpRow], if_types: Sequence[SnmpRow], port: int
+) -> str:
+    """The ifName of physical port ``port`` from an ifName and an ifType walk.
+
+    Raises ``ConfigError`` for a number that is not a physical port of the
+    switch, or one with no name.
+    """
+    from . import oids
+
+    physical = physical_ports(if_types)
+    named = index_str_column(names, oids.IF_NAME)
+    if port not in named or (physical is not None and port not in physical):
+        raise ConfigError(f"port {port} is not a port of this switch")
+    if not named[port]:
+        raise ConfigError(f"port {port} has no interface name on this switch")
+    return named[port]
+
+
 def parse_event_log(
     total: Sequence[SnmpRow],
     up_time: Sequence[SnmpRow],
     times: Sequence[SnmpRow],
     messages: Sequence[SnmpRow],
     total_after: Sequence[SnmpRow],
+    up_time_after: Sequence[SnmpRow],
     *,
     time_base: str,
     message_base: str,
@@ -997,7 +1021,11 @@ def parse_event_log(
     ``k`` that is not before the newest such stamp, allowing 60 s for the log's
     clock and sysUpTime to differ. The age is that uptime minus the stamp, and 0
     for a stamp up to 60 s ahead. ``sysUpTime`` is the one read just BEFORE the
-    walk. An age that cannot be worked out is ``None``, never an error.
+    walk. A restart between the walks is caught by the total going down, or by
+    sysUpTime going down (when the read did not begin within 10 minutes of the
+    wrap). Still possible: a switch that had been up for less time than the read
+    took, or a restart within 10 minutes of a wrap, can go unseen. An age that
+    cannot be worked out is ``None``, never an error.
 
     The one case this cannot see: when the switch has logged nothing since
     sysUpTime last wrapped, no stamp shows the wrap and every age is too small by
@@ -1006,14 +1034,16 @@ def parse_event_log(
     t0 = _first_int(total)
     t1 = _first_int(total_after)
     ticks = _first_int(up_time)
+    ticks_after = _first_int(up_time_after)
     if t0 is None or t0 < 0 or t1 is None:
         raise SnmpError(
             f"event log total is not a count: {[r.value for r in total]!r}, "
             f"then {[r.value for r in total_after]!r}"
         )
-    if ticks is None or ticks < 0:
+    if ticks is None or ticks < 0 or ticks_after is None or ticks_after < 0:
         raise SnmpError(
-            f"sysUpTime is not a tick count: {[r.value for r in up_time]!r}"
+            f"sysUpTime is not a tick count: {[r.value for r in up_time]!r}, "
+            f"then {[r.value for r in up_time_after]!r}"
         )
     if t1 < t0:
         # Only the total going down proves it: sysUpTime also goes down when it
@@ -1021,6 +1051,14 @@ def parse_event_log(
         raise SnmpError(
             f"the switch restarted or its event log was cleared during the read "
             f"(total {t0}, then {t1})"
+        )
+    if ticks_after < ticks and ticks < _UPTIME_WRAP_TICKS - _WRAP_WINDOW_TICKS:
+        # sysUpTime went down although the total did not, and the start was too
+        # far from the 32-bit wrap for that to be one: the switch restarted
+        # between the walks, so old times may sit beside new messages.
+        raise SnmpError(
+            f"the switch restarted during the read (sysUpTime {ticks}, then "
+            f"{ticks_after}; total {t0}, then {t1})"
         )
     if t1 - t0 >= EVENT_LOG_CAPACITY:
         raise SnmpError(

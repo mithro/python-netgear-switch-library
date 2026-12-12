@@ -296,3 +296,21 @@ def test_non_empty_string_set_still_uses_the_string_type(monkeypatch):
     c = NetsnmpCliClient("10.2.5.10", "private", runner=fake_runner)
     c.set(SetVarbind("1.3.6.1.2.1.31.1.1.1.18.17", "uplink", "s"))
     assert seen[-1][-3:] == ["1.3.6.1.2.1.31.1.1.1.18.17", "s", "uplink"]
+
+
+
+def test_a_walk_asks_for_the_shared_number_of_rows_per_request(monkeypatch):
+    """The same 25 the async client asks for, from one constant."""
+    from netgear_switch.protocols.snmp.client import BULK_MAX_REPETITIONS
+
+    captured: dict = {}
+
+    def fake_runner(argv, **_kw):
+        captured["argv"] = argv
+        return _FakeProc(0, ".1.3.6.1.2.1.2.2.1.8.1 = INTEGER: 1\n")
+
+    monkeypatch.setattr(_WHICH, lambda b: f"/usr/bin/{b}")
+    NetsnmpCliClient("h", "c", runner=fake_runner).walk("1.3.6.1.2.1.2.2.1.8")
+    assert BULK_MAX_REPETITIONS == 25
+    assert f"-Cr{BULK_MAX_REPETITIONS}" in captured["argv"]
+    assert captured["argv"][-2:] == ["h", "1.3.6.1.2.1.2.2.1.8"]

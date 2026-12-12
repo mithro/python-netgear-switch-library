@@ -9,9 +9,9 @@ import pytest
 
 pytest.importorskip("mcp", reason="the [mcp] extra is required for the MCP server")
 
-from netgear_switch.errors import UnsupportedCapabilityError
+from netgear_switch.errors import ConfigError, UnsupportedCapabilityError
 from netgear_switch.mcp import server as mod
-from netgear_switch.models import Event, EventLog, PortStatus
+from netgear_switch.models import Event, EventLog
 from netgear_switch.registry import get_model
 
 # Shaped like the two captures of 12 Dec 2026: the GSM7252PS names a port
@@ -38,12 +38,18 @@ _S3300 = EventLog(
 class _Switch:
     def __init__(self, log: EventLog, port_name: str, port: int) -> None:
         self._log = log
-        self._ports = [PortStatus(port, port_name, True, True, 1000)]
+        self.model = get_model("gsm7252ps")
+        self._port = (port, port_name)
         self.backends: list[object] = []
 
-    def get_ports(self, *, backend=None):
-        self.backends.append(("get_ports", backend))
-        return self._ports
+    def resolve_backend(self, backend=None):
+        return backend or mod.Backend.SNMP
+
+    def _event_log_port_name(self, port, backend=None):
+        self.backends.append(("port_name", backend))
+        if port != self._port[0]:
+            raise ConfigError(f"port {port} is not a port of this switch")
+        return self._port[1]
 
     def get_event_log(self, *, backend=None):
         self.backends.append(("get_event_log", backend))
@@ -124,7 +130,7 @@ def test_a_port_the_switch_lacks_is_an_error_not_an_empty_list(monkeypatch) -> N
     got = _call(srv, {"host": "h", "model": "gsm7228ps", "port": 99})
     assert got["op"] == "get_event_log"
     assert "port 99" in got["error"]
-    assert [name for name, _ in switch.backends] == ["get_ports"]
+    assert [name for name, _ in switch.backends] == ["port_name"]
 
 
 @pytest.mark.parametrize("limit", [0, -3])
@@ -143,6 +149,11 @@ def test_the_backend_choice_reaches_both_reads(monkeypatch) -> None:
 
 def test_a_model_that_cannot_serve_it_is_reported_as_unsupported(monkeypatch) -> None:
     class _Refusing:
+        model = get_model("m4300-24x")
+
+        def resolve_backend(self, backend=None):
+            return mod.Backend.SNMP
+
         def get_event_log(self, *, backend=None):
             raise UnsupportedCapabilityError(
                 f"model {get_model('m4300-24x').key!r}: UNVERIFIED-pending-capture"
@@ -172,3 +183,21 @@ def test_the_description_says_what_total_counts_and_what_is_left_out() -> None:
     assert "GSM7252PS and S3300" in text
     assert "during the read" in text
     assert "left out" in text
+
+
+@pytest.mark.parametrize("backend", ["http", "ssh"])
+def test_a_backend_that_cannot_serve_it_is_refused_before_the_port_is_looked_up(
+    monkeypatch, backend: str
+) -> None:
+    """Looking the port up over HTTP or SSH would ask for a password. The
+    refusal names the event log and comes first, with a port given."""
+    from netgear_switch.sync_api import SyncSwitch
+
+    switch = SyncSwitch(get_model("gsm7252ps"), host="192.0.2.1")
+    srv = _server(monkeypatch, switch)
+    got = _call(
+        srv, {"host": "h", "model": "gsm7252ps", "port": 14, "backend": backend}
+    )
+    assert got["unsupported"] is True
+    assert "cannot serve get_event_log" in got["detail"]
+    assert "password" not in got["detail"]

@@ -456,6 +456,14 @@ class AsyncSwitch:
         """Async twin of ``SyncSwitch.get_syslog`` -- see there."""
         return await self._read(lambda r: r.get_syslog(), backend)
 
+    async def _event_log_port_name(
+        self, port: int, backend: Backend | None = None
+    ) -> str:
+        """The switch's name for ``port``, as event-log messages spell it: one
+        narrow read over the same backend, not ``get_ports``. Private: a helper
+        for the CLI and the MCP tool, not an operation."""
+        return await self._read(lambda r: r.get_port_name(port), backend)
+
     async def get_event_log(self, *, backend: Backend | None = None) -> EventLog:
         """Async twin of ``SyncSwitch.get_event_log`` -- see there."""
         requested = backend or self.backend

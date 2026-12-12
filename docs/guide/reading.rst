@@ -126,9 +126,12 @@ exactly the rows ``(T0 .. T1-1) % 256`` and no others, so every other row held
 still and its time and message belong together. The result is the events
 numbered below T0 that were not overwritten (``256 - (T1 - T0)`` of them once
 the ring is full), newest first, and ``total`` is T0. It raises only when
-nothing trustworthy is left: ``T1 - T0 >= 256``, or or ``T1 < T0`` (the switch
-restarted or its log was cleared; ``sysUpTime`` going down proves nothing, it
-also wraps).
+nothing trustworthy is left: ``T1 - T0 >= 256``, or ``T1 < T0`` (the switch
+restarted or its log was cleared), or ``sysUpTime`` is lower at the end than at
+the start although the total did not go down (a restart between the walks),
+unless the read began within 10 minutes of the 497-day wrap, when that is just
+the wrap. What stays possible: a restart of a switch that had been up for less
+time than the read took, or one within 10 minutes of a wrap, can go unseen.
 
 ``age_seconds`` is relative to the ``sysUpTime`` read just before the walk. A
 switch with no clock stamps 1970 plus its uptime, so after 365 days the stamps

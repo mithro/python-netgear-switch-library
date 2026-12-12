@@ -566,6 +566,12 @@ class SyncSwitch:
         """
         return self._read(lambda r: r.get_syslog(), backend)
 
+    def _event_log_port_name(self, port: int, backend: Backend | None = None) -> str:
+        """The switch's name for ``port``, as event-log messages spell it: one
+        narrow read over the same backend, not ``get_ports``. Private: a helper
+        for the CLI and the MCP tool, not an operation."""
+        return self._read(lambda r: r.get_port_name(port), backend)
+
     def get_event_log(self, *, backend: Backend | None = None) -> EventLog:
         """The switch's own event log, newest event first.
 

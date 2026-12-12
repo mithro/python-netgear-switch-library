@@ -15,6 +15,17 @@ from ...errors import NetgearSwitchError
 if TYPE_CHECKING:
     from .write import SetVarbind
 
+#: Rows asked for per request when walking a table (GETBULK max-repetitions),
+#: shared by the sync (``snmpbulkwalk -Cr``) and async (pysnmp) transports. The
+#: net-snmp default of 10 made a 256-row column cost many round trips: measured
+#: on one such column, 3.6 s at 20 rows and 1.7 s at 50 on a GSM7252PS, 8.6 s and
+#: 3.2 s on an S3300. A device that cannot fit that many rows in a reply sends
+#: fewer, so asking for more is safe by the protocol. CAUTION: the note on
+#: ``oids.PETH_PSE_PORT_ADMIN`` records the GS728TPP's PoE table answering a
+#: ``-Cr25`` walk with a TRUNCATED 50 rows (2026-08-02); the async transport has
+#: always asked for 25, and this value has not been re-measured on that model.
+BULK_MAX_REPETITIONS = 25
+
 # snmp_type tokens meaning "no value present here".
 ABSENT_TYPES: frozenset[str] = frozenset(
     {"NOSUCHOBJECT", "NOSUCHINSTANCE", "ENDOFMIBVIEW"}

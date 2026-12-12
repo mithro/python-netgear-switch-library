@@ -55,6 +55,7 @@ __all__ = [
     "backends_for",
     "matrix",
     "operation",
+    "require_supported",
     "support",
 ]
 
@@ -748,6 +749,25 @@ def support(
     else:
         verdict, reason = _cli_support(m, o)
     return Capability(m.key, backend, o, verdict, reason)
+
+
+def require_supported(
+    model: SwitchModel | str, backend: Backend, op: Operation | str
+) -> None:
+    """Raise ``UnsupportedCapabilityError`` unless ``backend`` serves ``op``.
+
+    For a caller that wants the refusal BEFORE doing other work on that
+    backend (looking a port up, which may ask for a credential the refused
+    backend would need), with the same reason ``support`` reports.
+    """
+    from .errors import UnsupportedCapabilityError
+
+    cap = support(model, backend, op)
+    if not cap.supported:
+        raise UnsupportedCapabilityError(
+            f"model {cap.model_key!r}: the {backend.name} backend cannot serve "
+            f"{cap.operation.name} ({cap.operation.summary}): {cap.reason}"
+        )
 
 
 def backends_for(model: SwitchModel | str) -> tuple[Backend, ...]:

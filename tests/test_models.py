@@ -133,20 +133,3 @@ def test_event_log_newest_rejects_a_limit_below_one() -> None:
 
     with pytest.raises(ValueError, match="at least 1"):
         EventLog(total=0, events=()).newest(0)
-
-
-def test_port_ifname_comes_from_the_switchs_own_names() -> None:
-    from netgear_switch.errors import ConfigError
-    from netgear_switch.models import PortStatus, port_ifname
-
-    ports = [
-        PortStatus(14, "1/g14", True, True, 1000),
-        PortStatus(51, "1/xg51", True, True, 10000),
-        PortStatus(7, None, True, True, 1000),
-    ]
-    assert port_ifname(ports, 14) == "1/g14"
-    assert port_ifname(ports, 51) == "1/xg51"
-    with pytest.raises(ConfigError, match="no interface name"):
-        port_ifname(ports, 7)
-    with pytest.raises(ConfigError, match="not a port"):
-        port_ifname(ports, 99)

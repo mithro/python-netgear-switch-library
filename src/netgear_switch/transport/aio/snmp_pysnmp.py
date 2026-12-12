@@ -19,7 +19,12 @@ from __future__ import annotations
 import importlib
 from typing import TYPE_CHECKING, Any
 
-from ...protocols.snmp.client import ABSENT_TYPES, SnmpError, SnmpRow
+from ...protocols.snmp.client import (
+    ABSENT_TYPES,
+    BULK_MAX_REPETITIONS,
+    SnmpError,
+    SnmpRow,
+)
 
 if TYPE_CHECKING:
     from ...protocols.snmp.write import SetVarbind
@@ -165,7 +170,7 @@ class PysnmpClient:
                 target,
                 hlapi.ContextData(),
                 0,
-                25,
+                BULK_MAX_REPETITIONS,
                 hlapi.ObjectType(hlapi.ObjectIdentity(base_oid)),
                 lexicographicMode=False,
             ):

@@ -62,6 +62,7 @@ def _parse(key: str, **override: list[SnmpRow]) -> EventLog:
         "times": under(vo.event_log_time),
         "messages": under(vo.event_log_message),
         "total_after": scalar(vo.event_log_total),
+        "up_time_after": scalar(oids.SYS_UP_TIME),
     }
     args.update(override)
     return parse.parse_event_log(
@@ -70,6 +71,7 @@ def _parse(key: str, **override: list[SnmpRow]) -> EventLog:
         args["times"],
         args["messages"],
         args["total_after"],
+        args["up_time_after"],
         time_base=vo.event_log_time,
         message_base=vo.event_log_message,
     )
@@ -144,6 +146,7 @@ def _synthetic(
     total: int | None = None,
     up: int = 100_000,
     n_after: int | None = None,
+    up_after: int | None = None,
 ) -> EventLog:
     vo = oids.vendor_oids(get_model("gsm7252ps"))
     n = len(rows) if total is None else total
@@ -159,6 +162,11 @@ def _synthetic(
             for i, (_t, m) in enumerate(rows)
         ],
         [SnmpRow(vo.event_log_total, n_after or n, "INTEGER")],
+        [
+            SnmpRow(
+                oids.SYS_UP_TIME, up_after if up_after is not None else up, "Timeticks"
+            )
+        ],
         time_base=vo.event_log_time,
         message_base=vo.event_log_message,
     )
@@ -324,6 +332,7 @@ def test_a_gap_in_the_indices_raises() -> None:
                 SnmpRow(f"{vo.event_log_message}.5", "b", "STRING"),
             ],
             [SnmpRow(vo.event_log_total, 2, "INTEGER")],
+            [SnmpRow(oids.SYS_UP_TIME, 1, "Timeticks")],
             time_base=vo.event_log_time,
             message_base=vo.event_log_message,
         )
@@ -386,3 +395,31 @@ def test_with_nothing_logged_since_a_wrap_the_age_is_too_small_by_whole_wraps() 
     (age,) = _aged(up, _DAY // 2)
     true_age = up - _DAY // 2
     assert abs((true_age - age) - _WRAP // 100) <= 1
+
+
+def test_the_tolerance_edge_is_sixty_seconds() -> None:
+    """A stamp 60 s ahead of sysUpTime is age 0; 61 s is a wrap. A tolerance
+    of 59 would make the first a wrap, so this pins the constant."""
+    up = 100 * _DAY
+    assert _aged(up, up + 60) == [0]
+    assert _aged(up, up + 61) == [_WRAP // 100 - 61]
+    assert _aged(up, up + 59) == [0]
+
+
+def test_a_lower_uptime_at_the_end_with_the_total_unchanged_is_a_restart() -> None:
+    rows = [("Jan 01 00:00:01 1970", "a")]
+    with pytest.raises(SnmpError, match="restarted during the read"):
+        _synthetic(rows, up=500_000, up_after=1_000)
+
+
+def test_a_lower_uptime_after_a_wrap_is_not_a_restart() -> None:
+    """The read began 5 s before the 32-bit wrap and ended after it."""
+    rows = [("Jan 01 00:00:01 1970", "a")]
+    log = _synthetic(rows, up=_WRAP - 500, up_after=300)
+    assert [e.message for e in log.events] == ["a"]
+
+
+def test_a_start_just_outside_the_wrap_window_is_a_restart() -> None:
+    rows = [("Jan 01 00:00:01 1970", "a")]
+    with pytest.raises(SnmpError, match="restarted during the read"):
+        _synthetic(rows, up=_WRAP - 60_001, up_after=300)

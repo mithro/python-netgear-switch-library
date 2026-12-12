@@ -8,10 +8,8 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
-from .errors import ConfigError
-
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Mapping
 
 
 class PoEDetect(enum.Enum):
@@ -524,20 +522,6 @@ class EventLog:
         if limit < 1:
             raise ValueError(f"event limit must be at least 1, not {limit}")
         return EventLog(total=self.total, events=self.events[:limit])
-
-
-def port_ifname(ports: Sequence[PortStatus], port: int) -> str:
-    """The switch's own name for port number ``port`` (its ifName, e.g.
-    ``"1/0/12"`` on a GSM7252PS or ``"1/g14"`` on an S3300), taken from a
-    ``get_ports`` result -- never composed from a pattern, because the naming
-    differs between models. Raises ``ConfigError`` for a number the switch does
-    not have, or one it reports without a name."""
-    for status in ports:
-        if status.port == port:
-            if status.name is None:
-                raise ConfigError(f"port {port} has no interface name on this switch")
-            return status.name
-    raise ConfigError(f"port {port} is not a port of this switch")
 
 
 @dataclass(frozen=True)

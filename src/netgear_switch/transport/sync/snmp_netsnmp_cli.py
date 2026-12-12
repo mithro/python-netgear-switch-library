@@ -12,7 +12,7 @@ import shutil
 import subprocess
 from typing import TYPE_CHECKING, Any, Protocol
 
-from ...protocols.snmp.client import SnmpError, SnmpRow
+from ...protocols.snmp.client import BULK_MAX_REPETITIONS, SnmpError, SnmpRow
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -246,7 +246,12 @@ class NetsnmpCliClient:
         return self._invoke(argv)
 
     def walk(self, base_oid: str) -> list[SnmpRow]:
-        argv = [*self._base_args("snmpbulkwalk"), self.host, base_oid]
+        argv = [
+            *self._base_args("snmpbulkwalk"),
+            f"-Cr{BULK_MAX_REPETITIONS}",
+            self.host,
+            base_oid,
+        ]
         # A walk of an absent subtree is not an error: real agents answer with a
         # lone "No Such Object" line, which parse_netsnmp_lines treats as empty.
         return self._invoke(argv, empty_subtree_ok=True)

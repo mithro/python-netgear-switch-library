@@ -9,8 +9,9 @@ import sys
 import traceback
 from typing import TYPE_CHECKING, TypedDict
 
+from netgear_switch.capabilities import require_supported
 from netgear_switch.errors import NetgearSwitchError
-from netgear_switch.models import PortSpeed, VlanMode, port_ifname
+from netgear_switch.models import PortSpeed, VlanMode
 from netgear_switch.registry import MODELS, Backend
 
 from . import capture, safety
@@ -300,9 +301,12 @@ def _cmd_events(
     args: argparse.Namespace, ctx: CliContext, get_switch: Callable[[], SyncSwitch]
 ) -> int:
     switch = get_switch()
+    # A backend that cannot serve the log is refused before the port is looked
+    # up, which would ask that backend for a credential.
+    require_supported(switch.model, switch.resolve_backend(), "get_event_log")
     # The port's name is looked up first, so a port the switch does not have
     # fails at once rather than after the ten-second event-table walk.
-    name = None if args.port is None else port_ifname(switch.get_ports(), args.port)
+    name = None if args.port is None else switch._event_log_port_name(args.port)
     log = switch.get_event_log()
     if name is not None:
         log = log.for_port(name)

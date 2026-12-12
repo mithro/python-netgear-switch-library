@@ -54,6 +54,7 @@ def _from_capture(key: str):
         [r for r in rows if r.oid.startswith(vo.event_log_time + ".")],
         [r for r in rows if r.oid.startswith(vo.event_log_message + ".")],
         scalar(vo.event_log_total),
+        scalar(oids.SYS_UP_TIME),
         time_base=vo.event_log_time,
         message_base=vo.event_log_message,
     )
@@ -290,3 +291,44 @@ def test_a_backend_that_cannot_serve_it_says_so_before_asking_for_a_password() -
         assert "cannot serve the event log" in text
         assert "HTTP" in text
         assert "password" not in text
+
+
+@pytest.mark.parametrize(
+    ("key", "port", "name"),
+    [
+        ("gsm7252ps", 12, "1/0/12"),
+        ("gsm7252ps", 1, "1/0/1"),
+        ("gsm7228ps", 14, "1/g14"),
+        ("gsm7228ps", 51, "1/xg51"),
+    ],
+)
+def test_a_port_number_becomes_the_switchs_name_with_two_narrow_walks(
+    key: str, port: int, name: str
+) -> None:
+    """Not get_ports: only the ifName and ifType columns are walked."""
+    from netgear_switch.errors import ConfigError
+
+    with VirtualSwitch(model=key) as mock:
+        inner = NetsnmpCliClient(f"{mock.host}:{mock.port}", mock.community)
+        walked: list[str] = []
+
+        class Counting:
+            def get(self, o):
+                return inner.get(o)
+
+            def walk(self, base):
+                walked.append(base)
+                return inner.walk(base)
+
+        reader = SnmpReader(Counting(), get_model(key))
+        assert reader.get_port_name(port) == name
+        assert walked == [oids.IF_NAME, oids.IF_TYPE]
+        with pytest.raises(ConfigError, match="port 999 is not a port"):
+            reader.get_port_name(999)
+        aio = PysnmpClient(mock.host, mock.community, port=mock.port)
+        assert (
+            asyncio.run(AsyncSnmpReader(aio, get_model(key)).get_port_name(port))
+            == name
+        )
+        with pytest.raises(ConfigError, match="not a port"):
+            asyncio.run(AsyncSnmpReader(aio, get_model(key)).get_port_name(999))
