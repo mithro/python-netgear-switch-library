@@ -101,6 +101,11 @@ Registered unconditionally.
      - Per-port PoE status and delivered power.
    * - ``get_mgmt_ip``
      - Management IP configuration and base MAC.
+   * - ``get_event_log``
+     - The switch's own event log (link up/down, PoE, spanning tree), newest
+       first. ``port`` (a port number) keeps the events that name that port;
+       ``limit`` (default 50) keeps the newest that many. Takes about ten
+       seconds. See :doc:`guide/reading`.
    * - ``snapshot``
      - Every read at once, over one backend.
    * - ``get_device``

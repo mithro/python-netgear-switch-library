@@ -23,7 +23,7 @@ class FakeClient:
     def get(self, oids: list[str]) -> list[SnmpRow]:
         return [row for oid in oids for row in self.walk(oid)]
 
-    def walk(self, base_oid: str) -> list[SnmpRow]:
+    def walk(self, base_oid: str, *, max_repetitions=None) -> list[SnmpRow]:
         return walk_by_prefix(self._tables, base_oid)
 
 

@@ -28,6 +28,7 @@ import tomllib
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from ..capabilities import require_supported
 from ..cli.resolve import resolve_switch
 from ..errors import (
     ConfigError,
@@ -346,6 +347,63 @@ def build_server(  # type: ignore[no-untyped-def]
         "sensors), each routed to the first backend that serves it. Fields no "
         "backend can serve come back empty rather than failing the whole call.",
     )
+
+    # By hand, not _register_read: the tool selects (``port``) and trims
+    # (``limit``) what the library returns, and says which port by NUMBER while
+    # the switch's messages name it by interface name.
+    @mcp.tool(
+        name="get_event_log",
+        description=(
+            "The switch's own event log: link up/down, PoE power and "
+            "spanning-tree events from the last 256 it keeps, newest first "
+            "(same-second events too). Served over SNMP for the GSM7252PS and "
+            "S3300 only; other models say so. Not the remote-logging "
+            "configuration (see get_syslog). 'port' (a port number) keeps only "
+            "events whose message names that port; 'limit' (default 50) then "
+            "keeps the newest that many of those. 'total' counts every event "
+            "the switch has logged since it started, read before the table, "
+            "NOT the selection returned. Events the switch logged during the "
+            "read overwrite rows, and those are left out rather than guessed. "
+            "Each event has the message, the switch's own time text (its zone "
+            "is not stated) and age_seconds, which is null unless the switch "
+            "has no clock set. The read takes about 5 s, with port up to 20 s."
+            + _BACKEND_DOC
+        ),
+    )
+    def get_event_log(
+        switch: str | None = None,
+        host: str | None = None,
+        model: str | None = None,
+        config: str | None = None,
+        community: str | None = None,
+        http_password: str | None = None,
+        nsdp_interface: str | None = None,
+        backend: str | None = None,
+        port: int | None = None,
+        limit: int = 50,
+    ) -> dict[str, Any]:
+        sw = resolver(
+            switch, host, model, config, community, http_password, nsdp_interface
+        )
+        chosen = _as_backend(backend)
+
+        def run():  # type: ignore[no-untyped-def]
+            if limit < 1:
+                raise ConfigError(f"limit must be at least 1, not {limit}")
+            # A backend that cannot serve the log is refused before the port is
+            # looked up, which would ask that backend for a credential.
+            require_supported(sw.model, sw.resolve_backend(chosen), "get_event_log")
+            # Name the port first, so a port the switch lacks fails before the
+            # slow event-table walk. Same backend as the read itself.
+            name = (
+                None if port is None else sw._event_log_port_name(port, backend=chosen)
+            )
+            log = sw.get_event_log(backend=chosen)
+            if name is not None:
+                log = log.for_port(name)
+            return log.newest(limit)
+
+        return _read("get_event_log", run)
 
     # By hand, not _register_read: NSDP is the only backend that can serve it, so
     # nsdp_device() takes no `backend` and the tool offers none.

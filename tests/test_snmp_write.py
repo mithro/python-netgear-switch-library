@@ -31,7 +31,7 @@ class FakeWriteClient:
     def get(self, oids_):
         return [row for oid in oids_ for row in self.walk(oid)]
 
-    def walk(self, base_oid):
+    def walk(self, base_oid, *, max_repetitions=None):
         return walk_by_prefix(self._tables, base_oid)
 
     def set(self, vb):
@@ -71,7 +71,7 @@ class FakeAsyncWriteClient:
             rows.extend(await self.walk(oid))
         return rows
 
-    async def walk(self, base_oid):
+    async def walk(self, base_oid, *, max_repetitions=None):
         return walk_by_prefix(self._tables, base_oid)
 
     async def set(self, vb):
