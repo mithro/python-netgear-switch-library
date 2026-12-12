@@ -102,6 +102,21 @@ there, which is what makes the vendor-free model work at all.
    data lives under ``4526.11``. Confusing the two is what made model
    auto-detection fail on that switch.
 
+Saving the configuration
+------------------------
+
+``SyncSwitch.save_config`` uses two scalars in NETGEAR-SWITCHING-MIB's
+``agentSystemGroup``: ``agentSaveConfig`` (object 1, read-write, ``enable(1)``
+starts a save to nvram) and ``agentSaveConfigStatus`` (object 11, read-only:
+``notInitiated(1)``, ``savingInProcess(2)``, ``savingComplete(3)``,
+``savingFailed(4)``). Both were read on a GSM7252PS (``4526.10``) and an S3300
+(``4526.11``); the SET has not been tried on either. See
+:ref:`saving-the-configuration` for what the result means.
+
+The group also holds the clear-config, startup-config-erase, factory-defaults
+and reset objects, so the OIDs are written out in full per model rather than
+built from the vendor base.
+
 Model identification
 --------------------
 

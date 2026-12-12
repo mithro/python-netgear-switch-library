@@ -47,6 +47,10 @@ The operations
      - Set the switch's host name.
    * - :py:obj:`~netgear_switch.sync_api.SyncSwitch.set_syslog_enabled`
      - Turn remote logging on or off. Does not change the collector list.
+   * - :py:obj:`~netgear_switch.sync_api.SyncSwitch.save_config`
+     - Save the running configuration to non-volatile memory. SNMP only, on the
+       GSM7252PS and S3300 only, and the write is unverified: see
+       :ref:`saving-the-configuration`.
    * - :py:obj:`~netgear_switch.sync_api.SyncSwitch.upload_certificate` / :py:obj:`~netgear_switch.sync_api.SyncSwitch.upload_certificate_scp`
      - Install an HTTPS server certificate — over the web UI, or by FASTPATH
        ``copy scp://``.
@@ -100,6 +104,75 @@ reported as success.
              )
          except WriteVerificationError as exc:
              print("the switch did not do what it said it did:", exc)
+
+.. _saving-the-configuration:
+
+Saving the configuration
+------------------------
+
+Every other write on this page changes the *running* configuration, which a
+restart or a power cut throws away. :py:obj:`~netgear_switch.sync_api.SyncSwitch.save_config`
+is what makes it survive. It stores the **whole** running configuration —
+including changes other people made and did not save — so call it once your own
+changes have read back clean.
+
+It is served over SNMP on the GSM7252PS and the S3300 only. Every other model,
+and every other backend, raises
+:py:obj:`~netgear_switch.errors.UnsupportedCapabilityError` before anything is
+sent. That is the scope of the change that added it, not a finding about the
+other switches: the FASTPATH CLI has ``write memory``, and a ``save_config``
+over it is not built yet.
+
+**The write is unverified.** Both OIDs — ``agentSaveConfig`` and
+``agentSaveConfigStatus``, in NETGEAR-SWITCHING-MIB's ``agentSystemGroup`` —
+were *read* on a real GSM7252PS and a real S3300 (``2`` and ``3`` on both). No
+SET of ``agentSaveConfig`` has been issued against any model, which
+``SaveConfigResult.write_verified`` says on every result. That the S3300 numbers
+the group like the GSM7252PS is read off those two answers, not off a MIB for
+that family.
+
+What it sends is exactly one SET, ``agentSaveConfig.0 := enable(1)``, to an OID
+typed out in full in ``src/netgear_switch/protocols/snmp/oids.py``. Its
+neighbours in the same group clear the configuration, erase the saved one or
+reset the switch, which is why nothing computes that OID by arithmetic and
+``tests/test_save_config.py`` pins every character.
+
+**What the result proves.** The status reads ``savingComplete`` on a switch that
+is not saving anything, so a ``savingComplete`` after the request does not show
+that *this* save ran. The result therefore records what was observed instead of
+just returning:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 70
+
+   * - Observed
+     - Result
+   * - Status was ``notInitiated`` or ``savingFailed`` before the request, and
+       ``savingComplete`` after it
+     - ``confirmed=True``: the status moved.
+   * - ``savingInProcess`` (or ``notInitiated``) seen after the request, then
+       ``savingComplete``
+     - ``confirmed=True``.
+   * - ``savingComplete`` before the request and at every read after it, for
+       ``SaveConfigTimeouts.settle`` seconds
+     - ``confirmed=False``. Returned, not raised: the save may have finished
+       before the first read. Nothing observed shows that it did.
+   * - ``savingFailed``
+     - :py:obj:`~netgear_switch.errors.WriteVerificationError`.
+   * - Not ``savingComplete`` within ``SaveConfigTimeouts.timeout``
+     - :py:obj:`~netgear_switch.errors.WriteVerificationError`.
+   * - A save already ``savingInProcess`` before the request
+     - :py:obj:`~netgear_switch.errors.WriteVerificationError`; nothing sent.
+   * - The SET refused
+     - ``SnmpError`` naming the OID and value; the configuration was not saved.
+   * - A status that cannot be read, or that is not one of the four the MIB
+       defines
+     - ``SnmpError``. Before the request nothing is sent; after it the message
+       says the request *was* sent and the outcome is unknown.
+
+``ngsw save-config`` exits 0 only for a confirmed save, and 3 for an
+unconfirmed one.
 
 Writes are model-specific in ways that matter
 ---------------------------------------------
@@ -274,8 +347,9 @@ adopting.
   production VLAN.
 * **Touch only a port that is link-down and has no description.** Never a
   described production port.
-* **Never save the configuration.** No ``write memory``: a mistake should not
-  survive a reboot.
+* **Never save the configuration.** No ``write memory``, and no
+  :py:obj:`~netgear_switch.sync_api.SyncSwitch.save_config`: a mistake should
+  not survive a reboot.
 * **Never change a management IP on a switch you need to keep talking to.**
 
 Why a write fails

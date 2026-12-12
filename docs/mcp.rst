@@ -120,7 +120,8 @@ exist otherwise — a model cannot call a tool that was never advertised.
 
 ``set_port_enabled``, ``set_poe``, ``cycle_poe``, ``clear_poe_fault``,
 ``set_pvid``, ``set_vlan_membership``, ``create_vlan``, ``delete_vlan``,
-``set_mgmt_ip``, ``upload_certificate``, ``upload_certificate_scp``.
+``set_mgmt_ip``, ``save_config``, ``upload_certificate``,
+``upload_certificate_scp``.
 
 Even with writes enabled, each disruptive operation requires the caller to pass
 ``force=true`` — the same rail the library and the CLI enforce — and
