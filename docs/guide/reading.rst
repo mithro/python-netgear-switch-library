@@ -118,10 +118,29 @@ name, which differs between models (``1/0/12`` on a GSM7252PS, ``1/g14`` and
 and looks the name up with ``get_ports``, then matches it as a whole word, so
 ``1/0/1`` does not match ``1/0/12``.
 
-The read raises rather than returning a doubtful list. A table whose rows do not
-match its total, a time text of any other form, and events logged while the
-table was being walked all raise ``SnmpError``. Other models refuse by name: the
-M4300s share the GSM7252PS's vendor subtree but have no capture
+The walk takes about ten seconds, and a busy switch logs events meanwhile. The
+total is read before the walk (T0) and after it (T1). New events overwrite
+exactly the rows ``(T0 .. T1-1) % 256`` and no others, so every other row held
+still and its time and message belong together. The result is the events
+numbered below T0 that were not overwritten (``256 - (T1 - T0)`` of them once
+the ring is full), newest first, and ``total`` is T0. It raises only when
+nothing trustworthy is left: ``T1 - T0 >= 256``, or ``T1 < T0`` or a smaller
+``sysUpTime`` (the switch restarted or its log was cleared).
+
+``age_seconds`` is relative to the ``sysUpTime`` read just before the walk,
+and every kept event was logged before that read, so it is never negative (an
+event stamped later raises).
+
+``port`` takes a port number. The name the switch uses for it is looked up with
+``get_ports`` and matched as a whole word in the message: port 1 (``1/0/1``)
+does not match ``1/0/10``, and ``1/g14`` does not match ``1/g4``. An uplink
+such as ``1/xg51`` selects every message that names it, which on the captured
+S3300 means the spanning-tree topology changes *received on* that port as well
+as its link and PoE events.
+
+Other failures raise ``SnmpError``: a table that lacks a row it should hold or
+holds one it should not, and a time text of any other form. Other models refuse
+by name: the M4300s share the GSM7252PS's vendor subtree but have no capture
 (``UNVERIFIED``), and the GS728TPP has no vendor subtree at all.
 
 Absent data is ``None``, never a substitute

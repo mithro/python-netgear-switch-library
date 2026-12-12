@@ -481,7 +481,8 @@ class Event:
     #: The switch's time text exactly as it stands, e.g. ``"Dec 10 18:38:17 2026"``.
     #: Its time zone is not stated by the switch, so it is never converted.
     time_text: str
-    #: Whole seconds between this event and the start of the read, or ``None``
+    #: Whole seconds between this event and the ``sysUpTime`` read just BEFORE
+    #: the table was walked (so never negative), or ``None``
     #: when that cannot be computed. It can be computed only on a switch with no
     #: clock set, whose log counts from 1 January 1970 at its own start (text
     #: with the year 1970): the age is then ``sysUpTime`` minus that count. With
@@ -497,8 +498,9 @@ class EventLog:
     Events that share a second keep the order the switch's table holds them in.
     """
 
-    #: Events logged since the switch started, which is more than ``len(events)``
-    #: once the table (256 entries) has wrapped.
+    #: Events logged since the switch started, read before the table was
+    #: walked. More than ``len(events)`` once the 256-entry table has wrapped,
+    #: and by the number of rows overwritten during a walk on a busy switch.
     total: int
     events: tuple[Event, ...]
 

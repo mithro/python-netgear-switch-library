@@ -62,6 +62,7 @@ def _parse(key: str, **override: list[SnmpRow]) -> EventLog:
         "times": under(vo.event_log_time),
         "messages": under(vo.event_log_message),
         "total_after": scalar(vo.event_log_total),
+        "up_time_after": scalar(oids.SYS_UP_TIME),
     }
     args.update(override)
     return parse.parse_event_log(
@@ -70,6 +71,7 @@ def _parse(key: str, **override: list[SnmpRow]) -> EventLog:
         args["times"],
         args["messages"],
         args["total_after"],
+        args["up_time_after"],
         time_base=vo.event_log_time,
         message_base=vo.event_log_message,
     )
@@ -140,7 +142,10 @@ def test_the_s3300_names_a_port_as_1_g_n_and_its_uplinks_1_xg_n() -> None:
 
 
 def _synthetic(
-    rows: list[tuple[str, str]], total: int | None = None, up: int = 100_000
+    rows: list[tuple[str, str]],
+    total: int | None = None,
+    up: int = 100_000,
+    n_after: int | None = None,
 ) -> EventLog:
     vo = oids.vendor_oids(get_model("gsm7252ps"))
     n = len(rows) if total is None else total
@@ -155,7 +160,8 @@ def _synthetic(
             SnmpRow(f"{vo.event_log_message}.{i}", m, "STRING")
             for i, (_t, m) in enumerate(rows)
         ],
-        [SnmpRow(vo.event_log_total, n, "INTEGER")],
+        [SnmpRow(vo.event_log_total, n_after or n, "INTEGER")],
+        [SnmpRow(oids.SYS_UP_TIME, up, "Timeticks")],
         time_base=vo.event_log_time,
         message_base=vo.event_log_message,
     )
@@ -213,11 +219,66 @@ def test_a_total_that_does_not_fit_the_table_raises() -> None:
         _parse("gsm7252ps", total=short, total_after=short)
 
 
-def test_events_logged_during_the_walk_raise() -> None:
+def test_events_logged_during_the_walk_drop_only_the_rows_they_overwrote() -> None:
+    """Total 12137 -> 12140: events 12137..12139 wrote rows 105, 106, 107, which
+    held events 11881..11883 when the walk began. Those three go; the other 253
+    rows held still, so the 253 events numbered below 12137 come back, newest
+    first, with total as read BEFORE the walk."""
     vo = oids.vendor_oids(get_model("gsm7252ps"))
-    later = [SnmpRow(vo.event_log_total, 12138, "INTEGER")]
-    with pytest.raises(SnmpError, match="advanced while it was read"):
-        _parse("gsm7252ps", total_after=later)
+    full = _parse("gsm7252ps")
+    later = [SnmpRow(vo.event_log_total, 12140, "INTEGER")]
+    log = _parse("gsm7252ps", total_after=later)
+    assert log.total == 12137
+    assert len(log.events) == 253 == 256 - 3
+    assert log.events == full.events[:253]  # the three oldest are the ones lost
+
+
+def test_a_read_the_log_lapped_raises() -> None:
+    vo = oids.vendor_oids(get_model("gsm7252ps"))
+    for n in (12137 + 256, 12137 + 1000):
+        later = [SnmpRow(vo.event_log_total, n, "INTEGER")]
+        with pytest.raises(SnmpError, match="replaced every row"):
+            _parse("gsm7252ps", total_after=later)
+    just_under = [SnmpRow(vo.event_log_total, 12137 + 255, "INTEGER")]
+    assert len(_parse("gsm7252ps", total_after=just_under).events) == 1
+
+
+def test_a_total_that_went_down_means_a_restart_and_raises() -> None:
+    vo = oids.vendor_oids(get_model("gsm7252ps"))
+    earlier = [SnmpRow(vo.event_log_total, 5, "INTEGER")]
+    with pytest.raises(SnmpError, match="restarted"):
+        _parse("gsm7252ps", total_after=earlier)
+
+
+def test_an_uptime_that_went_down_means_a_restart_and_raises() -> None:
+    back = [SnmpRow(oids.SYS_UP_TIME, 5, "Timeticks")]
+    with pytest.raises(SnmpError, match="restarted"):
+        _parse("gsm7252ps", up_time_after=back)
+
+
+def test_rows_that_appeared_during_a_walk_of_an_unfilled_table_are_left_out() -> None:
+    rows = [("Jan 01 00:00:01 1970", "a"), ("Jan 01 00:00:02 1970", "b")]
+    rows += [("Jan 01 00:00:03 1970", "new")]  # row 2, logged during the walk
+    log = _synthetic(rows, total=2, n_after=3)
+    assert [e.message for e in log.events] == ["b", "a"]
+    assert log.total == 2
+
+
+def test_an_unfilled_table_that_wrapped_during_the_walk_drops_the_overwritten() -> None:
+    # 255 events at the start, 258 after: events 255, 256, 257 went to rows
+    # 255, 0, 1, so rows 0 and 1 (events 0 and 1) were overwritten.
+    rows = [(f"Jan 01 00:{i // 60:02d}:{i % 60:02d} 1970", f"e{i}") for i in range(256)]
+    log = _synthetic(rows, total=255, up=100_000, n_after=258)
+    assert [e.message for e in log.events][:2] == ["e254", "e253"]
+    assert len(log.events) == 253
+    assert log.events[-1].message == "e2"
+
+
+def test_an_unexpected_extra_row_raises() -> None:
+    with pytest.raises(SnmpError, match="should not exist"):
+        _synthetic(
+            [("Jan 01 00:00:01 1970", "a"), ("Jan 01 00:00:02 1970", "b")], total=1
+        )
 
 
 def test_a_total_that_is_not_a_number_raises() -> None:
@@ -263,6 +324,7 @@ def test_a_gap_in_the_indices_raises() -> None:
                 SnmpRow(f"{vo.event_log_message}.5", "b", "STRING"),
             ],
             [SnmpRow(vo.event_log_total, 2, "INTEGER")],
+            [SnmpRow(oids.SYS_UP_TIME, 1, "Timeticks")],
             time_base=vo.event_log_time,
             message_base=vo.event_log_message,
         )

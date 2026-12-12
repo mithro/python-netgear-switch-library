@@ -302,6 +302,18 @@ class EventLogSim:
     up_time_ticks: int
     rows: list[tuple[str, str]]
 
+    def append(self, time_text: str, message: str, *, capacity: int = 256) -> None:
+        """Log one more event the way the switch does: event number ``total``
+        goes to row ``total % capacity``, overwriting the oldest once the ring
+        is full. Lets a test log an event in the middle of a walk."""
+        row = self.total % capacity
+        if row == len(self.rows):
+            self.rows.append((time_text, message))
+        else:
+            self.rows[row] = (time_text, message)
+        self.total += 1
+        self.unviewed += 1
+
 
 @dataclass
 class VlanSim:

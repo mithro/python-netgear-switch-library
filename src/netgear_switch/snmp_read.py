@@ -283,22 +283,24 @@ class SnmpReader:
 
         Not the remote-logging configuration -- see ``get_syslog`` for that.
         Read from the vendor table of the last 256 events; the walk is slow
-        (about ten seconds on a real switch). Newest event first. See
-        ``parse.parse_event_log`` for the ring order and the ``age_seconds``
-        rule.
+        (about ten seconds on a real switch). Newest event first. Events
+        logged during the walk do not fail it: the rows they overwrote are left
+        out and the rest returned -- see ``parse.parse_event_log`` for the ring
+        order, that rule and what ``age_seconds`` is relative to.
         """
         _require_event_log(self.model)
         vo = oids.vendor_oids(self.model)
         head = self.client.get([vo.event_log_total, oids.SYS_UP_TIME])
         times = self.client.walk(vo.event_log_time)
         messages = self.client.walk(vo.event_log_message)
-        tail = self.client.get([vo.event_log_total])
+        tail = self.client.get([vo.event_log_total, oids.SYS_UP_TIME])
         return parse.parse_event_log(
             _rows_for(head, vo.event_log_total),
             _rows_for(head, oids.SYS_UP_TIME),
             times,
             messages,
-            tail,
+            _rows_for(tail, vo.event_log_total),
+            _rows_for(tail, oids.SYS_UP_TIME),
             time_base=vo.event_log_time,
             message_base=vo.event_log_message,
         )
@@ -497,13 +499,14 @@ class AsyncSnmpReader:
         head = await self.client.get([vo.event_log_total, oids.SYS_UP_TIME])
         times = await self.client.walk(vo.event_log_time)
         messages = await self.client.walk(vo.event_log_message)
-        tail = await self.client.get([vo.event_log_total])
+        tail = await self.client.get([vo.event_log_total, oids.SYS_UP_TIME])
         return parse.parse_event_log(
             _rows_for(head, vo.event_log_total),
             _rows_for(head, oids.SYS_UP_TIME),
             times,
             messages,
-            tail,
+            _rows_for(tail, vo.event_log_total),
+            _rows_for(tail, oids.SYS_UP_TIME),
             time_base=vo.event_log_time,
             message_base=vo.event_log_message,
         )

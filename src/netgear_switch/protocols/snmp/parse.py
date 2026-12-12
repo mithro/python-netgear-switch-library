@@ -955,85 +955,98 @@ def parse_event_log(
     times: Sequence[SnmpRow],
     messages: Sequence[SnmpRow],
     total_after: Sequence[SnmpRow],
+    up_time_after: Sequence[SnmpRow],
     *,
     time_base: str,
     message_base: str,
 ) -> EventLog:
     """Vendor event-log columns -> ``EventLog``, newest event first.
 
-    The table is a ring of ``EVENT_LOG_CAPACITY`` rows written in index order
-    and then over again from index 0. MEASURED on both captured switches: the
-    newest event sits at index ``(total - 1) % 256`` (GSM7252PS: total 12137,
-    newest index 104; S3300: total 3773, newest index 188), and walking forward
-    from the next index to it the times never go backwards. So the events are
-    returned by walking the indices DOWN from that newest index, wrapping --
-    which also keeps the table's own order among events that share a second.
+    The table is a ring of ``EVENT_LOG_CAPACITY`` rows: event number ``n``
+    (counting from 0 since the switch started) lives in row ``n % 256``.
+    MEASURED on both captured switches: the newest event sits at
+    ``(total - 1) % 256`` (GSM7252PS: total 12137, row 104; S3300: total 3773,
+    row 188) and, reading forward from the next row round to it, the times never
+    go back. Events are returned newest first by event number, so events that
+    share a second keep the table's order.
 
-    Before the first lap the table is not full; it then holds exactly ``total``
-    rows at indices ``0..total-1`` (not captured, so any other shape raises
-    rather than being ordered on a guess). The rows must be exactly those
-    indices, in both columns.
+    The walk takes about ten seconds, during which a busy switch logs more
+    events, so ``total`` (T0) is read before the walk and ``total_after`` (T1)
+    after it. New events overwrite exactly the rows ``(T0 .. T1-1) % 256`` and
+    nothing else, so every other row held still for the whole walk and its time
+    and message belong together. The result holds the events numbered below T0
+    that were not overwritten -- ``256 - (T1 - T0)`` of them once the ring is
+    full -- and ``EventLog.total`` is T0. Before the first lap the same
+    numbering holds: rows that appeared during the walk are left out. It raises
+    only when nothing trustworthy is left: ``T1 - T0 >= 256`` (every row may
+    have been replaced), ``T1 < T0`` or an uptime that went backwards (the
+    switch restarted or its log was cleared), or a table that lacks a row it
+    should hold or holds one it should not.
 
     ``age_seconds`` is set only for a time text in the clockless year (see
-    ``Event.age_seconds``): ``sysUpTime`` minus the count since 1 January 1970.
-    An event stamped after the switch's own uptime cannot be, and raises.
-
-    ``total_after`` is the total read again once both columns were walked (the
-    walk takes about ten seconds). A different value means events were logged
-    during the walk, so slots were overwritten between the two column reads and
-    the pairing of time to message -- and the choice of newest index -- cannot
-    be trusted; that raises instead of returning a table that may be torn.
+    ``Event.age_seconds``): ``up_time`` -- the ``sysUpTime`` read in the same
+    request as ``total``, BEFORE the walk -- minus the count since 1 January
+    1970. Every kept event was logged before that read, so the age is never
+    negative; if one is, the table is inconsistent and it raises.
     """
-    total_n = _first_int(total)
-    after_n = _first_int(total_after)
-    if after_n != total_n:
-        raise SnmpError(
-            f"the event log advanced while it was read (total {total_n}, then "
-            f"{after_n}); its slots were overwritten mid-walk, so read it again"
-        )
+    t0 = _first_int(total)
+    t1 = _first_int(total_after)
     ticks = _first_int(up_time)
-    if total_n is None or total_n < 0:
+    ticks_after = _first_int(up_time_after)
+    if t0 is None or t0 < 0 or t1 is None:
         raise SnmpError(
-            f"event log total is not a count: {[r.value for r in total]!r}"
+            f"event log total is not a count: {[r.value for r in total]!r}, "
+            f"then {[r.value for r in total_after]!r}"
         )
-    if ticks is None or ticks < 0:
+    if ticks is None or ticks < 0 or ticks_after is None:
         raise SnmpError(
-            f"sysUpTime is not a tick count: {[r.value for r in up_time]!r}"
+            f"sysUpTime is not a tick count: {[r.value for r in up_time]!r}, "
+            f"then {[r.value for r in up_time_after]!r}"
+        )
+    if t1 < t0 or ticks_after < ticks:
+        raise SnmpError(
+            f"the switch restarted or its event log was cleared during the read "
+            f"(total {t0}, then {t1}; sysUpTime {ticks}, then {ticks_after})"
+        )
+    if t1 - t0 >= EVENT_LOG_CAPACITY:
+        raise SnmpError(
+            f"{t1 - t0} events were logged while the event log was read (total "
+            f"{t0}, then {t1}), enough to have replaced every row"
         )
     time_text = index_str_column(times, time_base)
     message_text = index_str_column(messages, message_base)
-    count = len(time_text)
-    expected = min(total_n, EVENT_LOG_CAPACITY)
-    if (
-        count != expected
-        or set(time_text) != set(range(count))
-        or set(message_text) != set(time_text)
-    ):
-        raise SnmpError(
-            f"event log table does not match its total: the switch counts "
-            f"{total_n} events, so the table should hold the indices "
-            f"0..{expected - 1} in both the time and message columns, but the "
-            f"time column has {count} rows and the message column "
-            f"{len(message_text)}"
-        )
+    # Events still in their rows when the walk ended, newest first.
+    kept = range(t0 - 1, max(0, t1 - EVENT_LOG_CAPACITY) - 1, -1)
+    rows = [n % EVENT_LOG_CAPACITY for n in kept]
+    # Rows this read may legitimately hold besides those: the ones events
+    # logged during the walk wrote to.
+    moved = {n % EVENT_LOG_CAPACITY for n in range(t0, t1)}
+    for name, column in (("time", time_text), ("message", message_text)):
+        missing = [r for r in rows if r not in column]
+        extra = set(column) - set(rows) - moved
+        if missing or extra:
+            raise SnmpError(
+                f"event log {name} column does not match its total: the switch "
+                f"counts {t0} events (then {t1}), so rows {sorted(missing)[:5]} "
+                f"are missing and rows {sorted(extra)[:5]} should not exist"
+            )
     up_seconds = ticks // 100
     events: list[Event] = []
-    for step in range(count):
-        index = (total_n - 1 - step) % count
-        text = time_text[index]
-        when = _event_time(text, time_base, index)
+    for row in rows:
+        text = time_text[row]
+        when = _event_time(text, time_base, row)
         age: int | None = None
         if when.year == _CLOCKLESS_YEAR:
             age = up_seconds - int((when - _EPOCH_1970).total_seconds())
             if age < 0:
                 raise SnmpError(
-                    f"event {index} is stamped {text!r}, after the switch's own "
-                    f"uptime of {up_seconds} s"
+                    f"event row {row} is stamped {text!r}, after the switch's "
+                    f"own uptime of {up_seconds} s when the read began"
                 )
         events.append(
-            Event(message=message_text[index], time_text=text, age_seconds=age)
+            Event(message=message_text[row], time_text=text, age_seconds=age)
         )
-    return EventLog(total=total_n, events=tuple(events))
+    return EventLog(total=t0, events=tuple(events))
 
 
 def parse_mgmt_ip(
