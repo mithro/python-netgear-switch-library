@@ -996,7 +996,8 @@ def _parse_args(
         "--port",
         type=int,
         default=env.get(_PORT_ENV),
-        help=f"TCP port for streamable-http (default: ${_PORT_ENV}, else 8000)",
+        help=f"TCP port for streamable-http (default: ${_PORT_ENV}, "
+        "else 8000)",
     )
     args = ap.parse_args(argv)
     # argparse validates `choices` only for values given on the command line,
