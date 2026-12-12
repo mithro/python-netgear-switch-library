@@ -385,7 +385,9 @@ class SaveConfigTimeouts:
     """Injectable ``save_config`` deadlines (seconds); tests pass tiny values.
 
     ``timeout``: how long the status may stay short of ``savingComplete`` after
-    the request before ``save_config`` gives up and raises.
+    the request before ``save_config`` gives up and raises. It is checked after
+    each read of the status, so a switch that answers slowly can exceed it by the
+    time one read takes (the SNMP client's own timeout and retries).
 
     ``settle``: only used when the status already read ``savingComplete`` BEFORE
     the request. Then a ``savingComplete`` read after it proves nothing by
@@ -455,11 +457,17 @@ class _SaveWatch:
         if not self._seen or self._seen[-1] is not status:
             self._seen.append(status)
         if status is SaveConfigStatus.SAVING_FAILED:
+            stale = (
+                " It read savingFailed before the request too, and nothing else "
+                "since, so this may be the earlier failure."
+                if self._before is status and len(self._seen) == 1
+                else ""
+            )
             raise WriteVerificationError(
                 f"model {self._model_key!r} reports the save FAILED "
                 f"(savingFailed, {self._oids.status}); the running configuration "
                 f"is NOT known to be saved. Status before the request: "
-                f"{self._before.name}; after: {[s.name for s in self._seen]}",
+                f"{self._before.name}; after: {[s.name for s in self._seen]}.{stale}",
                 before=self._before,
                 after=tuple(self._seen),
             )
@@ -509,9 +517,10 @@ def _refuse_save_in_flight(model_key: str, oid: str, before: SaveConfigStatus) -
 def _save_refused(model_key: str, oid: str, exc: SnmpError) -> SnmpError:
     return SnmpError(
         f"save_config on model {model_key!r}: SET {oid} = "
-        f"{oids.SAVE_CONFIG_ENABLE} (INTEGER enable) was refused or failed: "
-        f"{exc}. The request was not confirmed as accepted; the running "
-        "configuration is NOT known to be saved."
+        f"{oids.SAVE_CONFIG_ENABLE} (INTEGER enable) failed: {exc}. "
+        "If the switch refused it, nothing was saved; if only its answer was "
+        "lost, the request may have been carried out. The running configuration "
+        "is NOT known to be saved."
     )
 
 

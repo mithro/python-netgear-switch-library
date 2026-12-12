@@ -125,7 +125,9 @@ exist otherwise — a model cannot call a tool that was never advertised.
 
 Even with writes enabled, each disruptive operation requires the caller to pass
 ``force=true`` — the same rail the library and the CLI enforce — and
-``protected_ports`` from the inventory still applies.
+``protected_ports`` from the inventory still applies. ``save_config`` is the
+exception: it changes no setting, so it does not ask for ``force``. It answers
+``ok: false`` without an ``error`` when nothing showed that the save ran.
 
 .. warning::
 

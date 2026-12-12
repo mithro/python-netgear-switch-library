@@ -364,6 +364,27 @@ def test_a_refused_set_raises_and_names_the_oid_and_value(run: Any) -> None:
     assert exc.value.__cause__ is refusal
 
 
+@RUNNERS
+def test_a_lost_answer_is_not_called_a_refusal(run: Any) -> None:
+    """The switch may have carried the request out; only its answer was lost."""
+    with pytest.raises(SnmpError) as exc:
+        run("gsm7252ps", [C], set_error=SnmpError("Timeout: No Response"))
+    message = str(exc.value)
+    assert "Timeout: No Response" in message
+    assert "was refused" not in message
+    assert "may have been carried out" in message
+
+
+@DRIVERS
+def test_a_failure_that_was_there_before_is_named_as_such(drive: Any) -> None:
+    with pytest.raises(WriteVerificationError) as exc:
+        drive(Script([F, F]))
+    assert "may be the earlier failure" in str(exc.value)
+    with pytest.raises(WriteVerificationError) as exc:
+        drive(Script([F, S, F]))  # it left "failed" first: this save's own
+    assert "may be the earlier failure" not in str(exc.value)
+
+
 @DRIVERS
 def test_a_refused_set_is_not_followed_by_polling(drive: Any) -> None:
     script = Script([C], set_error=SnmpError("notWritable"))

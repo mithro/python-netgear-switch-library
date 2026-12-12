@@ -817,8 +817,9 @@ def _register_write_tools(mcp, resolver) -> None:  # type: ignore[no-untyped-def
         """Save the running configuration to non-volatile memory. SNMP only,
         on the GSM7252PS and S3300 only; the write is unverified on hardware.
         Stores EVERYTHING currently running, including others' unsaved changes.
-        Returns what was observed: `confirmed` is true only when the status
-        changed around the request and ended complete."""
+        Returns what was observed: `confirmed` (and `ok`) is true only when the
+        status changed around the request and ended complete. False without an
+        `error` means the save may have run; nothing showed that it did."""
         sw = resolver(
             switch, host, model, config, community, http_password, nsdp_interface
         )
@@ -829,7 +830,11 @@ def _register_write_tools(mcp, resolver) -> None:  # type: ignore[no-untyped-def
             return {"unsupported": True, "op": "save_config", "detail": str(exc)}
         except NetgearSwitchError as exc:
             return {"error": str(exc), "op": "save_config"}
-        return {"ok": True, "op": "save_config", **save_config_report(result)}
+        return {
+            "ok": result.confirmed,
+            "op": "save_config",
+            **save_config_report(result),
+        }
 
     @mcp.tool()
     def set_mgmt_ip(

@@ -411,6 +411,7 @@ def test_save_config_tool_reports_what_was_observed(monkeypatch) -> None:
     res = _call(srv, "save_config", {"host": "h", "model": "gsm7252ps"})[0]
     assert calls == [("save_config", False)]
     assert res["op"] == "save_config"
+    assert res["ok"] is False  # nothing showed that this save ran
     assert res["confirmed"] is False
     assert res["statuses_after"] == ["SAVING_COMPLETE"]
     assert res["write_verified"] is False
