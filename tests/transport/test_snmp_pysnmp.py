@@ -180,7 +180,7 @@ def test_get_raises_on_no_such_instance(monkeypatch):
 def test_walk_filters_absent_and_wraps(monkeypatch):
     c = PysnmpClient("h", "public")
 
-    async def fake_do_walk(base_oid):
+    async def fake_do_walk(base_oid, max_repetitions=None):
         return [
             ("1.3.6.1.2.1.2.2.1.8.1", 1, "INTEGER"),
             ("1.3.6.1.2.1.2.2.1.8.2", "", "ENDOFMIBVIEW"),
@@ -228,7 +228,7 @@ def test_get_reraises_snmp_error_unwrapped(monkeypatch):
 def test_walk_reraises_snmp_error_unwrapped(monkeypatch):
     c = PysnmpClient("h", "public")
 
-    async def raises_snmp_error(base_oid):
+    async def raises_snmp_error(base_oid, max_repetitions=None):
         raise SnmpError("agent unreachable")
 
     monkeypatch.setattr(c, "_do_walk", raises_snmp_error)
@@ -239,7 +239,7 @@ def test_walk_reraises_snmp_error_unwrapped(monkeypatch):
 def test_walk_error_wraps(monkeypatch):
     c = PysnmpClient("h", "public")
 
-    async def boom(base_oid):
+    async def boom(base_oid, max_repetitions=None):
         raise RuntimeError("engine down")
 
     monkeypatch.setattr(c, "_do_walk", boom)
@@ -521,3 +521,29 @@ def test_set_many_wraps_unexpected_exception(monkeypatch):
     monkeypatch.setattr(c, "_do_set", boom)
     with pytest.raises(SnmpError):
         asyncio.run(c.set(SetVarbind("1.3.6.1.2.1.2.2.1.7.5", 2, "i")))
+
+
+@pytest.mark.parametrize(("given", "asked"), [(None, 25), (50, 50)])
+def test_walk_asks_for_25_rows_unless_told_otherwise(monkeypatch, given, asked):
+    """Today's 25 stays the default; max_repetitions overrides it per walk."""
+    c = PysnmpClient("h", "public")
+    seen: list[int] = []
+
+    async def fake_bulk_walk_cmd(
+        engine,
+        community,
+        target,
+        context,
+        non_rep,
+        max_rep,
+        obj,
+        *,
+        lexicographicMode,  # noqa: N803
+    ):
+        seen.append(max_rep)
+        return
+        yield
+
+    _install_fake_pysnmp(monkeypatch, bulk_walk_cmd=fake_bulk_walk_cmd)
+    asyncio.run(c.walk("1.3.6.1.2.1.2.2.1.8", max_repetitions=given))
+    assert seen == [asked]

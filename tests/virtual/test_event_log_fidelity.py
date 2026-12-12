@@ -145,8 +145,8 @@ class _BusySwitchClient:
     def get(self, oid_list):
         return self._inner.get(oid_list)
 
-    def walk(self, base):
-        rows = self._inner.walk(base)
+    def walk(self, base, *, max_repetitions=None):
+        rows = self._inner.walk(base, max_repetitions=max_repetitions)
         if base in self._after:
             for _ in range(self._burst):
                 self.logged += 1
@@ -244,8 +244,8 @@ class _AsyncBusyClient:
     async def get(self, oid_list):
         return await self._inner.get(oid_list)
 
-    async def walk(self, base):
-        rows = await self._inner.walk(base)
+    async def walk(self, base, *, max_repetitions=None):
+        rows = await self._inner.walk(base, max_repetitions=max_repetitions)
         if base == self._time:
             for _ in range(self._burst):
                 self.logged += 1
@@ -316,9 +316,9 @@ def test_a_port_number_becomes_the_switchs_name_with_two_narrow_walks(
             def get(self, o):
                 return inner.get(o)
 
-            def walk(self, base):
+            def walk(self, base, *, max_repetitions=None):
                 walked.append(base)
-                return inner.walk(base)
+                return inner.walk(base, max_repetitions=max_repetitions)
 
         reader = SnmpReader(Counting(), get_model(key))
         assert reader.get_port_name(port) == name
@@ -345,3 +345,65 @@ def test_the_facades_name_a_port_over_snmp_only() -> None:
         aio = PysnmpClient(mock.host, mock.community, port=mock.port)
         switch = AsyncSwitch(get_model(key), host=mock.host, snmp_client=aio)
         assert asyncio.run(switch._event_log_port_name(14)) == "1/g14"
+
+
+class _Recording:
+    """Wraps a client; notes each walk's base and max_repetitions."""
+
+    def __init__(self, inner, *, keep=None):
+        self._inner, self._keep = inner, keep
+        self.walks: list[tuple[str, int | None]] = []
+
+    def get(self, oid_list):
+        return self._inner.get(oid_list)
+
+    def walk(self, base, *, max_repetitions=None):
+        self.walks.append((base, max_repetitions))
+        rows = self._inner.walk(base, max_repetitions=max_repetitions)
+        return rows if self._keep is None else rows[: self._keep]
+
+
+class _AsyncRecording:
+    def __init__(self, inner):
+        self._inner = inner
+        self.walks: list[tuple[str, int | None]] = []
+
+    async def get(self, oid_list):
+        return await self._inner.get(oid_list)
+
+    async def walk(self, base, *, max_repetitions=None):
+        self.walks.append((base, max_repetitions))
+        return await self._inner.walk(base, max_repetitions=max_repetitions)
+
+
+@pytest.mark.parametrize("key", MEASURED)
+def test_only_the_event_log_column_walks_ask_for_50_rows(key: str) -> None:
+    model = get_model(key)
+    vo = oids.vendor_oids(model)
+    with VirtualSwitch(model=key) as mock:
+        sync = _Recording(NetsnmpCliClient(f"{mock.host}:{mock.port}", mock.community))
+        SnmpReader(sync, model).get_event_log()
+        assert sync.walks == [
+            (vo.event_log_time, 50),
+            (vo.event_log_message, 50),
+        ]
+        sync.walks.clear()
+        SnmpReader(sync, model).get_port_name(1)
+        assert sync.walks
+        assert all(n is None for _base, n in sync.walks)
+        aio = _AsyncRecording(PysnmpClient(mock.host, mock.community, port=mock.port))
+        asyncio.run(AsyncSnmpReader(aio, model).get_event_log())
+        assert aio.walks == [
+            (vo.event_log_time, 50),
+            (vo.event_log_message, 50),
+        ]
+
+
+@pytest.mark.parametrize("key", MEASURED)
+def test_an_event_log_truncated_to_50_rows_raises(key: str) -> None:
+    """A device that stops a column walk at 50 rows must not pass as a log."""
+    with VirtualSwitch(model=key) as mock:
+        inner = NetsnmpCliClient(f"{mock.host}:{mock.port}", mock.community)
+        reader = SnmpReader(_Recording(inner, keep=50), get_model(key))
+        with pytest.raises(SnmpError, match="does not match its total"):
+            reader.get_event_log()

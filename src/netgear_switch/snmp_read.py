@@ -33,6 +33,13 @@ if TYPE_CHECKING:
     from .registry import SwitchModel
 
 
+#: GETBULK max-repetitions for the two event-log column walks only. Measured
+#: on the gsm7252ps (1.7 s a column) and the s3300 (3.2 s a column) against
+#: the default; NOT safe in general: see the note on ``oids.PETH_PSE_PORT_ADMIN``
+#: (a GS728TPP answered a ``-Cr25`` walk with truncated rows and no error). Here
+#: a short or mixed table raises in ``parse_event_log``.
+_EVENT_LOG_MAX_REPETITIONS = 50
+
 #: Why the event log is refused, as constants so ``capabilities`` states the
 #: same reason the reader raises.
 _NO_VENDOR_EVENT_LOG = (
@@ -303,8 +310,12 @@ class SnmpReader:
         _require_event_log(self.model)
         vo = oids.vendor_oids(self.model)
         head = self.client.get([vo.event_log_total, oids.SYS_UP_TIME])
-        times = self.client.walk(vo.event_log_time)
-        messages = self.client.walk(vo.event_log_message)
+        times = self.client.walk(
+            vo.event_log_time, max_repetitions=_EVENT_LOG_MAX_REPETITIONS
+        )
+        messages = self.client.walk(
+            vo.event_log_message, max_repetitions=_EVENT_LOG_MAX_REPETITIONS
+        )
         tail = self.client.get([vo.event_log_total, oids.SYS_UP_TIME])
         return parse.parse_event_log(
             _rows_for(head, vo.event_log_total),
@@ -430,9 +441,7 @@ class AsyncSnmpReader:
             else []
         )
         # Column-scoped walks -- see SnmpReader.get_poe.
-        status = await w(oids.PETH_PSE_PORT_ADMIN) + await w(
-            oids.PETH_PSE_PORT_DETECT
-        )
+        status = await w(oids.PETH_PSE_PORT_ADMIN) + await w(oids.PETH_PSE_PORT_DETECT)
         return parse.parse_poe(status, power)
 
     async def get_sensors(self) -> list[Sensor]:
@@ -514,8 +523,12 @@ class AsyncSnmpReader:
         _require_event_log(self.model)
         vo = oids.vendor_oids(self.model)
         head = await self.client.get([vo.event_log_total, oids.SYS_UP_TIME])
-        times = await self.client.walk(vo.event_log_time)
-        messages = await self.client.walk(vo.event_log_message)
+        times = await self.client.walk(
+            vo.event_log_time, max_repetitions=_EVENT_LOG_MAX_REPETITIONS
+        )
+        messages = await self.client.walk(
+            vo.event_log_message, max_repetitions=_EVENT_LOG_MAX_REPETITIONS
+        )
         tail = await self.client.get([vo.event_log_total, oids.SYS_UP_TIME])
         return parse.parse_event_log(
             _rows_for(head, vo.event_log_total),
