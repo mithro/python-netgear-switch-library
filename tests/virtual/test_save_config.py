@@ -231,7 +231,7 @@ def test_a_refused_set_raises_and_nothing_is_saved(
     with pytest.raises(SnmpError) as exc:
         writer.save_config(timeouts=FAST)
     assert SAVE_OIDS[model_key][0] in str(exc.value)
-    assert "NOT saved" in str(exc.value)
+    assert "NOT known to be saved" in str(exc.value)
     assert mock.state.save_config.requests == 0
     assert mock.state.save_config.unsaved is True
 

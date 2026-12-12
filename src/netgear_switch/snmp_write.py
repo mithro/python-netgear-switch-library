@@ -510,7 +510,8 @@ def _save_refused(model_key: str, oid: str, exc: SnmpError) -> SnmpError:
     return SnmpError(
         f"save_config on model {model_key!r}: SET {oid} = "
         f"{oids.SAVE_CONFIG_ENABLE} (INTEGER enable) was refused or failed: "
-        f"{exc}. The running configuration was NOT saved."
+        f"{exc}. The request was not confirmed as accepted; the running "
+        "configuration is NOT known to be saved."
     )
 
 

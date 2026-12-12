@@ -348,7 +348,7 @@ def test_a_refused_set_raises_and_names_the_oid_and_value(run: Any) -> None:
     assert GSM7252PS_SAVE in message
     assert "gsm7252ps" in message
     assert "commitFailed" in message
-    assert "NOT saved" in message
+    assert "NOT known to be saved" in message
     assert exc.value.__cause__ is refusal
 
 
