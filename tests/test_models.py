@@ -1,3 +1,5 @@
+import pytest
+
 from netgear_switch.models import (
     LLDPNeighbor,
     MacEntry,
@@ -103,3 +105,48 @@ def test_switchdata_is_hashable_and_equatable():
     assert a == b
     assert hash(a) == hash(b)  # SwitchData must be hashable
     assert hash(SwitchData(model="m", host="h")) is not None  # default too
+
+
+def test_event_log_selection_by_port_name_matches_whole_words() -> None:
+    from netgear_switch.models import Event, EventLog
+
+    log = EventLog(
+        total=9,
+        events=(
+            Event("Link Up: 1/0/12", "t", None),
+            Event("Link Up: 1/0/123", "t", None),
+            Event("Link Up: 1/0/1", "t", None),
+            Event("Link Up: 11/0/12", "t", None),
+            Event("PoE: 1/0/12     power down", "t", None),
+        ),
+    )
+    assert [e.message for e in log.for_port("1/0/12").events] == [
+        "Link Up: 1/0/12",
+        "PoE: 1/0/12     power down",
+    ]
+    assert log.for_port("1/0/12").total == 9  # describes the switch, not the pick
+    assert [e.message for e in log.for_port("1/0/1").events] == ["Link Up: 1/0/1"]
+
+
+def test_event_log_newest_rejects_a_limit_below_one() -> None:
+    from netgear_switch.models import EventLog
+
+    with pytest.raises(ValueError, match="at least 1"):
+        EventLog(total=0, events=()).newest(0)
+
+
+def test_port_ifname_comes_from_the_switchs_own_names() -> None:
+    from netgear_switch.errors import ConfigError
+    from netgear_switch.models import PortStatus, port_ifname
+
+    ports = [
+        PortStatus(14, "1/g14", True, True, 1000),
+        PortStatus(51, "1/xg51", True, True, 10000),
+        PortStatus(7, None, True, True, 1000),
+    ]
+    assert port_ifname(ports, 14) == "1/g14"
+    assert port_ifname(ports, 51) == "1/xg51"
+    with pytest.raises(ConfigError, match="no interface name"):
+        port_ifname(ports, 7)
+    with pytest.raises(ConfigError, match="not a port"):
+        port_ifname(ports, 99)
