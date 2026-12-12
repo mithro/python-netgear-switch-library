@@ -203,7 +203,7 @@ def _sdk_server(  # type: ignore[no-untyped-def]
         in_constructor = bind
         in_run = {}
 
-    class Server(SdkServer):  # type: ignore[misc, valid-type]
+    class Server(SdkServer):  # type: ignore[misc]
         def tool(self, *args, **kwargs):  # type: ignore[no-untyped-def]
             register = super().tool(*args, **kwargs)
 
