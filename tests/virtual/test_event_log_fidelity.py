@@ -332,3 +332,16 @@ def test_a_port_number_becomes_the_switchs_name_with_two_narrow_walks(
         )
         with pytest.raises(ConfigError, match="not a port"):
             asyncio.run(AsyncSnmpReader(aio, get_model(key)).get_port_name(999))
+
+
+def test_the_facades_name_a_port_over_snmp_only() -> None:
+    from netgear_switch import AsyncSwitch
+
+    key = "gsm7228ps"
+    with VirtualSwitch(model=key) as mock:
+        snmp = NetsnmpCliClient(f"{mock.host}:{mock.port}", mock.community)
+        sync = SyncSwitch(get_model(key), host=mock.host, snmp_client=snmp)
+        assert sync._event_log_port_name(51) == "1/xg51"
+        aio = PysnmpClient(mock.host, mock.community, port=mock.port)
+        switch = AsyncSwitch(get_model(key), host=mock.host, snmp_client=aio)
+        assert asyncio.run(switch._event_log_port_name(14)) == "1/g14"

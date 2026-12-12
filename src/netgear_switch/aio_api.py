@@ -462,7 +462,16 @@ class AsyncSwitch:
         """The switch's name for ``port``, as event-log messages spell it: one
         narrow read over the same backend, not ``get_ports``. Private: a helper
         for the CLI and the MCP tool, not an operation."""
-        return await self._read(lambda r: r.get_port_name(port), backend)
+
+        async def read(r: object) -> str:
+            if not isinstance(r, AsyncSnmpReader):
+                raise UnsupportedCapabilityError(
+                    "only the SNMP backend reads the event log, so only it names "
+                    "a port for it"
+                )
+            return await r.get_port_name(port)
+
+        return await self._read(read, backend)
 
     async def get_event_log(self, *, backend: Backend | None = None) -> EventLog:
         """Async twin of ``SyncSwitch.get_event_log`` -- see there."""
