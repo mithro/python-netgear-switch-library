@@ -464,6 +464,66 @@ class SyslogConfig:
     servers: tuple[SyslogServer, ...]
 
 
+class SaveConfigStatus(enum.Enum):
+    """``agentSaveConfigStatus`` -- how the switch says a save is going.
+
+    The values are the MIB's own enumeration (NETGEAR-SWITCHING-MIB,
+    ``agentSystemGroup`` object 11), read from the MIB text.
+    """
+
+    NOT_INITIATED = 1
+    SAVING_IN_PROCESS = 2
+    SAVING_COMPLETE = 3
+    SAVING_FAILED = 4
+
+
+@dataclass(frozen=True)
+class SaveConfigResult:
+    """What ``save_config`` actually observed -- not just that it returned.
+
+    ``agentSaveConfigStatus`` reads ``SAVING_COMPLETE`` on a switch that has not
+    been asked to save anything (both switches that were read before this was
+    written said 3 while idle). So a status of 3 AFTER the save request does not,
+    on its own, prove that THIS save ran. ``confirmed`` says whether the
+    observations do prove it, and the raw observations are kept so a caller can
+    see why:
+
+    * ``confirmed`` is True only when the final status is ``SAVING_COMPLETE``
+      AND the status machine visibly reacted to the request: it was not already
+      ``SAVING_COMPLETE`` before the request, or it left ``SAVING_COMPLETE``
+      (was seen ``SAVING_IN_PROCESS`` or ``NOT_INITIATED``) after it.
+    * ``confirmed`` is False when the status read ``SAVING_COMPLETE`` before and
+      at every poll after: the switch either finished before the first poll or
+      never started. The save may well have happened; nothing observed shows it.
+
+    A failed save (``SAVING_FAILED``), a status stuck short of complete, and a
+    refused SET are not results: they raise.
+    """
+
+    model_key: str
+    #: The status read immediately BEFORE the save request was sent.
+    status_before: SaveConfigStatus
+    #: Every distinct status read AFTER the request, in order (consecutive
+    #: repeats collapsed). The last entry is the final status.
+    statuses_after: tuple[SaveConfigStatus, ...]
+    #: See the class docstring.
+    confirmed: bool
+    #: False while no SET of the save object has ever been checked against this
+    #: model's hardware (see ``protocols.snmp.oids.SaveConfigOids``). The OIDs
+    #: themselves were read from the real switches; the write was not tried.
+    write_verified: bool
+
+    @property
+    def status_after(self) -> SaveConfigStatus:
+        """The final status read."""
+        return self.statuses_after[-1]
+
+    @property
+    def in_process_seen(self) -> bool:
+        """Was ``SAVING_IN_PROCESS`` ever observed after the request?"""
+        return SaveConfigStatus.SAVING_IN_PROCESS in self.statuses_after
+
+
 @dataclass(frozen=True)
 class DetectedModel:
     """Result of identifying a switch's model over SNMP (sysObjectID + sysDescr).

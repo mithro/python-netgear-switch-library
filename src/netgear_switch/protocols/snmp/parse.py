@@ -16,12 +16,13 @@ from ...models import (
     PoEStatus,
     PortStats,
     PortStatus,
+    SaveConfigStatus,
     Sensor,
     SyslogConfig,
     SyslogServer,
     VLANInfo,
 )
-from .client import SnmpError, SnmpRow
+from .client import ABSENT_TYPES, SnmpError, SnmpRow
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -1013,6 +1014,39 @@ def parse_hostname(rows: Sequence[SnmpRow]) -> str:
             "than an absent hostname"
         )
     return value
+
+
+def parse_save_config_status(rows: Sequence[SnmpRow], oid: str) -> SaveConfigStatus:
+    """Decode one exact-OID GET of ``agentSaveConfigStatus`` (see ``SaveConfigOids``).
+
+    Strict, because the caller is deciding whether a configuration is safe on
+    flash: a missing row, an absent-object marker, a value that is not an
+    INTEGER, or an integer outside the MIB's 1..4 all raise ``SnmpError``
+    naming the OID and what came back. Nothing is mapped to a default.
+    """
+    matching = [row for row in rows if row.oid == oid]
+    if len(matching) != 1:
+        raise SnmpError(
+            f"expected exactly one answer for agentSaveConfigStatus ({oid}), "
+            f"got {len(matching)}"
+        )
+    row = matching[0]
+    if row.snmp_type in ABSENT_TYPES:
+        raise SnmpError(
+            f"agentSaveConfigStatus ({oid}) is absent on this agent ({row.snmp_type})"
+        )
+    if isinstance(row.value, bool) or not isinstance(row.value, int):
+        raise SnmpError(
+            f"agentSaveConfigStatus ({oid}) is not an INTEGER: {row.value!r}"
+        )
+    try:
+        return SaveConfigStatus(row.value)
+    except ValueError:
+        raise SnmpError(
+            f"agentSaveConfigStatus ({oid}) answered {row.value}, which is not "
+            "one of notInitiated(1), savingInProcess(2), savingComplete(3), "
+            "savingFailed(4)"
+        ) from None
 
 
 def parse_system_info(rows: Sequence[SnmpRow]) -> tuple[str | None, str | None]:
