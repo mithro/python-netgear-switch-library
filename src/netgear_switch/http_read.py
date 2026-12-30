@@ -35,7 +35,7 @@ from typing import TYPE_CHECKING
 from .errors import HttpUnexpectedPageError, UnsupportedCapabilityError
 from .models import MgmtIpConfig, VLANInfo, VlanMode
 from .protocols.http import forms, parse
-from .protocols.http.endpoints import http_spec
+from .protocols.http.endpoints import dialect_has_csrf_hash, http_spec
 
 if TYPE_CHECKING:
     from .models import (
@@ -322,7 +322,7 @@ def _check_membership_is_for(spec: HttpModelSpec, html: str, vid: int) -> None:
     selected VLAN when the request is not accepted, so without this check a
     wrong-but-plausible membership would be attributed to ``vid``. Only checked
     when the page actually reports a selection."""
-    if not _is_gs105pe_dialect(spec):
+    if not dialect_has_csrf_hash(spec.html_dialect):
         return
     shown = parse.parse_selected_vlan(html)
     if shown is not None and shown != vid:

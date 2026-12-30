@@ -38,14 +38,6 @@ from netgear_switch.virtual.server import VirtualSwitch
 if TYPE_CHECKING:
     from netgear_switch.registry import SwitchModel
 
-#: gs105pe is expected to FAIL: its HTTP create_vlan reports
-#: WriteVerificationError("VLAN 4007 was not created") against the mock. That is
-#: a REAL defect this module exposed, not a test artefact -- an earlier ad-hoc
-#: probe called it working only because it never deleted between backends, so
-#: the HTTP check saw the VLAN NSDP had already created. Marked xfail(strict) so
-#: the suite stays honest AND tells us the moment it starts passing.
-XFAIL_MODELS = {"gs105pe"}
-
 SEEDED_MODELS = (
     "gsm7252ps",
     "gsm7228ps",
@@ -84,22 +76,7 @@ def _facade(mock: VirtualSwitch, model: SwitchModel) -> SyncSwitch:
     return SyncSwitch(model, host=mock.host, **kwargs)
 
 
-@pytest.mark.parametrize(
-    "key",
-    [
-        pytest.param(
-            k,
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason="HTTP create_vlan does not apply on this dialect; see "
-                "XFAIL_MODELS",
-            ),
-        )
-        if k in XFAIL_MODELS
-        else k
-        for k in SEEDED_MODELS
-    ],
-)
+@pytest.mark.parametrize("key", SEEDED_MODELS)
 def test_claimed_vlan_writes_actually_change_state(key: str) -> None:
     model = get_model(key)
     create, delete = operation("create_vlan"), operation("delete_vlan")
