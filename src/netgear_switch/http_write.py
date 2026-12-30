@@ -58,7 +58,14 @@ from .errors import (
     UnsupportedCapabilityError,
     WriteVerificationError,
 )
-from .http_read import _parse_poe, fastpath_membership_paths
+from .http_read import (
+    _check_membership_is_for,
+    _is_gs105pe_dialect,
+    _membership_form,
+    _parse_poe,
+    _require_csrf_hash,
+    fastpath_membership_paths,
+)
 from .models import IpMode, VlanMode, poe_cycle_complete
 from .protocols.http import forms, goahead, parse
 from .protocols.http.endpoints import HtmlDialect, http_spec
@@ -552,6 +559,37 @@ def _poe_reset_button(page: XuiListPage, model_key: str) -> str:
     return "v_2_1_3"
 
 
+def _require_membership_is_for(spec: HttpModelSpec, html: str, vlan: int) -> None:
+    """The reader's wrong-VLAN check, and a page naming no VLAN is refused too.
+
+    The reader tolerates that; a write must not, since it would replace
+    ``vlan``'s ports with those of a page that may be any VLAN's.
+    """
+    _check_membership_is_for(spec, html, vlan)
+    if parse.parse_selected_vlan(html) is None:
+        raise HttpUnexpectedPageError(
+            f"{spec.vlan_membership_path}: asked for VLAN {vlan} but the page does "
+            "not say which VLAN it shows, so its ports cannot be trusted to be "
+            f"VLAN {vlan}'s. Its VLAN options: {parse.vlan_options(html)}"
+        )
+
+
+def _sent_but_unverified(
+    vlan: int,
+    port: int,
+    mode: VlanMode,
+    before: VlanMode | None,
+    exc: HttpError,
+) -> WriteVerificationError:
+    """The error for a write that WAS sent, but whose read-back was unusable."""
+    return WriteVerificationError(
+        f"VLAN {vlan} port {port} was sent as {mode.value}, but could not be read "
+        f"back, so whether it took effect is unknown: {exc}",
+        before=before,
+        after=None,
+    )
+
+
 def _vlan_checkbox_index(html: str, vlan: int) -> int | None:
     for m in re.finditer(r'name="vlanck(\d+)"[^>]*value="(\d+)"', html):
         if int(m.group(2)) == vlan:
@@ -1012,20 +1050,24 @@ class HttpWriter:
         path = _require_path(
             self.model.key, self._spec.vlan_membership_path, "VLAN membership"
         )
-        html = self.session.post_form(path, {"VLAN_ID": str(vlan)})
+        html = self._read_plus_membership(path, vlan)
         states = parse.parse_membership(html, self.model.port_count)
+        before = states.get(port)
         states[port] = mode
         hidden = forms.membership_hidden_mem(states, self.model.port_count)
         self.session.post_form(
             path,
             forms.membership_form(vlan=vlan, hidden_mem=hidden, csrf_hash=_csrf(html)),
         )
-        verify = self.session.post_form(path, {"VLAN_ID": str(vlan)})
-        after = parse.parse_membership(verify, self.model.port_count)
+        try:
+            verify = self._read_plus_membership(path, vlan)
+            after = parse.parse_membership(verify, self.model.port_count)
+        except HttpError as exc:
+            raise _sent_but_unverified(vlan, port, mode, before, exc) from exc
         if after.get(port) is not mode:
             raise WriteVerificationError(
                 f"VLAN {vlan} port {port} did not read back as {mode.value}",
-                before=states.get(port),
+                before=before,
                 after=after.get(port),
             )
 
@@ -1084,6 +1126,26 @@ class HttpWriter:
         shown = parse.parse_fastpath_membership(self.session.post_form(post_path, body))
         _require_fastpath_membership_for(shown, vlan, post_path)
         return shown
+
+    def _read_plus_membership(self, path: str, vlan: int) -> str:
+        """``vlan``'s 8021qMembe.cgi page, or raise: never another VLAN's.
+
+        A write sends the whole port list, so starting from the wrong page
+        overwrites ``vlan`` with some other VLAN's membership. The selection is
+        the reader's (``HttpReader.get_vlans``): the GS105PE needs the page's
+        ``hash``, and closes the connection when asked for the VLAN it is
+        already showing.
+        """
+        csrf = shown = None
+        if _is_gs105pe_dialect(self._spec):
+            html = self.session.get_page(path)
+            csrf = _require_csrf_hash(html)
+            shown = parse.parse_selected_vlan(html)
+        if shown != vlan:
+            form = _membership_form(self._spec, vlan, csrf)
+            html = self.session.post_form(path, form)
+        _require_membership_is_for(self._spec, html, vlan)
+        return html
 
     def create_vlan(self, vlan: int, name: str, *, force: bool = False) -> None:
         if _is_xml_api_dialect(self._spec):
@@ -2014,20 +2076,24 @@ class AsyncHttpWriter:
         path = _require_path(
             self.model.key, self._spec.vlan_membership_path, "VLAN membership"
         )
-        html = await self.session.post_form(path, {"VLAN_ID": str(vlan)})
+        html = await self._read_plus_membership(path, vlan)
         states = parse.parse_membership(html, self.model.port_count)
+        before = states.get(port)
         states[port] = mode
         hidden = forms.membership_hidden_mem(states, self.model.port_count)
         await self.session.post_form(
             path,
             forms.membership_form(vlan=vlan, hidden_mem=hidden, csrf_hash=_csrf(html)),
         )
-        verify = await self.session.post_form(path, {"VLAN_ID": str(vlan)})
-        after = parse.parse_membership(verify, self.model.port_count)
+        try:
+            verify = await self._read_plus_membership(path, vlan)
+            after = parse.parse_membership(verify, self.model.port_count)
+        except HttpError as exc:
+            raise _sent_but_unverified(vlan, port, mode, before, exc) from exc
         if after.get(port) is not mode:
             raise WriteVerificationError(
                 f"VLAN {vlan} port {port} did not read back as {mode.value}",
-                before=states.get(port),
+                before=before,
                 after=after.get(port),
             )
 
@@ -2067,6 +2133,19 @@ class AsyncHttpWriter:
         )
         _require_fastpath_membership_for(shown, vlan, post_path)
         return shown
+
+    async def _read_plus_membership(self, path: str, vlan: int) -> str:
+        """Async twin of ``HttpWriter._read_plus_membership``."""
+        csrf = shown = None
+        if _is_gs105pe_dialect(self._spec):
+            html = await self.session.get_page(path)
+            csrf = _require_csrf_hash(html)
+            shown = parse.parse_selected_vlan(html)
+        if shown != vlan:
+            form = _membership_form(self._spec, vlan, csrf)
+            html = await self.session.post_form(path, form)
+        _require_membership_is_for(self._spec, html, vlan)
+        return html
 
     async def create_vlan(self, vlan: int, name: str, *, force: bool = False) -> None:
         if _is_xml_api_dialect(self._spec):
