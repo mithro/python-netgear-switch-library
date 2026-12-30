@@ -8,8 +8,9 @@ one, and must neither close twice nor find anything left to report.
 from __future__ import annotations
 
 import logging
+import socket
 import time
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import pytest
 
@@ -22,16 +23,11 @@ from netgear_switch.transport.cli.ssh import SshCliTransport
 from netgear_switch.transport.cli.telnet import TelnetCliTransport
 from netgear_switch.virtual.server import VirtualSwitch
 
-if TYPE_CHECKING:
-    import socket
-
 MODEL = get_model("m4300-16x")
 _KINDS = pytest.mark.parametrize("kind", [SshCliTransport, TelnetCliTransport])
 
 
 def _remember_connections(monkeypatch: pytest.MonkeyPatch) -> list[socket.socket]:
-    import socket
-
     opened: list[socket.socket] = []
     connect = socket.create_connection
 
@@ -76,6 +72,25 @@ def test_a_refused_login_closes_the_connection(
         assert session._driver is None
 
 
+def test_a_telnet_peer_that_asks_for_no_login_is_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A refused password is seen only after the login; this fails within it."""
+    with socket.create_server(("127.0.0.1", 0)) as silent:
+        opened = _remember_connections(monkeypatch)
+        session = TelnetCliTransport(
+            "127.0.0.1",
+            "admin",
+            "x",
+            cli_spec(MODEL),
+            port=silent.getsockname()[1],
+            timeout=0.3,
+        )
+        with pytest.raises(CliConnectError, match="telnet connect/login failed"):
+            session.connect()
+        assert [sock.fileno() for sock in opened] == [-1]
+
+
 def test_a_console_that_drops_during_the_login_is_closed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -97,6 +112,7 @@ def test_a_console_that_drops_during_the_login_is_closed(
     session = ConsoleCliTransport("/dev/none", "admin", "x", cli_spec(MODEL))
     with pytest.raises(CliConnectError, match="dropped"):
         session.connect()
+    assert [port.closes for port in ports] == [1]
     session.close()
     assert [port.closes for port in ports] == [1]
 
