@@ -47,6 +47,11 @@ which is what makes the wire-conformance test meaningful.
 form needs a list-navigation field (``v_1_1_1``) that the writer was not
 sending; with it, PoE writes apply cleanly. See :doc:`../protocols/http`.
 
+**Creating and deleting VLANs over HTTP is written but untested on hardware.**
+The page's own Reset Configuration control erases every VLAN, so the writer
+never sends that field. Until a live run proves the write, the library refuses
+it; SNMP and the CLI both work. See :doc:`support`.
+
 Protocols
 ---------
 

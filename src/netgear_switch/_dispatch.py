@@ -59,8 +59,7 @@ def resolve_backend(
         if requested not in model.backends:
             have = ", ".join(sorted(b.name for b in model.backends))
             raise UnsupportedCapabilityError(
-                f"model {model.key!r} has no {requested.name} backend "
-                f"(it has: {have})"
+                f"model {model.key!r} has no {requested.name} backend (it has: {have})"
             )
         return requested
     for backend in preference:
@@ -191,6 +190,23 @@ def http_reads_supported(model: SwitchModel) -> bool:
     return spec is not None and spec.reads_verified
 
 
+def require_verified_vlan_write(model: SwitchModel, backend: Backend, op: str) -> None:
+    """Raise if ``op`` over ``backend`` is written but never run on hardware.
+
+    Only HTTP ``create_vlan``/``delete_vlan`` have such a gate; see
+    ``http_write.unverified_vlan_write``. Both facades call this before any
+    request, so a delete does not even read the VLAN's members first.
+    """
+    if backend is not Backend.HTTP:
+        return
+    from .http_write import unverified_vlan_write
+    from .protocols.http.endpoints import http_spec
+
+    reason = unverified_vlan_write(http_spec(model), model.key, op)
+    if reason is not None:
+        raise UnsupportedCapabilityError(reason)
+
+
 def require_cli_backend(model: SwitchModel) -> None:
     """Raise unless the model exposes a CLI (SSH/telnet/console) backend."""
     from .protocols.cli.commands import CLI_BACKENDS
@@ -257,9 +273,7 @@ def build_sync_cli_client(
     if Backend.TELNET in model.backends and Backend.SSH not in model.backends:
         from .transport.cli.telnet import TelnetCliTransport
 
-        return TelnetCliTransport(
-            host, username, password, spec, port=spec.telnet_port
-        )
+        return TelnetCliTransport(host, username, password, spec, port=spec.telnet_port)
     from .transport.cli.ssh import SshCliTransport
 
     return SshCliTransport(host, username, password, spec)

@@ -105,14 +105,22 @@ restating them. A refusal falls into one of three kinds:
     without complaint. So VLAN creation on that model is an HTTP operation, and
     the refusal names the backend that does work.
 
-What is *not* on this list is "not implemented yet". A backend that could serve
-an operation but does not is a bug in this library, and is fixed rather than
-documented.
+**Nobody has captured the request yet.**
+    Creating and deleting a VLAN over HTTP on the GSM7228PS and both M4300s is a
+    gap in this library, not a limit of the switch: the web UI has a VLAN
+    Configuration page with Add and Delete buttons. The captures do not settle
+    what those buttons send, and a guessed request to a live VLAN table is not
+    worth the risk. The refusal names the pages still needed. Use SNMP or the
+    CLI on these models.
+
+Any other "not implemented yet" does not belong on this list. A backend that
+could serve an operation but does not is a bug in this library, and is fixed
+rather than documented.
 
 Verification status
 -------------------
 
-Two flags gate dispatch, and both appear in these tables as ``?``:
+Three flags gate dispatch, and all appear in these tables as ``?``:
 
 ``HttpModelSpec.reads_verified``
     Set once that model's web-UI reads have been cross-verified against live
@@ -125,6 +133,13 @@ Two flags gate dispatch, and both appear in these tables as ``?``:
     by reading back, so a model whose CLI reads are not trusted cannot honestly
     verify a CLI write either.
 
-At the time this page was generated no registered model is gated off by either
-flag; the mechanism is documented because it is what keeps an unverified backend
-from quietly becoming a source of truth.
+``HttpModelSpec.vlan_rows_verified``
+    Set once a VLAN create and delete through the FASTPATH VLAN Configuration
+    page have been run on a real switch. It is ``False`` on the GSM7252PS: both
+    operations are written from that switch's own page and scripts and pass
+    against the emulator, but **no live write has been run**, so the facades
+    refuse them over HTTP. Use SNMP or the CLI.
+
+No registered model is gated off by the first two flags. The mechanism is
+documented because it is what keeps an unverified backend from quietly becoming
+a source of truth.

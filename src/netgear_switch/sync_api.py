@@ -16,6 +16,7 @@ from ._dispatch import (
     http_reads_supported,
     require_http_backend,
     require_mac_table,
+    require_verified_vlan_write,
     resolve_backend,
 )
 from .cli_read import CliReader
@@ -855,6 +856,7 @@ class SyncSwitch:
         force: bool = False,
         backend: Backend | None = None,
     ) -> None:
+        self._require_verified_vlan_write("create_vlan", backend)
         self._write(lambda w: w.create_vlan(vlan, name, force=force), backend)
 
     def delete_vlan(
@@ -869,8 +871,17 @@ class SyncSwitch:
         # here, mirroring SnmpWriter.delete_vlan's own protected-port check, so
         # EVERY backend gets the same safety rail regardless of which one serves
         # the delete. The guard reads over the SAME backend as the delete.
+        self._require_verified_vlan_write("delete_vlan", backend)
         self._guard_vlan_delete_members(vlan, force=force, backend=backend)
         self._write(lambda w: w.delete_vlan(vlan, force=force), backend)
+
+    def _require_verified_vlan_write(self, op: str, backend: Backend | None) -> None:
+        requested = backend or self.backend
+        chosen = self.resolve_backend(requested)
+        try:
+            require_verified_vlan_write(self.model, chosen, op)
+        except UnsupportedCapabilityError as exc:
+            raise self._cannot_serve(chosen, requested, exc) from exc
 
     def _guard_vlan_delete_members(
         self, vlan: int, *, force: bool, backend: Backend | None
