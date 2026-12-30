@@ -1,0 +1,27 @@
+{
+ "measured": "2026-12-30, about 16:50 +10:30, from ten64.welland on the switches' own network",
+ "model": "gs110emx",
+ "firmware": null,
+ "notes": [
+  "Header fields as the probe printed them, not a packet capture.",
+  "The sequence number's upper two bytes were sent as zero and not looked at.",
+  "Every reply carried the switch's own device MAC, though the request named none.",
+  "Every unit gave the same result for both sequence numbers."
+ ],
+ "hosts": ["10.1.5.25", "10.1.5.26", "10.1.5.27"],
+ "sequences": [4660, 48879],
+ "request": {
+  "source_port": 63321,
+  "op": 1,
+  "client_mac": "020000000001",
+  "device_mac": "000000000000",
+  "tag": 3
+ },
+ "reply": {
+  "source_port": 63322,
+  "op": 2,
+  "result": 0,
+  "client_mac": "020000000001",
+  "signature": "NSDP"
+ }
+}
