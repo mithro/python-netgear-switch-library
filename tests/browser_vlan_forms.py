@@ -57,8 +57,8 @@ RUNS: dict[str, dict[str, str]] = {
     "delete_text_button": {**_DELETE, "style": "button"},
 }
 
-# Stand-ins for the page's scripts that are not captured. None of them can change
-# a field, except as noted.
+# Stand-ins for the page's scripts that are not captured. ASSUMED: that the real ones
+# change no field, except as noted.
 STUBS = """
 "use strict";
 var problems = [];

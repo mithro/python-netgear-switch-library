@@ -42,8 +42,10 @@ verification (see ``_raise_on_fastpath_err_flag``) and the switch's own message
 is what the caller gets.
 
 VLAN create and delete on those models use a different page, whose request is
-established only for gsm7252ps, and was run on a real one on 2026-12-30 (see
-``HttpWriter._xui_create_vlan`` for what that run did not cover).
+established for gsm7252ps and gsm7228ps. It was run on a real gsm7252ps on
+2026-12-30 (see ``HttpWriter._xui_create_vlan`` for what that run did not cover),
+and NEVER on a real gsm7228ps, so the facades refuse it there (see
+``unverified_vlan_write``).
 """
 
 from __future__ import annotations
@@ -89,6 +91,7 @@ if TYPE_CHECKING:
         Gs110emxVlanPage,
         XuiListPage,
         XuiRow,
+        XuiVlanLayout,
     )
     from .registry import SwitchModel
     from .snmp_write import PoeCycleTimeouts
@@ -292,19 +295,15 @@ def _check_goahead_upload_response(text: str) -> None:
 
 #: What is still missing before HTTP ``create_vlan``/``delete_vlan`` can be
 #: written for a FASTPATH model. This is a MISSING IMPLEMENTATION, not a device
-#: limit: the web UI has a VLAN Configuration page. gsm7252ps is absent because
-#: its request is established (``HttpModelSpec.vlan_rows_path``).
+#: limit: the web UI has a VLAN Configuration page. gsm7252ps and gsm7228ps are
+#: absent because their requests are established (``HttpModelSpec.vlan_rows_path``).
 #:
-#: gsm7228ps: its scripts are captured and DIFFER from gsm7252ps's. ADD disables
-#: nothing, so the page's own values decide what is sent, and DELETE fills in a
-#: "Last VLAN To Delete" field. The served page is not captured.
 #: M4300: the -24X's scripts are captured, but its pages carry their own cell
 #: metadata, so the page itself is needed.
 #: ``tests/fixtures/http/fastpath_vlan_scripts.json`` lists the scripts by host
 #: and SHA-256; the scripts themselves are NETGEAR's and are not included.
 FASTPATH_VLAN_WRITE_MISSING: Mapping[str, str] = MappingProxyType(
     {
-        "gsm7228ps": "the served HTML of /vlanConfiguration.html",
         "m4300-24x": "the served HTML of its VLAN Configuration page",
         "m4300-16x": (
             "the served HTML of its VLAN Configuration page, and its "
@@ -807,8 +806,8 @@ class _XuiVlanState(NamedTuple):
 
     #: ``{VLAN id: (name, type)}``
     vlans: dict[str, tuple[str | None, str | None]]
-    #: The internal VLAN allocation settings, which every write sends back.
-    settings: dict[str, str | None]
+    #: The page-level settings, and the reset control.
+    settings: dict[str, str]
 
 
 def _xui_vlan_state(page: XuiListPage) -> _XuiVlanState:
@@ -821,12 +820,22 @@ def _xui_vlan_state(page: XuiListPage) -> _XuiVlanState:
                 "missing or shown twice"
             )
         vlans[vid] = (row.field("v_2_1_2"), row.field("v_2_1_3"))
-    return _XuiVlanState(
-        vlans, {name: page.nav.get(name) for name in forms.XUI_VLAN_PAGE_SETTINGS}
-    )
+    return _XuiVlanState(vlans, dict(page.nav))
 
 
-def _xui_vlan_add_body(page: XuiListPage, vlan: int, name: str) -> dict[str, str]:
+def _xui_vlan_layout(spec: HttpModelSpec) -> XuiVlanLayout:
+    layout = spec.vlan_rows_layout
+    if layout is None:
+        raise UnsupportedCapabilityError(
+            f"model {spec.model_key!r}: what its VLAN Configuration page sends is "
+            "not recorded"
+        )
+    return layout
+
+
+def _xui_vlan_add_body(
+    page: XuiListPage, layout: XuiVlanLayout, vlan: int, name: str
+) -> dict[str, str]:
     """The ADD body, after the checks the web page makes before submitting."""
     if not 1 <= vlan <= _XUI_VLAN_MAX:
         raise ValueError(f"VLAN {vlan} is out of range: 1 to {_XUI_VLAN_MAX}")
@@ -835,15 +844,22 @@ def _xui_vlan_add_body(page: XuiListPage, vlan: int, name: str) -> dict[str, str
             f"VLAN name {name!r}: this web UI takes up to 32 letters, digits, "
             "dashes, spaces and underscores"
         )
+    if not name and not layout.sends_blank_name:
+        raise ValueError(
+            f"VLAN {vlan}: this web UI cannot create a VLAN without a name. Its page "
+            f"fills in 'VLAN{vlan:04d}'; pass that name to get the same"
+        )
     if str(vlan) in _xui_vlan_state(page).vlans:
         raise HttpUnexpectedPageError(f"VLAN {vlan} already exists")
     try:
-        return forms.xui_vlan_add_form(page, vlan=vlan, name=name)
+        return forms.xui_vlan_add_form(page, layout=layout, vlan=vlan, name=name)
     except KeyError as exc:
         raise HttpUnexpectedPageError(str(exc.args[0])) from exc
 
 
-def _xui_vlan_delete_body(page: XuiListPage, vlan: int) -> dict[str, str]:
+def _xui_vlan_delete_body(
+    page: XuiListPage, layout: XuiVlanLayout, vlan: int
+) -> dict[str, str]:
     row = page.row_for("v_2_1_1", str(vlan))
     if row is None:
         raise HttpUnexpectedPageError(f"VLAN {vlan} not present to delete")
@@ -854,7 +870,7 @@ def _xui_vlan_delete_body(page: XuiListPage, vlan: int) -> dict[str, str]:
             "'Static' VLAN is established for this web UI"
         )
     try:
-        return forms.xui_vlan_delete_form(page, row)
+        return forms.xui_vlan_delete_form(page, row, layout=layout)
     except KeyError as exc:
         raise HttpUnexpectedPageError(str(exc.args[0])) from exc
 
@@ -1641,12 +1657,21 @@ class HttpWriter:
 
         Not measured: how the switch reports a refusal, and a blank name. That is
         sent blank, and must read back blank or this raises.
+
+        gsm7228ps: NEVER RUN ON A REAL SWITCH. Its form is what its own page sent
+        in a browser (with stand-ins for nine scripts that were never captured; that
+        the real ones change no field is assumed), tried only against the emulator,
+        so the facades refuse it until ``HttpModelSpec.vlan_rows_verified`` is set.
+        It sends the page's Reset Configuration control, set to "Disable"; nothing is
+        sent if the page shows that control as anything else. A blank name is
+        refused, because the page never sends one.
         """
         page = self._xui_vlan_page(path)
         before = _xui_vlan_state(page)
         what = f"create VLAN {vlan}"
         applied = self.session.post_form(
-            page.action, _xui_vlan_add_body(page, vlan, name)
+            page.action,
+            _xui_vlan_add_body(page, _xui_vlan_layout(self._spec), vlan, name),
         )
         _raise_on_fastpath_err_flag(applied, what)
         try:
@@ -1660,7 +1685,8 @@ class HttpWriter:
     def _xui_delete_vlan(self, path: str, vlan: int) -> None:
         """Delete a VLAN with the VLAN Configuration page's DELETE button.
 
-        LIVE-VERIFIED with the create; see ``_xui_create_vlan``. That VLAN had no
+        LIVE-VERIFIED with the create on gsm7252ps, and NEVER RUN on a real
+        gsm7228ps; see ``_xui_create_vlan``. The VLAN deleted there had no
         member ports; deleting one that has some is not measured. Only ``Static``
         VLANs: the request differs for the other types.
 
@@ -1674,7 +1700,9 @@ class HttpWriter:
         page = self._xui_vlan_page(path)
         before = _xui_vlan_state(page)
         what = f"delete VLAN {vlan}"
-        applied = self.session.post_form(page.action, _xui_vlan_delete_body(page, vlan))
+        applied = self.session.post_form(
+            page.action, _xui_vlan_delete_body(page, _xui_vlan_layout(self._spec), vlan)
+        )
         _raise_on_fastpath_err_flag(applied, what)
         try:
             after = _xui_vlan_state(self._xui_vlan_page(path))
@@ -2851,7 +2879,8 @@ class AsyncHttpWriter:
         before = _xui_vlan_state(page)
         what = f"create VLAN {vlan}"
         applied = await self.session.post_form(
-            page.action, _xui_vlan_add_body(page, vlan, name)
+            page.action,
+            _xui_vlan_add_body(page, _xui_vlan_layout(self._spec), vlan, name),
         )
         _raise_on_fastpath_err_flag(applied, what)
         try:
@@ -2868,7 +2897,7 @@ class AsyncHttpWriter:
         before = _xui_vlan_state(page)
         what = f"delete VLAN {vlan}"
         applied = await self.session.post_form(
-            page.action, _xui_vlan_delete_body(page, vlan)
+            page.action, _xui_vlan_delete_body(page, _xui_vlan_layout(self._spec), vlan)
         )
         _raise_on_fastpath_err_flag(applied, what)
         try:

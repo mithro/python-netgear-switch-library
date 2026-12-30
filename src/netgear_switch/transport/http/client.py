@@ -646,6 +646,12 @@ class WebSession:
 class HttpClient(WebSession):
     """Synchronous httpx web-UI session (implements ``HttpSession``).
 
+    The first request logs in. One that finds the session lost raises, and the next
+    logs in again (a GS728TPP read does so by itself). On gsm7228ps (measured on
+    10.1.5.11, firmware 6.6.4.26) EVERY web login makes the switch save its running
+    configuration, so even a read makes all unsaved changes permanent. SNMP reads and
+    telnet logins do not. SNMP writes and other models have not been checked.
+
     Safe to share between threads: they use one session on the switch. The lock
     is held while logging in or out, never while an ordinary request waits.
     """
@@ -916,6 +922,8 @@ class HttpClient(WebSession):
 
 class AsyncHttpClient(WebSession):
     """Asynchronous httpx web-UI session (implements ``AsyncHttpSession``).
+
+    See ``HttpClient`` for what a login does on gsm7228ps.
 
     Safe to share between tasks: they use one session on the switch. The lock is
     held while logging in or out, never while an ordinary request waits.

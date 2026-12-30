@@ -27,6 +27,7 @@ from netgear_switch.http_write import (
     HttpWriter,
 )
 from netgear_switch.protocols.http import forms, parse
+from netgear_switch.protocols.http.endpoints import http_spec
 from netgear_switch.registry import Backend, get_model
 from netgear_switch.virtual import web_gsm7252ps_vlan
 from netgear_switch.virtual.seed import seed_gsm7252ps
@@ -41,6 +42,7 @@ def _read(name: str) -> str:
 
 _PAGE = _read("gsm7252ps_vlan_configuration_live.html")
 _RUNS = json.loads(_read("gsm7252ps_vlan_submitted_forms.json"))["runs"]
+_LAYOUT = http_spec(get_model("gsm7252ps")).vlan_rows_layout
 _LIVE = json.loads(_read("gsm7252ps_vlan_live_write.json"))
 _ROW = re.compile(r"<TR p=.*?</TR>\s*", re.S)
 # Runs that differ only in how the button was drawn.
@@ -77,11 +79,11 @@ def test_new_vlan_goes_in_a_template_row_not_a_numbered_one() -> None:
 
 def test_writer_builds_the_add_form_the_page_sent() -> None:
     page = parse.parse_xui_list_page(_PAGE)
-    body = forms.xui_vlan_add_form(page, vlan=4007, name="throwaway")
+    body = forms.xui_vlan_add_form(page, layout=_LAYOUT, vlan=4007, name="throwaway")
     assert body["v_6_1_1"] == "ADD"
     for run in _ADDS:
         assert all(sent == body for sent in _sent(run))
-    blank = forms.xui_vlan_add_form(page, vlan=4007, name="")
+    blank = forms.xui_vlan_add_form(page, layout=_LAYOUT, vlan=4007, name="")
     assert blank["v_g_2_1_2"] == ""
     assert all(sent == blank for sent in _sent("add_blank_name"))
 
@@ -90,7 +92,7 @@ def test_writer_builds_the_delete_form_the_page_sent() -> None:
     page = parse.parse_xui_list_page(_PAGE)
     row = page.row_for("v_2_1_1", "141")
     assert row is not None
-    body = forms.xui_vlan_delete_form(page, row)
+    body = forms.xui_vlan_delete_form(page, row, layout=_LAYOUT)
     assert body["v_6_1_2"] == "DELETE"
     for run in _DELETES:
         assert all(sent == body for sent in _sent(run))
@@ -112,7 +114,7 @@ def test_the_default_vlan_would_need_another_delete_form() -> None:
     page = parse.parse_xui_list_page(_PAGE)
     row = page.row_for("v_2_1_1", "1")
     assert row is not None
-    body = forms.xui_vlan_delete_form(page, row)
+    body = forms.xui_vlan_delete_form(page, row, layout=_LAYOUT)
     for sent in _sent("delete_default"):
         assert body.items() - sent.items() == {("1.0.14.v_2_1_2", "default")}
 
@@ -158,8 +160,10 @@ def test_no_form_ever_carries_the_reset_field(value: str) -> None:
     )
     page = parse.parse_xui_list_page(html)
     assert page.nav["v_1_1_1"] == value
-    bodies = [forms.xui_vlan_add_form(page, vlan=4007, name="x")]
-    bodies += [forms.xui_vlan_delete_form(page, row) for row in page.rows]
+    bodies = [forms.xui_vlan_add_form(page, layout=_LAYOUT, vlan=4007, name="x")]
+    bodies += [
+        forms.xui_vlan_delete_form(page, row, layout=_LAYOUT) for row in page.rows
+    ]
     assert len(bodies) == 15
     for body in bodies:
         assert "v_1_1_1" not in body
@@ -169,7 +173,7 @@ def test_no_form_ever_carries_the_reset_field(value: str) -> None:
 def test_unknown_page_level_field_is_refused() -> None:
     page = parse.parse_xui_list_page(_PAGE.replace("NAME=v_4_1_1", "NAME=v_7_1_1"))
     with pytest.raises(KeyError, match="v_7_1_1"):
-        forms.xui_vlan_add_form(page, vlan=4007, name="x")
+        forms.xui_vlan_add_form(page, layout=_LAYOUT, vlan=4007, name="x")
 
 
 @pytest.mark.parametrize(

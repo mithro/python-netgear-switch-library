@@ -206,7 +206,14 @@ def detect_model(
 
 
 class SyncSwitch:
-    """Synchronous, model-driven read/write facade over one switch."""
+    """Synchronous, model-driven read/write facade over one switch.
+
+    On gsm7228ps, any operation over ``Backend.HTTP``, reads included, makes the
+    switch save its running configuration, so unsaved changes become permanent: its
+    web login does that. So does ``upload_certificate``, which logs in over the web
+    whatever ``backend`` is. SNMP reads (SNMP is the default there) and telnet logins
+    do not. SNMP writes have not been checked.
+    """
 
     def __init__(
         self,

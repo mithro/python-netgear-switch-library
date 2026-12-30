@@ -33,23 +33,29 @@ MEASURED = {
     #
     # NOTE this is a SNAPSHOT of that switch on 2026-08-02, and the switch has
     # since moved on: a live read on 2026-08-03 returned enabled=True with one
-    # collector. That is an operator changing the switch, not the parser
+    # collector. That is the switch changing, not the parser
     # breaking, and the seed stays as recorded -- the mock's job is to reproduce
     # a state that was really observed, not to track a production device. Do not
     # "fix" this row to match a later live read without capturing that read.
     #
     # That is now EVIDENCED, not just asserted. Re-driven on 2026-08-03 over all
     # three backends independently (SNMP, HTTP, CLI), 10.1.5.11 answers enabled
-    # + 10.1.5.1:514 severity 6 Active on each -- and the switch's own buffered
-    # log dates the change to between the two reads:
+    # + 10.1.5.1:514 severity 6 Active on each. Who made the change is not known.
+    # This line in the switch's buffered log was once taken for it:
     #     <14> Aug  3 02:21:02 sw-netgear-s3300-1-1 UNITMGR[emWeb]:
     #     unitmgr.c(6932) 106831 %% Configuration propagation successful for
     #     config type 0
-    # the only configuration-propagation entry in the buffer. Keeping this row
-    # also keeps the fleet's ONLY "logging configured nowhere" case: every other
-    # seeded model now has an identical collector, so re-seeding this one would
-    # delete the coverage that a genuinely empty host table reads as empty
-    # rather than as a failed walk.
+    # INFERRED since: a web login made it, not an operator. On 2026-12-30 every web
+    # login to this switch wrote such a line, as it saves the configuration (see
+    # docs/models/gsm7228ps.rst). So the line does not date the change.
+    # NOT EXPLAINED: it was the only such line in the buffer. The buffer is short, and
+    # older ones may have been overwritten, but that capture was not kept, so this
+    # cannot be checked.
+    #
+    # Keeping this row also keeps the fleet's ONLY "logging configured nowhere"
+    # case: every other seeded model now has an identical collector, so re-seeding
+    # this one would delete the coverage that a genuinely empty host table reads as
+    # empty rather than as a failed walk.
     "gsm7228ps": (False, 514, []),
 }
 

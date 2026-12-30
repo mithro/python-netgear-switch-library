@@ -36,6 +36,7 @@ from .. import (
     web_gs110emx,
     web_gs728tpp,
     web_gsm7228ps,
+    web_gsm7228ps_vlan,
     web_gsm7252ps,
     web_gsm7252ps_vlan,
     web_m4300,
@@ -526,6 +527,8 @@ class VirtualHttpFace:
             err = web_fastpath_xui.apply_syslog_rows(self.state, form)
             return web_fastpath_xui.render_syslog(self.state, page_path, err_msg=err)
         if page_path == self.spec.vlan_rows_path:
+            if self.spec.html_dialect is HtmlDialect.S3300:
+                return web_gsm7228ps_vlan.respond(self.state, page_path, form)
             return web_gsm7252ps_vlan.respond(self.state, page_path, form)
         if page_path not in (
             self.spec.port_config_path,

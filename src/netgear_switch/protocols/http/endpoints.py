@@ -73,6 +73,7 @@ from typing import TYPE_CHECKING
 
 from ...errors import UnsupportedCapabilityError
 from ...registry import Backend
+from .types import XuiVlanLayout
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -329,6 +330,8 @@ class HttpModelSpec:
     # whose only button is Refresh). ``None`` on a model without a token means the
     # request is not established; see ``http_write.FASTPATH_VLAN_WRITE_MISSING``.
     vlan_rows_path: str | None = None
+    # What the buttons of that page send on this model. Set with the path.
+    vlan_rows_layout: XuiVlanLayout | None = None
     # Whether a create and a delete through ``vlan_rows_path`` have been run on
     # a real switch. While ``False`` the facades refuse to dispatch either one.
     vlan_rows_verified: bool = False
@@ -741,6 +744,17 @@ _GSM7228PS = HttpModelSpec(
     poe_budget_path=_GSM72XX_POE_BUDGET,
     poe_status_path="/poeInterfaceConfiguration.html",
     vlan_config_path="/vlanStatus.html",
+    # Captured 2026-12-30 from 10.1.5.11 as
+    # gsm7228ps_vlan_configuration_live.html. What its buttons send was recorded in
+    # a browser (gsm7228ps_vlan_submitted_forms.json). NO form has been sent to a
+    # real S3300, so vlan_rows_verified stays False.
+    vlan_rows_path="/vlanConfiguration.html",
+    vlan_rows_layout=XuiVlanLayout(
+        add_sends_reset=True,
+        add_disabled_options=("v_g_2_1_6",),  # "Make Static"
+        delete_id_field="v_2_2_1",  # "Last VLAN To Delete"
+        sends_blank_name=False,
+    ),
     # LIVE-DISCOVERED 2026-07-30 on the real S3300-52X (10.1.5.11) -- see
     # _FASTPATH_VLAN_MEMBERSHIP below. GET returned 47740 bytes titled
     # "VLAN Configuration" with the "VLAN Membership" section header, a vlanId
@@ -1057,6 +1071,8 @@ _GSM7252PS = HttpModelSpec(
     # a delete were run on 10.1.5.23 (firmware 10.0.0.53) on 2026-12-30, with the
     # sync and the async writer: gsm7252ps_vlan_live_write.json.
     vlan_rows_path="/vlanConfiguration.html",
+    # The internal VLAN allocation base and policy.
+    vlan_rows_layout=XuiVlanLayout(settings=("v_4_1_1", "v_4_2_1")),
     vlan_rows_verified=True,
     vlan_membership_path=_FASTPATH_VLAN_MEMBERSHIP,
     vlan_membership_post_path=_FASTPATH_VLAN_MEMBERSHIP_RW,

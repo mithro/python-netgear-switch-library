@@ -106,7 +106,7 @@ restating them. A refusal falls into one of three kinds:
     the refusal names the backend that does work.
 
 **Nobody has captured the request yet.**
-    Creating and deleting a VLAN over HTTP on the GSM7228PS and both M4300s is a
+    Creating and deleting a VLAN over HTTP on both M4300s is a
     gap in this library, not a limit of the switch: the web UI has a VLAN
     Configuration page with Add and Delete buttons. The captures do not settle
     what those buttons send, and a guessed request to a live VLAN table is not
@@ -136,10 +136,9 @@ Three flags gate dispatch, and all appear in these tables as ``?``:
 ``HttpModelSpec.vlan_rows_verified``
     Set once a VLAN create and delete through the model's VLAN Configuration page
     have been run on a real switch. The GSM7252PS was run on 2026-12-30; see
-    :doc:`gsm7252ps`. It is ``False`` on the GS110EMX: both operations are written
-    from that switch's own page and scripts and pass against the emulator, but
-    **no live write has been run**, so the facades refuse them over HTTP. Use NSDP.
+    :doc:`gsm7252ps`. The GS110EMX and the GSM7228PS have the writes, but **no live
+    write has been run**, only the emulator's, so the facades refuse them over HTTP.
+    Use NSDP on the GS110EMX; for the GSM7228PS see :doc:`gsm7228ps`.
 
-No registered model is gated off by the first two flags. The mechanism is
-documented because it is what keeps an unverified backend from quietly becoming
-a source of truth.
+Those four operations are the only ones these flags hold back at present. The gate
+is what keeps an unverified backend from quietly becoming a source of truth.

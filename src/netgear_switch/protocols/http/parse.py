@@ -2892,8 +2892,14 @@ def parse_xui_list_page(html: str, *, page: str = "XUI list page") -> XuiListPag
         )
     form_fields, _cbs = _xui_inputs(_XUI_ROW_RE.sub("", block))
     nav: dict[str, str] = {}
+    nav_disabled: list[str] = []
     for m in _XUI_NAV_ROW_RE.finditer(block):
         row_fields, _ = _xui_inputs(m.group(1))
+        for tag in _INPUT_RE.finditer(m.group(1)):
+            attrs = _tag_attrs(tag.group(1))
+            name = attrs.get("name", "")
+            if "disabled" in attrs and _XUI_PAGE_FIELD_RE.match(name):
+                nav_disabled.append(name)
         nav.update(
             {
                 n: unescape(v)
@@ -2910,6 +2916,7 @@ def parse_xui_list_page(html: str, *, page: str = "XUI list page") -> XuiListPag
             n: unescape(v) for n, v in form_fields.items() if _XUI_TOKEN_RE.match(n)
         },
         nav=nav,
+        nav_disabled=tuple(nav_disabled),
         # The blank ADD row. It carries no <unit>.<row>.<count>. prefix, so it
         # lands in form_fields rather than in rows -- which is where it went
         # unnoticed: it is named ``v_g_2_1_1``, not ``g_2_1_1``, and a search
