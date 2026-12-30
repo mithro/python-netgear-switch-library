@@ -336,7 +336,6 @@ class _StateInstrum:
             # unchanged.
             self._view.restore_state(snapshot)
             raise
-        self._view.mark_unsaved()
         self._view.rebuild()
         return out
 

@@ -326,7 +326,7 @@ def test_an_unknown_question_reboots_nothing(
 def test_a_status_line_after_the_refused_save_is_no_question(
     kind: str, question: str, mock: VirtualSwitch, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    mock.state.unsaved_changes = True
+    mock.state.hostname = "unsaved"
     monkeypatch.setattr(
         cli_shell, "_RELOAD_QUESTION", f"\nConfiguration Not Saved!\n{question}"
     )
@@ -349,7 +349,7 @@ def test_reboot_never_saves_the_configuration(kind: str, mock: VirtualSwitch) ->
 
 def test_the_mock_saves_if_told_to_before_a_reload(mock: VirtualSwitch) -> None:
     """What the client must not do has to be possible, or its test shows nothing."""
-    mock.state.unsaved_changes = True
+    mock.state.hostname = "unsaved"
     session = _transport("telnet", mock, 10.0)
     session.connect()
     assert session._driver is not None

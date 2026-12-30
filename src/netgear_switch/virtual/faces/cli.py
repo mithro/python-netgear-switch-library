@@ -233,7 +233,7 @@ class VirtualCliFace:
         deploy = self._deploy()
         deploy.commands.append(command.strip())
         deploy.saved = True
-        self.state.unsaved_changes = False
+        self.state.mark_saved()
         return ""
 
     def run_reload(self, command: str = "reload") -> None:

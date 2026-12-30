@@ -102,8 +102,8 @@ Not recorded on any switch, so to be corrected by the first capture:
   ``(Interface 1/0/3)``;
 * the answer to a wrong telnet password. The mock closes the connection;
 * the questions asked by ``reload``, ``write memory`` and ``copy scp://``, and that
-  ``reload`` first asks whether to save when something has been written since the last
-  ``write memory``;
+  ``reload`` first asks whether to save when something differs from the last
+  ``write memory``. Models without a CLI are assumed to keep every change at once;
 * the pager. The mock accepts ``terminal length 0`` but never pauses a long
   answer, so it does not catch a client that forgets the command;
 * a command that ends the session. Close the connection instead;

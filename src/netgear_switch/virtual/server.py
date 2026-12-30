@@ -18,7 +18,7 @@ import threading
 from typing import TYPE_CHECKING, TypeVar
 
 from ..errors import MissingDependencyError, UnsupportedCapabilityError
-from ..protocols.cli.commands import cli_spec
+from ..protocols.cli.commands import CLI_BACKENDS, cli_spec
 from ..protocols.http.endpoints import http_spec
 from ..registry import Backend, get_model
 from .faces.cli import VirtualCliFace
@@ -114,6 +114,8 @@ class VirtualSwitch:
         self.http_password = http_password
         self.host = host
         self.state: VirtualSwitchState = _build_state(model)
+        if CLI_BACKENDS & self._model_info.backends:
+            self.state.mark_saved()
         self.nsdp_password = self.state.nsdp_password
         # Requested ports (0 = ephemeral); rewritten to the actually-bound
         # ports by ``start()``.
@@ -226,7 +228,6 @@ class VirtualSwitch:
 
     def _state_changed(self) -> None:
         """Let the running SNMP agent see what the web UI or a CLI session wrote."""
-        self.state.unsaved_changes = True
         if self._snmp_view is not None:
             self._snmp_view.rebuild()
 

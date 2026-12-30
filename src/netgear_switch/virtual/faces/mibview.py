@@ -83,10 +83,6 @@ class StateMibView:
         """
         self._state.apply_write(oid, value)
 
-    def mark_unsaved(self) -> None:
-        """Record that a SET changed the running configuration."""
-        self._state.unsaved_changes = True
-
     def snapshot_state(self) -> VirtualSwitchState:
         """Snapshot the underlying state, for atomic multi-varbind SET rollback.
 
