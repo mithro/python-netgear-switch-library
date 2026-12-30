@@ -1632,7 +1632,8 @@ class HttpWriter:
         Run on a GSM7252PS (10.1.5.23, firmware 10.0.0.53) on 2026-12-30: port
         1/0/45, link-down and not in a LAG, PVID 1 -> 4001 -> 1, sync and async. It
         answered with the page again and ``err_flag`` 0, both PVID columns followed,
-        and over SNMP nothing else changed. One call took 9 to 12 seconds.
+        and over SNMP none of these changed otherwise: VLANs, PVIDs, and the ports'
+        admin state, descriptions and PoE admin state. One call took 9 to 12 seconds.
         **UNVERIFIED on the S3300 and the M4300-24X: never run on either.**
 
         No refusal was seen on any model, so one is expected in ``err_msg``, as from

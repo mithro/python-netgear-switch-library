@@ -872,5 +872,6 @@ each took about 0.6 s; that is worked out from the totals, not timed.
 
 `create_vlan`, `delete_vlan` and `set_vlan_membership` now send `show vlan brief` and
 `show vlan N` for their own VLAN only. `set_pvid`, which only needs to know that the VLAN
-exists, sends `show vlan brief`. How long they take on a switch now is not measured.
+exists, sends `show vlan brief`. Measured on the same switch and day: creating VLAN 4001
+took 7.0 s and deleting it 6.8 s, connecting not included. The other two were not timed.
 `get_vlans()` itself still needs a command for every VLAN.

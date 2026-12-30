@@ -314,7 +314,7 @@ class CliWriter:
 
         Asks for the members of this VLAN only: ``get_vlans`` asks for every VLAN's,
         with one command each. On 10.1.5.23 (gsm7252ps, 10.0.0.53, 102 VLANs) that
-        made one VLAN write take about 2 minutes.
+        made one VLAN write take about 2 minutes; this way it took 7 s there.
         """
         name = self._vlan_names().get(vlan)
         if name is None:
