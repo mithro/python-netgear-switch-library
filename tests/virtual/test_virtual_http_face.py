@@ -540,11 +540,11 @@ def test_expired_session_recovers_on_a_read_but_never_resends_a_write(
         assert "VLANList" in client.get_page(spec.vlan_config_path)
 
         # Kill the session the way a timeout does.
-        client._client.cookies.set("sessionID", "stale")
+        client._login.cookies.set("sessionID", "stale")
         body = client.get_page(spec.vlan_config_path)
         assert "VLANList" in body, "a read must transparently re-establish it"
 
-        client._client.cookies.set("sessionID", "stale")
+        client._login.cookies.set("sessionID", "stale")
         with pytest.raises(HttpAuthError, match="NOT re-sent"):
             client.post_xml("wcd", goahead.vlan_create_body(4007, "nope"))
     finally:
