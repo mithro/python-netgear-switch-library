@@ -288,7 +288,7 @@ class AsyncSwitch:
                 _LazyAsyncHttpSession(self._http_session), self.model
             )
         else:  # a CLI backend (SSH/telnet/console)
-            # All three CLI transports are synchronous (paramiko / telnetlib /
+            # All three CLI transports are synchronous (paramiko / a socket /
             # pyserial) and none has an async twin, so the async facade cannot
             # serve a CLI read without blocking the event loop. Refuse honestly
             # instead; SyncSwitch has the full CLI surface, and a caller who
@@ -353,7 +353,7 @@ class AsyncSwitch:
         else:  # a CLI backend (SSH/telnet/console)
             # A CLI VLAN write backend DOES exist (cli_write.CliWriter, wired
             # into SyncSwitch), but only synchronously: all three CLI transports
-            # (paramiko SSH, telnetlib, pyserial console) are blocking and have
+            # (paramiko SSH, telnet, pyserial console) are blocking and have
             # no async twin, so the async facade has no CLI backend at all --
             # exactly like async CLI reads and upload_certificate_scp. Honest
             # UnsupportedCapabilityError naming the real reason; SNMP remains the

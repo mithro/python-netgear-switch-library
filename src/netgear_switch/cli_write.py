@@ -63,7 +63,7 @@ from .models import PoEDetect, VlanMode
 from .protocols.cli import parse
 from .protocols.cli.commands import cli_spec
 from .snmp_write import PoeCycleTimeouts
-from .transport.cli.session import CliTransportError
+from .transport.cli.session import CliConnectError, CliTransportError
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -262,6 +262,11 @@ class CliWriter:
                 entered += 1
             for command in body:
                 self._run(command)
+        except CliTransportError:
+            # The transport closed the session, and its modes with it. An
+            # ``exit`` now would only open another one.
+            entered = 0
+            raise
         finally:
             for _ in range(entered):
                 self.session.run(self._spec.exit_cmd)
@@ -843,23 +848,35 @@ class CliWriter:
         """Reboot the switch (``reload``, privileged EXEC).
 
         Command confirmed on all four models ("reload ?" -> ``<cr>`` /
-        ``<unit>``). ``reload`` asks a ``(y/n)`` confirm, so it is issued through
-        the same confirm-answering transport path ``write memory`` uses.
+        ``<unit>``). ``reload`` asks a ``(y/n)`` confirm.
 
-        HONESTY: this is the one write here that CANNOT be verified -- the switch
-        stops answering by definition, and the CLI session dies with it (a
-        dropped session IS the success signal, which is why
-        ``CliTransportError`` is not treated as a failure). It is also the one
-        write deliberately NOT exercised on live hardware: these switches carry
-        production traffic. Callers must re-poll the switch themselves.
+        Never saves the configuration: if the switch asks whether to save unsaved
+        changes, the answer is no, and they are lost.
+
+        Returns only if the session was alive, the switch took the command and
+        its confirm, and then closed the connection. A refusal raises
+        ``CliCommandError`` with the switch's answer, and so does a question this
+        library does not recognise, which it leaves unanswered. If the outcome is
+        unknown -- no answer in time, or no confirm seen -- ``CliTransportError`` says
+        so; ``reload`` was sent then, and is never sent twice. Over a serial console
+        the outcome is always unknown (see ``ConsoleCliTransport``).
+
+        HONESTY: a dropped session shows that the switch went down, not that it
+        came back. This is also the one write deliberately NOT exercised on live
+        hardware: these switches carry production traffic. Callers must re-poll
+        the switch themselves.
         """
         if not force:
             raise ProtectedPortError("reboot is disruptive; pass force=True")
+        # A session that an idle timeout ended must not look like a reboot, so
+        # prove it alive with a read, on a new login if need be.
         try:
-            self.session.run_write_memory(self._spec.reload_cmd, prestuff=True)
+            self.session.run(self._spec.version_cmd)
+        except CliConnectError:
+            raise
         except CliTransportError:
-            # Expected: the switch tore the session down while rebooting.
-            return
+            self.session.run(self._spec.version_cmd)
+        self.session.run_reload(self._spec.reload_cmd)
 
     # --- remote logging -----------------------------------------------------
 
