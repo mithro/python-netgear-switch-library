@@ -10,7 +10,7 @@ import asyncio
 import json
 import re
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -18,8 +18,10 @@ from http_specs import reads_verified
 from netgear_switch.aio_api import AsyncSwitch
 from netgear_switch.cli import format as fmt
 from netgear_switch.cli_read import CliReader
+from netgear_switch.cli_write import CliWriter
 from netgear_switch.errors import CliCommandError, HttpUnexpectedPageError
 from netgear_switch.http_read import AsyncHttpReader, HttpReader
+from netgear_switch.http_write import AsyncHttpWriter, HttpWriter
 from netgear_switch.mcp import server as mcp_server
 from netgear_switch.models import (
     PoEClass,
@@ -352,7 +354,7 @@ def _status(port: int, **columns: int) -> list[SnmpRow]:
 def test_snmp_priority_without_a_proven_name_stays_a_number() -> None:
     def read(code: int, codes: object) -> object:
         rows = _status(1, admin=1, detect=2, priority=code)
-        return snmp_parse.parse_poe(rows, [], priority_codes=codes)[0].priority  # type: ignore[arg-type]
+        return snmp_parse.parse_poe(rows, None, priority_codes=codes)[0].priority  # type: ignore[arg-type]
 
     assert read(4, snmp_parse.FASTPATH_POE_PRIORITY) is PoEPriority.LOW
     assert read(3, snmp_parse.FASTPATH_POE_PRIORITY) == "3"
@@ -364,13 +366,13 @@ def test_snmp_class_rows() -> None:
     codes = snmp_parse.FASTPATH_POE_PRIORITY
     rows = _status(1, admin=1, detect=3, priority=4, pd_class=5)
     rows += _status(2, admin=1, detect=2, priority=4)
-    one, two = snmp_parse.parse_poe(rows, [], priority_codes=codes)
+    one, two = snmp_parse.parse_poe(rows, None, priority_codes=codes)
     assert one.pd_class is PoEClass.CLASS4
     assert two.pd_class is PoEClass.UNKNOWN  # idle: a FASTPATH agent has no row
     with pytest.raises(SnmpError, match="port 1 has class code 6"):
         snmp_parse.parse_poe(
             _status(1, admin=1, detect=3, priority=4, pd_class=6),
-            [],
+            None,
             priority_codes=codes,
         )
 
@@ -390,6 +392,12 @@ def _captured_rows(key: str) -> dict[str, list[SnmpRow]]:
         oids.PETH_PSE_PORT_PRIORITY: priority,
         oids.PETH_PSE_PORT_CLASS: classes,
     }
+    model = get_model(key)
+    if oids.has_vendor_oids(model):
+        # Every port had a row in the live reads of 2026-12-30; the values are made up.
+        columns[oids.vendor_oids(model).poe_power_mw] = {
+            p: 4000 if p in delivering else 0 for p in priority
+        }
     return {
         oid: [SnmpRow(f"{oid}.1.{p}", v, "INTEGER") for p, v in values.items()]
         for oid, values in columns.items()
@@ -491,6 +499,111 @@ def test_a_poe_table_without_every_port_raises(key: str, use_async: bool) -> Non
     }
     refused(cut, [count - 1, count])
     refused({}, list(range(1, count + 1)))
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.parametrize("config", [False, True])
+@pytest.mark.parametrize("key", ["gsm7228ps", "gsm7252ps", "m4300-16x"])
+def test_a_short_or_unreadable_vendor_power_walk_raises(
+    key: str, config: bool, use_async: bool
+) -> None:
+    model = get_model(key)
+    column = oids.vendor_oids(model).poe_power_mw
+    tables = _captured_rows(key)
+
+    def refused(rows: list[SnmpRow], message: str) -> None:
+        agent = _Agent(tables | {column: rows})
+        with pytest.raises(SnmpError, match=re.escape(message)):
+            _get_poe(agent, key, use_async=use_async, config=config)
+
+    every = list(range(1, model.poe_port_count + 1))
+    refused(tables[column][:2], f"PoE ports {every[2:]} have no vendor power row")
+    refused([], f"PoE ports {every} have no vendor power row")
+    bad = SnmpRow(f"{column}.1.1", "n/a", "STRING")
+    refused([bad, *tables[column][1:]], f"power 'n/a' at {bad.oid}")
+
+
+def test_the_fake_has_a_power_row_for_every_poe_port() -> None:
+    """Idle ports too, as on the three switches that have the column."""
+    for key in ("gsm7228ps", "gsm7252ps", "m4300-16x"):
+        model = get_model(key)
+        column = oids.vendor_oids(model).poe_power_mw + ".1."
+        rows = VirtualSwitch(model=key).state.oid_map()
+        ports = {int(o.removeprefix(column)) for o in rows if o.startswith(column)}
+        assert ports == set(range(1, model.poe_port_count + 1)), key
+
+
+class _Page:
+    """A web session that serves one page, whatever is asked for."""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+    def get_page(self, path: str) -> str:
+        return self.text
+
+
+class _AsyncPage(_Page):
+    async def get_page(self, path: str) -> str:  # type: ignore[override]
+        return self.text
+
+
+def _short_page(key: str) -> tuple[str, int]:
+    """A captured page without its last ports, and how many ports are left."""
+    if key == "gs305ep":
+        page = (_FIX / "http" / "gs305ep_poestatus.html").read_text()
+        starts = [m.start() for m in re.finditer(r'<tr class="portID"', page)]
+        return page[: starts[-1]], len(starts) - 1
+    page = (_FIX / "http" / _PAGES[key]).read_text()
+    if key == "gs728tpp":
+        head, *ports = re.split(r"(?=<Interface>\s*<interfaceName>)", page)
+        tail = ports[-1].split("</Interface>", 1)[1]
+        return head + "".join(ports[:9]) + tail, 9
+    rows = [m.start() for m in re.finditer(r"NAME=\S*\.v_1_2_1 ", page)]
+    return page[: rows[5]], 5
+
+
+@pytest.mark.parametrize(
+    "key", ["gs305ep", "gs728tpp", "gsm7228ps", "gsm7252ps", "m4300-16x"]
+)
+def test_a_web_poe_page_without_every_port_raises(key: str) -> None:
+    page, left = _short_page(key)
+    model = get_model(key)
+    missing = list(range(left + 1, model.poe_port_count + 1))
+    message = re.escape(f"answered {left}: missing {missing}")
+    session: Any = _Page(page)
+    aio: Any = _AsyncPage(page)
+    sync_writer, async_writer = HttpWriter(session, model), AsyncHttpWriter(aio, model)
+    for read in (
+        HttpReader(session, model).get_poe,
+        lambda: sync_writer._poe_status(1),
+        lambda: sync_writer._poe_admin(1),
+        lambda: asyncio.run(AsyncHttpReader(aio, model).get_poe()),
+        lambda: asyncio.run(async_writer._poe_status(1)),
+        lambda: asyncio.run(async_writer._poe_admin(1)),
+    ):
+        with pytest.raises(HttpUnexpectedPageError, match=message):
+            read()
+
+
+@pytest.mark.parametrize("key", sorted(_CLI))
+def test_a_cli_poe_table_without_every_port_raises(key: str) -> None:
+    lines = (_FIX / "cli" / _CLI[key]).read_text().splitlines()
+    first = next(i for i, line in enumerate(lines) if line.startswith("1/"))
+    text = "\n".join(lines[: first + 5])
+    model = get_model(key)
+    missing = list(range(6, model.poe_port_count + 1))
+
+    class Session:
+        def run(self, command: str) -> str:
+            return text
+
+    session: Any = Session()
+    message = re.escape(f"answered 5: missing {missing}")
+    with pytest.raises(CliCommandError, match=message):
+        CliReader(session, model).get_poe()
+    with pytest.raises(CliCommandError, match=message):  # a write's read-back
+        CliWriter(session, model)._poe_status(1)
 
 
 @pytest.mark.parametrize("use_async", [False, True])

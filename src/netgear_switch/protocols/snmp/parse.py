@@ -693,7 +693,7 @@ def _poe_priority(
 
 def parse_poe(
     status: Sequence[SnmpRow],
-    power_mw: Sequence[SnmpRow],
+    power_mw: Sequence[SnmpRow] | None,
     *,
     priority_codes: Mapping[int, PoEPriority] | None = None,
     class_on_every_port: bool = False,
@@ -713,8 +713,10 @@ def parse_poe(
     suffix. A port present in the walk but missing either tracked column is
     drift (not absence) and raises SnmpError naming the offending port.
     ``power_mw`` is the vendor per-port power walk, matched to a port by the
-    final OID suffix component; a port without a vendor mW row gets
-    ``power_mw=None``.
+    final OID suffix component. ``None`` says the model has no such column (the
+    GS728TPP), and every port reads ``power_mw=None``. Otherwise a port without a
+    row raises: idle ports have one too (48 of 48 on a gsm7252ps and a gsm7228ps,
+    16 of 16 on an m4300-16x, four reads each, 2026-12-30).
     """
     from . import oids
 
@@ -739,12 +741,17 @@ def parse_poe(
 
     # vendor mW keyed by port index (2nd suffix component)
     mw: dict[int, int] = {}
-    for row in power_mw:
-        parts = row.oid.split(".")
+    for row in power_mw or ():
         try:
-            mw[int(parts[-1])] = int(row.value)
-        except ValueError:
-            continue
+            mw[int(row.oid.rsplit(".", 1)[1])] = int(row.value)
+        except ValueError as exc:
+            raise SnmpError(
+                f"non-integer PoE power {row.value!r} at {row.oid}"
+            ) from exc
+    if power_mw is not None:
+        unpowered = sorted({port for _group, port in cols} - set(mw))
+        if unpowered:
+            raise SnmpError(f"PoE ports {unpowered} have no vendor power row")
 
     result: list[PoEStatus] = []
     for (_group, port), c in sorted(cols.items()):

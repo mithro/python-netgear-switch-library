@@ -100,11 +100,9 @@ def test_get_poe_joins_status_and_vendor_mw():
                 SnmpRow(f"{tbl}.6.1.1", "3", "INTEGER"),
                 SnmpRow(f"{tbl}.7.1.1", "4", "INTEGER"),
                 SnmpRow(f"{tbl}.10.1.1", "1", "INTEGER"),
-            ]
+            ],
+            {1: 12800},
         ),
-        "1.3.6.1.4.1.4526.10.15.1.1.1.2": [
-            SnmpRow("1.3.6.1.4.1.4526.10.15.1.1.1.2.1.1", "12800", "Gauge32"),
-        ],
     }
     r = SnmpReader(FakeClient(tables), get_model("gsm7252ps"))
     poe = r.get_poe()
@@ -175,11 +173,9 @@ def _full_tables() -> dict[str, list[SnmpRow]]:
                 SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.6.1.1", "3", "INTEGER"),
                 SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.7.1.1", "4", "INTEGER"),
                 SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.10.1.1", "1", "INTEGER"),
-            ]
+            ],
+            {1: 12800},
         ),
-        vendor.poe_power_mw: [
-            SnmpRow(f"{vendor.poe_power_mw}.1.1", "12800", "Gauge32"),
-        ],
         vendor.box_fan: [SnmpRow(f"{vendor.box_fan}.0", "3500", "OCTETSTR")],
         vendor.box_psu_power: [SnmpRow(f"{vendor.box_psu_power}.0", "45", "OCTETSTR")],
         vendor.box_temp: [SnmpRow(f"{vendor.box_temp}.0", "30", "OCTETSTR")],
@@ -275,7 +271,7 @@ def test_get_poe_raises_for_zero_pse_model():
         oids.PETH_PSE_PORT_TABLE: whole_poe_table(
             [
                 SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.3.1.1", "1", "INTEGER"),
-            ]
+            ],
         ),
     }
     r = SnmpReader(FakeClient(tables), get_model("m4300-24x"))

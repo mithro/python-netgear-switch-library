@@ -4,6 +4,7 @@ import asyncio
 
 import pytest
 
+from http_specs import GS305EP_POE_PAGE
 from netgear_switch.aio_api import AsyncSwitch, async_detect_model
 from netgear_switch.config import SwitchConfig
 from netgear_switch.errors import UnsupportedCapabilityError
@@ -99,10 +100,7 @@ def test_snapshot_on_plus_model_uses_nsdp_and_skips_unsupported_sections() -> No
         async def login(self) -> None: ...
         async def get_page(self, path: str) -> str:
             if path == "/getPoePortStatus.cgi":
-                return (
-                    '<tr class="portID"><td>1</td><td>Delivering</td>'
-                    "<td>12800</td></tr>"
-                )
+                return GS305EP_POE_PAGE
             return "<input name='hash' value='h'>"
 
         async def post_form(self, path: str, data: dict[str, str]) -> str:
@@ -693,10 +691,7 @@ def test_gs305ep_poe_needs_an_explicit_http_backend() -> None:
         async def login(self) -> None: ...
         async def get_page(self, path: str) -> str:
             if path == "/getPoePortStatus.cgi":
-                return (
-                    '<tr class="portID"><td>1</td><td>Delivering</td>'
-                    "<td>12800</td></tr>"
-                )
+                return GS305EP_POE_PAGE
             return "<input name='hash' value='h'>"
 
         async def post_form(self, path: str, data: dict[str, str]) -> str:
@@ -792,10 +787,7 @@ def test_http_client_closed_after_http_routed_op(
 
         async def get_page(self, path: str) -> str:
             if path == "/getPoePortStatus.cgi":
-                return (
-                    '<tr class="portID"><td>1</td><td>Delivering</td>'
-                    "<td>12800</td></tr>"
-                )
+                return GS305EP_POE_PAGE
             return "<input name='hash' value='h'>"
 
         async def post_form(self, path: str, data: dict[str, str]) -> str:
@@ -839,10 +831,7 @@ def test_injected_http_client_is_never_closed_by_facade() -> None:
 
         async def get_page(self, path: str) -> str:
             if path == "/getPoePortStatus.cgi":
-                return (
-                    '<tr class="portID"><td>1</td><td>Delivering</td>'
-                    "<td>12800</td></tr>"
-                )
+                return GS305EP_POE_PAGE
             return "<input name='hash' value='h'>"
 
         async def post_form(self, path: str, data: dict[str, str]) -> str:
@@ -977,3 +966,21 @@ def test_async_switch_identify_reflects_device_not_bound_model() -> None:
     sw = AsyncSwitch(get_model("gsm7252ps"), "host", snmp_client=client)
     detected = asyncio.run(sw.identify())
     assert detected.key == "gs110emx"
+
+
+def test_identify_waits_as_long_as_the_model_needs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    timeouts: list[float | None] = []
+
+    def fake_build(
+        host: str, community: str | None, *, timeout: float | None = None
+    ) -> FakeAsyncClient:
+        timeouts.append(timeout)
+        return FakeAsyncClient(_system_info_tables("NETGEAR GSM7252PS"))
+
+    monkeypatch.setattr("netgear_switch.aio_api.build_async_snmp_client", fake_build)
+    for key in ("gs728tpp", "gsm7252ps"):
+        switch = AsyncSwitch(get_model(key), "sw.example", snmp_community="read")
+        asyncio.run(switch.identify())
+    assert timeouts == [10.0, None]

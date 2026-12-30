@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pytest
 
+from http_specs import GS305EP_POE_PAGE
 from netgear_switch.config import SwitchConfig
 from netgear_switch.errors import UnsupportedCapabilityError
 from netgear_switch.models import VlanMode
@@ -181,10 +182,7 @@ def test_snapshot_on_plus_model_uses_nsdp_and_skips_unsupported_sections() -> No
         def login(self) -> None: ...
         def get_page(self, path: str) -> str:
             if path == "/getPoePortStatus.cgi":
-                return (
-                    '<tr class="portID"><td>1</td><td>Delivering</td>'
-                    "<td>12800</td></tr>"
-                )
+                return GS305EP_POE_PAGE
             return "<input name='hash' value='h'>"
 
         def post_form(self, path: str, data: dict[str, str]) -> str:
@@ -723,10 +721,7 @@ def test_gs305ep_poe_needs_an_explicit_http_backend() -> None:
         def login(self) -> None: ...
         def get_page(self, path: str) -> str:
             if path == "/getPoePortStatus.cgi":
-                return (
-                    '<tr class="portID"><td>1</td><td>Delivering</td>'
-                    "<td>12800</td></tr>"
-                )
+                return GS305EP_POE_PAGE
             return "<input name='hash' value='h'>"
 
         def post_form(self, path: str, data: dict[str, str]) -> str:
@@ -870,10 +865,7 @@ def test_http_client_closed_after_http_routed_op(
 
         def get_page(self, path: str) -> str:
             if path == "/getPoePortStatus.cgi":
-                return (
-                    '<tr class="portID"><td>1</td><td>Delivering</td>'
-                    "<td>12800</td></tr>"
-                )
+                return GS305EP_POE_PAGE
             return "<input name='hash' value='h'>"
 
         def post_form(self, path: str, data: dict[str, str]) -> str:
@@ -917,10 +909,7 @@ def test_injected_http_client_is_never_closed_by_facade() -> None:
 
         def get_page(self, path: str) -> str:
             if path == "/getPoePortStatus.cgi":
-                return (
-                    '<tr class="portID"><td>1</td><td>Delivering</td>'
-                    "<td>12800</td></tr>"
-                )
+                return GS305EP_POE_PAGE
             return "<input name='hash' value='h'>"
 
         def post_form(self, path: str, data: dict[str, str]) -> str:

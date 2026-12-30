@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from ._poe_ports import require_every_poe_port
 from .errors import UnsupportedCapabilityError
 from .models import DetectedModel
 from .protocols.snmp import oids, parse
@@ -122,21 +123,12 @@ def _poe_priority_codes(model: SwitchModel) -> Mapping[int, PoEPriority]:
     return parse.STANDARD_POE_PRIORITY
 
 
-def _require_every_poe_port(model: SwitchModel, poe: list[PoEStatus]) -> None:
-    """Refuse a PoE table that was cut short, or is empty.
-
-    Such a walk ends without an error, and cut at one port in every column it looks
-    whole. All four models here answered exactly ports 1 to ``poe_port_count``
-    (gs728tpp 24, gsm7252ps 48, gsm7228ps 48, m4300-16x 16; 2026-12-30).
-    """
-    expected = set(range(1, model.poe_port_count + 1))
-    ports = {p.port for p in poe}
-    if ports != expected:
-        raise SnmpError(
-            f"model {model.key!r} has PoE ports 1-{model.poe_port_count}, but "
-            f"{oids.PETH_PSE_PORT_TABLE} answered {len(ports)}: "
-            f"missing {sorted(expected - ports)}, unexpected {sorted(ports - expected)}"
-        )
+def _require_every_poe_port(
+    model: SwitchModel, poe: list[PoEStatus]
+) -> list[PoEStatus]:
+    """All four models here answered exactly ports 1 to ``poe_port_count``
+    (gs728tpp 24, gsm7252ps 48, gsm7228ps 48, m4300-16x 16; 2026-12-30)."""
+    return require_every_poe_port(model, poe, oids.PETH_PSE_PORT_TABLE, SnmpError)
 
 
 class SnmpReader:
@@ -243,15 +235,14 @@ class SnmpReader:
         power = (
             w(oids.vendor_oids(self.model).poe_power_mw)
             if oids.has_vendor_oids(self.model)
-            else []
+            else None
         )
         # Column-scoped walks, not the whole table, which is very slow on real
         # hardware (see oids.PETH_PSE_PORT_ADMIN for the measurement).
         status = w(oids.PETH_PSE_PORT_ADMIN) + w(oids.PETH_PSE_PORT_DETECT)
         if not config:
             poe = parse.parse_poe(status, power)
-            _require_every_poe_port(self.model, poe)
-            return poe
+            return _require_every_poe_port(self.model, poe)
         status = status + w(oids.PETH_PSE_PORT_PRIORITY) + w(oids.PETH_PSE_PORT_CLASS)
         poe = parse.parse_poe(
             status,
@@ -259,8 +250,7 @@ class SnmpReader:
             priority_codes=_poe_priority_codes(self.model),
             class_on_every_port=not oids.has_vendor_oids(self.model),
         )
-        _require_every_poe_port(self.model, poe)
-        return poe
+        return _require_every_poe_port(self.model, poe)
 
     def get_sensors(self) -> list[Sensor]:
         w = self.client.walk
@@ -513,7 +503,7 @@ class AsyncSnmpReader:
         power = (
             await w(oids.vendor_oids(self.model).poe_power_mw)
             if oids.has_vendor_oids(self.model)
-            else []
+            else None
         )
         # Column-scoped walks -- see SnmpReader._read_poe.
         columns = [oids.PETH_PSE_PORT_ADMIN, oids.PETH_PSE_PORT_DETECT]
@@ -524,16 +514,14 @@ class AsyncSnmpReader:
             status += await w(column, max_repetitions=_ASYNC_POE_MAX_REPETITIONS)
         if not config:
             poe = parse.parse_poe(status, power)
-            _require_every_poe_port(self.model, poe)
-            return poe
+            return _require_every_poe_port(self.model, poe)
         poe = parse.parse_poe(
             status,
             power,
             priority_codes=_poe_priority_codes(self.model),
             class_on_every_port=not oids.has_vendor_oids(self.model),
         )
-        _require_every_poe_port(self.model, poe)
-        return poe
+        return _require_every_poe_port(self.model, poe)
 
     async def get_sensors(self) -> list[Sensor]:
         w = self.client.walk
