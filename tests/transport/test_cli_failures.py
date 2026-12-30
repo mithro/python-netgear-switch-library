@@ -310,6 +310,16 @@ def test_an_offer_to_save_is_declined(question: str) -> None:
     assert script.sent == [b"reload\r", b"n", b"y"]
 
 
+@pytest.mark.parametrize(("question", "key"), [(SAVE, b"n"), (STACK, b"y")])
+def test_a_question_asked_again_is_not_answered_again(
+    question: str, key: bytes
+) -> None:
+    script = _Script(*[question.encode()] * 9)
+    with pytest.raises(CliUnansweredError, match="asked again"):
+        script.driver.run_reload()
+    assert script.sent == [b"reload\r", key]
+
+
 @pytest.mark.parametrize("question", UNANSWERED)
 @pytest.mark.parametrize("kind", ["ssh", "telnet"])
 def test_an_unknown_question_reboots_nothing(

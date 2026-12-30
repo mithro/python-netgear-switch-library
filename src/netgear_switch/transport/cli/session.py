@@ -150,7 +150,7 @@ class CliUnansweredError(CliCommandError):
     def __init__(self, command: str, question: str) -> None:
         super().__init__(
             f"{command!r} was stopped: the switch asked {question!r}, which this "
-            "library does not know and did not answer"
+            "library does not know, or was asked again, and did not answer"
         )
         self.question = question
 
@@ -312,11 +312,12 @@ class ShellDriver:
 
         Only the line the switch is waiting on is judged. ``y`` is the answer to the
         whole lines in ``_RELOAD_QUESTIONS`` and to nothing else, ``n`` to a line
-        that asks to save. Anything else gets no answer.
+        that asks to save. Anything else gets no answer, and neither does either
+        question when it is asked again.
         """
         transcript = ""
         text = ""  # what came since the last answer
-        confirmed = False
+        confirmed = declined = False
 
         def unknown(why: object) -> str:
             return f"{command!r} was sent, outcome unknown: {why}; got {transcript!r}"
@@ -345,11 +346,12 @@ class ShellDriver:
                         f"{answer!r} and a new prompt"
                     )
                 line = pending_line(text)
-                if _squeeze(line) in _RELOAD_QUESTION_KEYS:
+                if _squeeze(line) in _RELOAD_QUESTION_KEYS and not confirmed:
                     self._send(b"y")
                     confirmed = True
-                elif _SAVE_QUESTION_RE.fullmatch(line):
+                elif _SAVE_QUESTION_RE.fullmatch(line) and not declined:
                     self._send(b"n")
+                    declined = True
                 elif is_question(line) and not line.endswith("?"):
                     raise CliUnansweredError(command, line)
                 else:
