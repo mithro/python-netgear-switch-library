@@ -18,9 +18,11 @@ from netgear_switch.errors import (
     HttpError,
     HttpUnexpectedPageError,
     ProtectedPortError,
+    WriteVerificationError,
 )
 from netgear_switch.http_write import AsyncHttpWriter, HttpWriter
 from netgear_switch.models import VlanMode
+from netgear_switch.protocols.http import parse
 from netgear_switch.protocols.http.endpoints import http_spec
 from netgear_switch.registry import get_model
 from netgear_switch.transport.http.client import AsyncHttpClient, HttpClient
@@ -61,7 +63,9 @@ class _Recording:
 def emx() -> Iterator[tuple[VirtualSwitch, _Recording]]:
     sw = VirtualSwitch(model="gs110emx")
     sw.state = seed_gs110emx_fw1028()
-    sw.state.vlans[4].untagged = {6}  # as the web UI shows it; port 6's PVID is 4
+    # The web UI's reading of VLAN 4 port 6; the seed holds NSDP's, which differs
+    # on the real unit. Unexplained, tracked in issue #20.
+    sw.state.vlans[4].untagged = {6}
     sw.start()
     client = HttpClient(f"127.0.0.1:{sw.http_port}", "password", _SPEC)
     client.login()
@@ -183,7 +187,7 @@ def test_async_writer_matches_sync() -> None:
     async def go() -> None:
         sw = VirtualSwitch(model="gs110emx")
         sw.state = seed_gs110emx_fw1028()
-        sw.state.vlans[4].untagged = {6}
+        sw.state.vlans[4].untagged = {6}  # web UI's reading, see issue #20
         sw.start()
         client = AsyncHttpClient(f"127.0.0.1:{sw.http_port}", "password", _SPEC)
         try:
@@ -202,3 +206,79 @@ def test_async_writer_matches_sync() -> None:
             sw.stop()
 
     asyncio.run(go())
+
+
+def _without_the_apply(data: dict[str, str]) -> dict[str, str]:
+    """``data``, with a membership Apply turned into a select of the same VLAN.
+
+    The reply is then what a switch that took the Apply and did nothing would
+    send: HTTP 200, the VLAN's own page unchanged, ``errMsg`` empty. This is a
+    fault injected to exercise the read-back; no real GS110EMX was seen doing it.
+    """
+    if "hiddenMem" not in data:
+        return data
+    assert data["VLAN_ID"] != "1"  # selecting VLAN 1 from itself is an Apply
+    return {"VLAN_ID": data["VLAN_ID"], "vlanIdSel": "1"}
+
+
+def test_apply_the_switch_ignores_fails_verification(
+    emx: tuple[VirtualSwitch, _Recording], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nothing but the read-back can notice an Apply that changed nothing."""
+    sw, session = emx
+    before = _snapshot(sw)
+    real_post = session.post_form
+    replies: list[str] = []
+
+    def ignore_apply(path: str, data: dict[str, str]) -> str:
+        reply = real_post(path, _without_the_apply(data))
+        if "hiddenMem" in data:
+            replies.append(reply)
+        return reply
+
+    monkeypatch.setattr(session, "post_form", ignore_apply)
+    with pytest.raises(WriteVerificationError, match="did not read back") as exc:
+        HttpWriter(session, _MODEL).set_vlan_membership(90, 2, VlanMode.EXCLUDED)
+    assert (exc.value.before, exc.value.after) == (VlanMode.TAGGED, VlanMode.TAGGED)
+    assert len(replies) == 1
+    assert parse.parse_gs110emx_err_msg(replies[0]) == ""
+    assert _snapshot(sw) == before
+
+
+def test_async_apply_the_switch_ignores_fails_verification(
+    emx: tuple[VirtualSwitch, _Recording], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sw, _ = emx
+    before = _snapshot(sw)
+
+    async def go() -> None:
+        client = AsyncHttpClient(f"127.0.0.1:{sw.http_port}", "password", _SPEC)
+        try:
+            await client.login()
+            real_post = client.post_form
+            replies: list[str] = []
+
+            async def ignore_apply(path: str, data: dict[str, str]) -> str:
+                reply = await real_post(path, _without_the_apply(data))
+                if "hiddenMem" in data:
+                    replies.append(reply)
+                return reply
+
+            monkeypatch.setattr(client, "post_form", ignore_apply)
+            with pytest.raises(
+                WriteVerificationError, match="did not read back"
+            ) as exc:
+                await AsyncHttpWriter(client, _MODEL).set_vlan_membership(
+                    90, 2, VlanMode.EXCLUDED
+                )
+            assert (exc.value.before, exc.value.after) == (
+                VlanMode.TAGGED,
+                VlanMode.TAGGED,
+            )
+            assert len(replies) == 1
+            assert parse.parse_gs110emx_err_msg(replies[0]) == ""
+        finally:
+            await client.aclose()
+
+    asyncio.run(go())
+    assert _snapshot(sw) == before
