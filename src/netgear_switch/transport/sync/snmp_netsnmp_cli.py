@@ -19,6 +19,7 @@ from ...protocols.snmp.client import (
     SnmpRow,
     SnmpUnknownOutcomeError,
 )
+from ...protocols.snmp.write import set_timing
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -232,10 +233,10 @@ class NetsnmpCliClient:
         self.retries = retries
         self._runner = runner
 
-    def _base_args(self, binary: str, *, once: bool = False) -> list[str]:
-        timeout, retries = self.timeout, self.retries
-        if once:
-            timeout, retries = timeout * (retries + 1), 0
+    def _base_args(
+        self, binary: str, timing: tuple[float, int] | None = None
+    ) -> list[str]:
+        timeout, retries = timing or (self.timeout, self.retries)
         return [
             _which(binary),
             "-v2c",
@@ -273,11 +274,13 @@ class NetsnmpCliClient:
         triples: list[str] = []
         for vb in varbinds:
             triples += list(_set_argv(vb))
-        once = any(vb.once for vb in varbinds)
-        argv = [*self._base_args("snmpset", once=once), self.host, *triples]
+        timeout, retries, limit = set_timing(varbinds, self.timeout, self.retries)
+        args = self._base_args("snmpset", (timeout, retries))
+        argv = [*args, self.host, *triples]
+        options = {} if limit is None else {"timeout": limit}
         # The echoed varbinds are not looked at, nor need they be text: the SET was
         # accepted, whatever they look like.
-        proc = self._finish(argv, errors="replace")
+        proc = self._finish(argv, errors="replace", **options)
         stderr = (proc.stderr or "").strip()
         if proc.returncode == 0 and not stderr:
             return
@@ -323,6 +326,10 @@ class NetsnmpCliClient:
         }
         try:
             return self._runner(list(argv), **kwargs)
+        except subprocess.TimeoutExpired as exc:  # it has been killed
+            raise SnmpNoReplyError(
+                f"{argv[0]}: no answer from {self.host} within {exc.timeout} s"
+            ) from exc
         except OSError as exc:  # binary vanished between _which and run
             raise SnmpError(f"failed to run {argv[0]!r}: {reason(exc)}") from exc
 

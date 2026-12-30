@@ -14,15 +14,12 @@ from __future__ import annotations
 import asyncio
 import functools
 import inspect
-import threading
-import time
 from typing import TYPE_CHECKING, Any
 
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
-from netgear_switch import _poe_cycle
 from netgear_switch.capabilities import WRITE_OPERATIONS, support
 from netgear_switch.cli_write import CliWriter, deploy_certificate_scp
 from netgear_switch.errors import (
@@ -233,8 +230,8 @@ class _Link:
     ``refused`` raises it too, or gets the answer ``refusal``. Number ``reply_lost``
     is done, and then raises it. ``page`` is what a failing read gives instead.
 
-    From write number ``refused_from`` on, every one is refused. ``fail_once`` is
-    ``(writes, reads)``: that many reads after that many writes, one read raises
+    From write number ``refused_from`` on, every one raises ``refusing``. ``fail_once``
+    is ``(writes, reads)``: that many reads after that many writes, one read raises
     ``fault``. ``repeated`` is a write that is sent twice, as by a client that got no
     reply to the first; the second answer counts."""
 
@@ -249,11 +246,12 @@ class _Link:
         reply_lost: int | None = None,
         page: str | None = None,
         refused_from: int | None = None,
+        refusing: BaseException = _LOST,
         fail_once: tuple[int, int] | None = None,
         repeated: int | None = None,
     ) -> None:
         self._refused_from, self._fail_once = refused_from, fail_once
-        self._repeated = repeated
+        self._repeated, self._refusing = repeated, refusing
         self._real, self._fault = real, fault
         self._after, self._refused, self._refusal = reads_fail_after, refused, refusal
         self._reply_lost, self._page = reply_lost, page
@@ -276,7 +274,7 @@ class _Link:
                     assert self._fault is not None
                     raise self._fault
                 if self._refused_from and self.writes >= self._refused_from:
-                    raise _LOST
+                    raise self._refusing
                 if self.writes == self._repeated and not _once(args):
                     method(*args, **kwargs)
                 if self.writes == self._reply_lost:
@@ -657,7 +655,7 @@ def test_a_power_cycle_that_cannot_switch_poe_on_again_warns(
 ) -> None:
     text, on = _cycle(monkeypatch, family, key, op, use_async, refused_from=2)
     assert not on
-    assert "was switched off and MAY STILL BE OFF" in text
+    assert "MAY NOT BE ON, as it was before" in text
 
 
 @pytest.mark.parametrize("use_async", [False, True])
@@ -706,8 +704,8 @@ def test_a_page_lost_before_poe_on_does_not_leave_the_port_off(
     ("faults", "said"),
     [
         ({"fail_once": (1, 1)}, "was off before, and was left off"),
-        ({"fail_once": (2, 1)}, "was off before, and was then switched off again"),
-        ({"refused_from": 2}, "was off before, and MAY NOW BE ON"),
+        ({"fail_once": (2, 1)}, "was then switched off again, as it was before"),
+        ({"refused_from": 2}, "MAY NOT BE OFF, as it was before"),
     ],
 )
 def test_a_failed_cycle_of_a_port_that_was_off_leaves_it_off(
@@ -795,33 +793,26 @@ def test_an_interrupted_cycle_that_cannot_restore_the_port_warns(
     assert "refused for good" in caplog.text
 
 
-@pytest.mark.parametrize("use_async", [False, True])
-def test_restoring_an_interrupted_cycle_has_a_time_limit(
+@_CYCLES
+def test_an_interruption_of_the_restoring_is_logged_too(
+    family: str,
+    key: str,
+    op: str,
     use_async: bool,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    monkeypatch.setattr(_poe_cycle, "RESTORE_LIMIT", 0.05)
-    cycle = _poe_cycle.PoeCycle("some-model", 3, None)
-    release = threading.Event()
-
-    async def hang(_on: bool) -> None:
-        await asyncio.sleep(60)
-
-    async def run() -> None:
-        async with _poe_cycle.async_restoring(cycle, hang):
-            raise asyncio.CancelledError
-
-    start = time.monotonic()
-    if use_async:
-        with pytest.raises(asyncio.CancelledError):
-            asyncio.run(run())
-    else:
-        with (
-            pytest.raises(KeyboardInterrupt),
-            _poe_cycle.restoring(cycle, lambda _on: release.wait(60) and None),
-        ):
-            raise KeyboardInterrupt
-        release.set()
-    assert time.monotonic() - start < 30
-    assert "some-model: PoE on port 3 MAY NOT BE ON" in caplog.text
+    """The first error may be anything; here a read-back failed."""
+    fault = asyncio.CancelledError() if use_async else KeyboardInterrupt()
+    _, on = _cycle(
+        monkeypatch,
+        *(family, key, op, use_async),
+        raises=type(fault),
+        fault=_FAULTS[family],
+        fail_once=(1, 1),
+        refused_from=2,
+        refusing=fault,
+    )
+    assert not on
+    assert f"{key}: PoE on port" in caplog.text
+    assert "MAY NOT BE ON, as it was before" in caplog.text

@@ -20,6 +20,7 @@ import asyncio
 import logging
 import re
 import threading
+import time
 from dataclasses import dataclass, field
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 from typing import TYPE_CHECKING
@@ -646,6 +647,8 @@ class HttpClient(WebSession):
     ) -> None:
         super().__init__(host, password, spec)
         self._lock = threading.Lock()
+        #: ``end``: when the call of this thread has to be over, if it has a limit.
+        self._limit = threading.local()
         scheme = "https" if secure else "http"
         self._client = httpx.Client(
             base_url=f"{scheme}://{host}",
@@ -685,7 +688,16 @@ class HttpClient(WebSession):
             self._login = login
         return login
 
+    def _time_left(self) -> float | None:
+        end: float | None = getattr(self._limit, "end", None)
+        return None if end is None else max(end - time.monotonic(), 0)
+
     def _send_one(self, request: httpx.Request) -> httpx.Response:
+        left = self._time_left()
+        if left is not None:
+            if not left:
+                raise httpx.ConnectTimeout("no time left to send it", request=request)
+            request.extensions["timeout"] = httpx.Timeout(left).as_dict()
         try:
             return self._client.send(request)
         except RuntimeError as exc:
@@ -756,9 +768,14 @@ class HttpClient(WebSession):
         """A session, and the request built with that session's cookie and token.
 
         Both under the lock, so another thread's new login cannot come between."""
-        with self._lock:
+        left = self._time_left()
+        if not self._lock.acquire(timeout=-1 if left is None else left):
+            raise HttpError(f"{self._host}: nothing was sent: a login is in progress")
+        try:
             login = self._logged_in()
             return login, build(login)
+        finally:
+            self._lock.release()
 
     def _read(self, path: str) -> tuple[_Login, httpx.Response]:
         login, request = self._start(
@@ -835,20 +852,27 @@ class HttpClient(WebSession):
             ),
         )
 
-    def post_xml(self, path: str, body: str) -> str:
+    def post_xml(self, path: str, body: str, *, within: float | None = None) -> str:
+        """``within`` limits each wait for the switch, a login included, to what is
+        left of that many seconds. Then nothing more is sent."""
         # Every GS728TPP write POSTs a raw XML body to the session-path-prefixed
         # ``wcd`` endpoint (``_read_url`` adds the ``/<sess>/`` prefix, exactly
         # like the reads).
-        return self._post(
-            path,
-            lambda login: self._client.build_request(
-                "POST",
-                self._read_url(login, path),
-                content=body.encode("utf-8"),
-                headers={"Content-Type": "application/xml; charset=utf-8"},
-                cookies=login.cookies_now(),
-            ),
-        )
+        if within is not None:
+            self._limit.end = time.monotonic() + within
+        try:
+            return self._post(
+                path,
+                lambda login: self._client.build_request(
+                    "POST",
+                    self._read_url(login, path),
+                    content=body.encode("utf-8"),
+                    headers={"Content-Type": "application/xml; charset=utf-8"},
+                    cookies=login.cookies_now(),
+                ),
+            )
+        finally:
+            self._limit.end = None
 
     def logout(self) -> None:
         """End this session ON THE SWITCH, freeing the slot it holds.

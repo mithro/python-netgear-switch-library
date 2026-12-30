@@ -717,7 +717,7 @@ class _XmlCertSpySession:
     ) -> str:
         raise AssertionError("gs728tpp cert upload must be XML, not multipart")
 
-    def post_xml(self, path: str, body: str) -> str:
+    def post_xml(self, path: str, body: str, *, within: float | None = None) -> str:
         self.calls.append((path, body))
         return self._response
 

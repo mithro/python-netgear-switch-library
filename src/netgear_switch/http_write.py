@@ -51,6 +51,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING
 from xml.sax.saxutils import escape as _xml_escape
 
+from . import _poe_cycle
 from ._poe_cycle import PoeCycle, async_restoring, restoring
 from ._read_back import (
     SentWrite,
@@ -679,11 +680,13 @@ class HttpWriter:
     # the object name and action verb inside the body select the operation.
     # See protocols/http/goahead.py for where that wire shape comes from.
 
-    def _goahead_write(self, body: str, what: str) -> None:
+    def _goahead_write(
+        self, body: str, what: str, *, within: float | None = None
+    ) -> None:
         path = _require_path(
             self.model.key, self._spec.xml_write_path, "XML-API write endpoint"
         )
-        _check_goahead_status(self.session.post_xml(path, body), what)
+        _check_goahead_status(self.session.post_xml(path, body, within=within), what)
 
     def _goahead_membership(
         self,
@@ -797,24 +800,24 @@ class HttpWriter:
         before = self._poe_status(port)
         write = SentWrite(f"PoE power cycle of port {port}", before)
 
-        def switch(on: bool) -> None:
+        def restore(on: bool) -> None:
             self._goahead_write(
                 goahead.poe_admin_body(goahead.port_interface_name(port), on),
                 f"PoE port {port} admin -> {on}",
+                within=_poe_cycle.RESTORE_LIMIT,
             )
 
         def status() -> PoEStatus | None:
             with write.read_back():
                 return self._poe_status(port)
 
-        cycle = PoeCycle(self.model.key, port, before)
-        with restoring(cycle, switch):
+        cycle = PoeCycle(self.model.key, port, before, write)
+        with restoring(cycle, restore):
             with write.step("PoE off"):
                 self._goahead_poe_admin(port, on=False)
             cycle.on_sent = True
             with write.step("PoE on"):
                 self._goahead_poe_admin(port, on=True)
-            cycle.on_accepted = True
             deadline = clock() + limits.on_timeout
             while not poe_cycle_complete(before, status()):
                 if clock() >= deadline:
@@ -2076,7 +2079,7 @@ class AsyncHttpWriter:
         before = await self._poe_status(port)
         write = SentWrite(f"PoE power cycle of port {port}", before)
 
-        async def switch(on: bool) -> None:
+        async def restore(on: bool) -> None:
             await self._goahead_write(
                 goahead.poe_admin_body(goahead.port_interface_name(port), on),
                 f"PoE port {port} admin -> {on}",
@@ -2086,14 +2089,13 @@ class AsyncHttpWriter:
             with write.read_back():
                 return await self._poe_status(port)
 
-        cycle = PoeCycle(self.model.key, port, before)
-        async with async_restoring(cycle, switch):
+        cycle = PoeCycle(self.model.key, port, before, write)
+        async with async_restoring(cycle, restore):
             with write.step("PoE off"):
                 await self._goahead_poe_admin(port, on=False)
             cycle.on_sent = True
             with write.step("PoE on"):
                 await self._goahead_poe_admin(port, on=True)
-            cycle.on_accepted = True
             deadline = clock() + limits.on_timeout
             while not poe_cycle_complete(before, await status()):
                 if clock() >= deadline:

@@ -12,12 +12,16 @@ import os
 import signal
 import socket
 import threading
+import time
+import types
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import httpx
 import pytest
 
-from netgear_switch.errors import WriteVerificationError
+from netgear_switch import _poe_cycle
+from netgear_switch.errors import HttpError, WriteVerificationError
 from netgear_switch.http_write import AsyncHttpWriter, HttpWriter
 from netgear_switch.models import PoEDetect
 from netgear_switch.nsdp_write import AsyncNsdpWriter, NsdpWriter
@@ -64,7 +68,7 @@ class _Relay:
     to a write. ``writes`` counts the requests, repeats included."""
 
     def __init__(self, port: int, is_write: Callable[[bytes], bool], lose: int) -> None:
-        self._target, self._is_write, self._lose = ("127.0.0.1", port), is_write, lose
+        self._target, self._is_write, self.lose = ("127.0.0.1", port), is_write, lose
         self._socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self._socket.bind(("127.0.0.1", 0))
         self._socket.settimeout(0.1)
@@ -85,7 +89,7 @@ class _Relay:
                 answer = out.recv(65535)
                 if self._is_write(data):
                     self.writes += 1
-                    if self.writes <= self._lose:
+                    if self.writes <= self.lose:
                         continue
                 self._socket.sendto(answer, client)
 
@@ -307,7 +311,7 @@ def test_a_client_closed_during_a_power_cycle_warns(use_async: bool) -> None:
         with pytest.raises(WriteVerificationError) as caught:
             _run(lambda: writer.cycle_poe(1, force=True, timeouts=_QUICK))
         assert not switch.state.poe[1].admin
-    assert "PoE on port 1 was switched off and MAY STILL BE OFF" in str(caught.value)
+    assert "PoE on port 1 MAY NOT BE ON, as it was before" in str(caught.value)
     assert "has been closed; nothing was sent" in str(caught.value)
 
 
@@ -338,6 +342,132 @@ def test_a_cancelled_power_cycle_restores_the_port() -> None:
 
 async def _stays_up(_port: int) -> bool:
     return True
+
+
+@pytest.mark.parametrize("cancels", [1, 2])
+def test_a_cancelled_restore_is_logged(
+    cancels: int, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The second cancel comes while the first is restoring the port."""
+
+    async def run(switch: VirtualSwitch, relay: _Relay) -> None:
+        writer = _snmp_writer(relay.port, "gsm7252ps", True)
+        writer._port_up = _stays_up
+        waiting = asyncio.Event()
+
+        async def sleep(_seconds: float) -> None:
+            relay.lose = 9
+            waiting.set()
+            await asyncio.sleep(60)
+
+        task = asyncio.create_task(writer.cycle_poe(2, force=True, sleep=sleep))
+        await waiting.wait()
+        task.cancel()
+        if cancels == 2:
+            while relay.writes < 2:
+                await asyncio.sleep(0.01)
+            task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    with (
+        VirtualSwitch(model="gsm7252ps", community="public", ssh=False) as switch,
+        _Relay(switch.port, _is_snmp_set, lose=0) as relay,
+        pytest.MonkeyPatch.context() as patch,
+    ):
+        patch.setattr(_poe_cycle, "RESTORE_LIMIT", 60 if cancels == 2 else 0.5)
+        asyncio.run(run(switch, relay))
+    assert "gsm7252ps: PoE on port 2 MAY NOT BE ON, as it was before" in caplog.text
+
+
+@_both
+def test_nothing_is_sent_after_a_restore_has_given_up(
+    use_async: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A late repeat would switch PoE on after the caller had switched it off."""
+    monkeypatch.setattr(_poe_cycle, "RESTORE_LIMIT", 0.5)
+    with (
+        VirtualSwitch(model="gsm7252ps", community="public", ssh=False) as switch,
+        _Relay(switch.port, _is_snmp_set, lose=0) as relay,
+    ):
+        writer = _snmp_writer(relay.port, "gsm7252ps", use_async)
+        interruption: Any = asyncio.CancelledError if use_async else KeyboardInterrupt
+        started: list[float] = []
+
+        def sleep(_seconds: float) -> None:
+            relay.lose = 9
+            started.append(time.monotonic())
+            raise interruption
+
+        writer._port_up = _stays_up if use_async else lambda _port: True
+        with pytest.raises(interruption):
+            _run(lambda: writer.cycle_poe(2, force=True, sleep=sleep))
+        took = time.monotonic() - started[0]
+        time.sleep(1.5)  # longer than the client waits before it sends again
+        assert relay.writes == 2  # "off", and "on" once
+    assert took < 5
+
+
+def test_a_web_restore_has_its_time_limit() -> None:
+    limits: list[float] = []
+
+    def then(request: httpx.Request) -> None:
+        if _is_poe_write(request):
+            limits.append(max(request.extensions["timeout"].values()))
+            if len(limits) == 1:
+                raise httpx.ReadTimeout("", request=request)
+
+    with VirtualSwitch(model="gs728tpp") as switch:
+        client, writer = _web_writer(switch, False, then)
+        with pytest.raises(WriteVerificationError, match="switched on again"):
+            writer.cycle_poe(1, force=True, timeouts=_QUICK)
+        writer.set_poe(1, True)
+        client.close()
+    off, on, later = limits
+    assert on <= _poe_cycle.RESTORE_LIMIT < off == later
+
+
+def test_a_web_write_gives_up_on_a_silent_switch() -> None:
+    """The login counts too, and so does another thread's."""
+    with socket.create_server(("127.0.0.1", 0)) as silent:
+        host = f"127.0.0.1:{silent.getsockname()[1]}"
+        client = HttpClient(host, "password", http_spec(get_model("gs728tpp")))
+        start = time.monotonic()
+        with pytest.raises(HttpError, match="login transport error"):
+            client.post_xml("wcd", "<a/>", within=0.3)
+        with client._lock, pytest.raises(HttpError, match="nothing was sent"):
+            client.post_xml("wcd", "<a/>", within=0.3)
+        with pytest.raises(HttpError, match="no time left to send it"):
+            client.post_xml("wcd", "<a/>", within=0)
+        assert time.monotonic() - start < 10
+        client.close()
+
+
+@pytest.mark.parametrize("key", ["gsm7252ps", "gs728tpp"])
+def test_a_closed_coroutine_logs_that_the_port_stays_off(
+    key: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """E.g. at the end of the program: its loop is gone, so nothing can be sent."""
+
+    @types.coroutine
+    def suspend(*_args: Any, **_kwargs: Any) -> Any:
+        yield
+
+    async def nothing(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    writer = object.__new__(AsyncSnmpWriter if key == "gsm7252ps" else AsyncHttpWriter)
+    writer.model = get_model(key)
+    writer.protected_ports = frozenset()
+    writer._spec = http_spec(writer.model)
+    writer._poe_status = nothing  # type: ignore[method-assign]
+    writer._goahead_poe_admin = suspend
+    writer.client = SimpleNamespace(set=suspend)
+    running = writer.cycle_poe(2, force=True)
+    running.send(None)
+    running.close()
+    assert f"{key}: PoE on port 2 MAY NOT BE ON, as it was before" in caplog.text
+    assert "its coroutine was closed, so nothing was sent" in caplog.text
 
 
 def test_ctrl_c_during_a_power_cycle_restores_the_port() -> None:

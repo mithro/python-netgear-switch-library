@@ -14,6 +14,7 @@ import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from . import _poe_cycle
 from ._poe_cycle import PoeCycle, async_restoring, restoring
 from ._read_back import (
     SentWrite,
@@ -64,6 +65,11 @@ def _poe_admin_oid(port: int) -> str:
 # where SET switchport-native-vlan.1/0/8 := 0 and := 4094 BOTH answered
 # commitFailed, as did := a VLAN id that does not exist.
 _DEFAULT_VLAN = 1
+
+
+def _poe_restore(port: int, on: bool) -> SetVarbind:
+    limit = _poe_cycle.RESTORE_LIMIT
+    return SetVarbind(_poe_admin_oid(port), 1 if on else 2, "i", within=limit)
 
 
 def _vlan_row(vlan: int, value: int) -> SetVarbind:
@@ -495,8 +501,11 @@ class SnmpWriter:
         def switch(on: bool) -> None:
             self.client.set(SetVarbind(_poe_admin_oid(port), 1 if on else 2, "i"))
 
-        cycle = PoeCycle(self.model.key, port, before)
-        with restoring(cycle, switch):
+        def restore(on: bool) -> None:
+            self.client.set(_poe_restore(port, on))
+
+        cycle = PoeCycle(self.model.key, port, before, write)
+        with restoring(cycle, restore):
             # Phase 1: off, poll until unused/searching + link down.
             with write.step("PoE off"):
                 switch(on=False)
@@ -514,7 +523,6 @@ class SnmpWriter:
             cycle.on_sent = True
             with write.step("PoE on"):
                 switch(on=True)
-            cycle.on_accepted = True
             deadline = clock() + timeouts.on_timeout
             while not on_recovered(before, status()):
                 if clock() >= deadline:
@@ -1185,8 +1193,11 @@ class AsyncSnmpWriter:
         async def switch(on: bool) -> None:
             await self.client.set(SetVarbind(_poe_admin_oid(port), 1 if on else 2, "i"))
 
-        cycle = PoeCycle(self.model.key, port, before)
-        async with async_restoring(cycle, switch):
+        async def restore(on: bool) -> None:
+            await self.client.set(_poe_restore(port, on))
+
+        cycle = PoeCycle(self.model.key, port, before, write)
+        async with async_restoring(cycle, restore):
             # Phase 1: off, poll until unused/searching + link down.
             with write.step("PoE off"):
                 await switch(on=False)
@@ -1204,7 +1215,6 @@ class AsyncSnmpWriter:
             cycle.on_sent = True
             with write.step("PoE on"):
                 await switch(on=True)
-            cycle.on_accepted = True
             deadline = clock() + timeouts.on_timeout
             while not on_recovered(before, await status()):
                 if clock() >= deadline:
