@@ -34,7 +34,7 @@ import os
 import secrets
 import threading
 
-from .client import NsdpError
+from .client import NsdpError, NsdpNoReplyError
 from .protocol import NSDPPacket, Op
 
 _ANSWER = {
@@ -124,4 +124,6 @@ class ReplyMatcher:
                 "; nothing came back at all. NSDP usually works only from the "
                 "switch's own network, not through a router or VPN"
             )
+        if self._request.op == Op.WRITE_REQUEST:
+            return NsdpNoReplyError(text)
         return NsdpError(text)

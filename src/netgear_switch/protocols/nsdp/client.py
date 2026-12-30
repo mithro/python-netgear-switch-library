@@ -22,6 +22,12 @@ class NsdpError(NetgearSwitchError):
     """An NSDP transport operation failed (timeout, malformed, bad password)."""
 
 
+class NsdpNoReplyError(NsdpError):
+    """A write was sent, and no reply came: whether it took effect is not known."""
+
+    outcome_unknown = True
+
+
 def first_tlv_value(packet: NSDPPacket, tag: Tag) -> bytes | None:
     """Return the value of the first TLV with ``tag``, or ``None`` if absent."""
     for entry in packet.tlvs:

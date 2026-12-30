@@ -41,6 +41,12 @@ class SnmpError(NetgearSwitchError):
     """An SNMP transport operation failed (timeout, connection, agent error)."""
 
 
+class SnmpNoReplyError(SnmpError):
+    """A SET was sent, and no reply came: whether it took effect is not known."""
+
+    outcome_unknown = True
+
+
 def full_oid(oid: str, oid_index: str) -> str:
     """Join an optional instance index onto a base OID as a full numeric OID.
 

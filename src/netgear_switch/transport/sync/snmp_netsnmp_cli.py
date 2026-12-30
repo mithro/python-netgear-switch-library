@@ -12,7 +12,7 @@ import shutil
 import subprocess
 from typing import TYPE_CHECKING, Any, Protocol
 
-from ...protocols.snmp.client import SnmpError, SnmpRow
+from ...protocols.snmp.client import SnmpError, SnmpNoReplyError, SnmpRow
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -265,10 +265,11 @@ class NetsnmpCliClient:
         for vb in varbinds:
             triples += list(_set_argv(vb))
         argv = [*self._base_args("snmpset"), self.host, *triples]
-        # _invoke raises SnmpError on non-zero exit or any stderr (commitFailed,
-        # noSuchName, wrong type). The echoed varbinds it parses are discarded.
+        # _run raises SnmpError on non-zero exit or any stderr (commitFailed,
+        # noSuchName, wrong type). The echoed varbinds are not looked at: the SET
+        # was accepted, whatever they look like.
         try:
-            self._invoke(argv)
+            self._run(argv)
         except SnmpError as exc:
             # A timeout on a SET is ambiguous in a way that cost real debugging
             # time: an agent SILENTLY DROPS a request whose community lacks write
@@ -278,7 +279,7 @@ class NetsnmpCliClient:
             # (Observed on an S3300-52X whose communities are "pib"/"public", both
             # Read/Write, while the fleet default write community is "private".)
             if "Timeout" in str(exc):
-                raise SnmpError(
+                raise SnmpNoReplyError(
                     f"{exc} -- a SET that times out often means the write "
                     "community is not authorized for writes on this device "
                     "(agents drop unauthorized requests without replying); "
@@ -289,6 +290,9 @@ class NetsnmpCliClient:
     def _invoke(
         self, argv: Sequence[str], *, empty_subtree_ok: bool = False
     ) -> list[SnmpRow]:
+        return parse_netsnmp_lines(self._run(argv), empty_subtree_ok=empty_subtree_ok)
+
+    def _run(self, argv: Sequence[str]) -> str:
         kwargs: dict[str, Any] = {
             "capture_output": True,
             "text": True,
@@ -304,4 +308,4 @@ class NetsnmpCliClient:
                 f"{argv[0]} exited {proc.returncode} for {self.host}: "
                 f"{stderr or 'unknown error'}"
             )
-        return parse_netsnmp_lines(proc.stdout, empty_subtree_ok=empty_subtree_ok)
+        return str(proc.stdout)

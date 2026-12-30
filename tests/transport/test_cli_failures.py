@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from netgear_switch.cli_write import CliWriter
-from netgear_switch.errors import CliCommandError
+from netgear_switch.errors import CliCommandError, WriteVerificationError
 from netgear_switch.protocols.cli.commands import cli_spec
 from netgear_switch.registry import get_model
 from netgear_switch.transport.cli.session import (
@@ -130,7 +130,7 @@ def test_a_write_that_fails_in_a_mode_is_not_followed_by_exits(
     session = _transport("telnet", mock, 1.0)
     session.connect()
     release = _slow_down(monkeypatch, "hostname late")
-    with pytest.raises(CliTransportError, match="hostname late"):
+    with pytest.raises(WriteVerificationError, match=r"hostname late.*unknown"):
         CliWriter(session, MODEL).set_hostname("late")
     assert session._driver is None
     release.set()

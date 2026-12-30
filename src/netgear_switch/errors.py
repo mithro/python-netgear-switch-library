@@ -4,7 +4,13 @@ from __future__ import annotations
 
 
 class NetgearSwitchError(Exception):
-    """Base class for every error raised by this library."""
+    """Base class for every error raised by this library.
+
+    ``outcome_unknown`` is true if the error is about a write that was sent, but
+    whose answer was lost or did not say what became of it.
+    """
+
+    outcome_unknown: bool = False
 
 
 class ConfigError(NetgearSwitchError):
@@ -32,7 +38,12 @@ class ProtectedPortError(NetgearSwitchError):
 
 
 class WriteVerificationError(NetgearSwitchError):
-    """A write did not read back as expected.
+    """A write was sent, and was not seen to work.
+
+    It read back as something else, or could not be read back, or its answer was
+    lost, or only some of its steps went out: the message says which. Any other
+    error of a write means that nothing was changed, except for ``reboot``, which
+    raises the transport's own.
 
     Carries the observed state before and after the write attempt so callers
     can report exactly what diverged.
@@ -70,6 +81,7 @@ class HttpError(NetgearSwitchError):
     def __init__(self, *args: object, unknown_because: str = "") -> None:
         super().__init__(*args)
         self.unknown_because = unknown_because
+        self.outcome_unknown = bool(unknown_because)
 
 
 class HttpAuthError(HttpError):

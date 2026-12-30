@@ -19,7 +19,7 @@ from __future__ import annotations
 import importlib
 from typing import TYPE_CHECKING, Any
 
-from ...protocols.snmp.client import ABSENT_TYPES, SnmpError, SnmpRow
+from ...protocols.snmp.client import ABSENT_TYPES, SnmpError, SnmpNoReplyError, SnmpRow
 
 if TYPE_CHECKING:
     from ...protocols.snmp.write import SetVarbind
@@ -250,11 +250,11 @@ class PysnmpClient:
                 hlapi.ContextData(),
                 *objects,
             )
-            if err_ind or err_stat:
-                raise SnmpError(
-                    f"SET {[vb.oid for vb in varbinds]} on {self.host}: "
-                    f"{err_ind or err_stat}"
-                )
+            what = f"SET {[vb.oid for vb in varbinds]} on {self.host}"
+            if err_ind:  # no reply, or none that could be read
+                raise SnmpNoReplyError(f"{what}: {err_ind}")
+            if err_stat:  # the agent's own refusal
+                raise SnmpError(f"{what}: {err_stat}")
         finally:
             engine.close_dispatcher()
 
