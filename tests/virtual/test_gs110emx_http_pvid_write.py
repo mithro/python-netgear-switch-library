@@ -96,7 +96,7 @@ def test_page_is_the_real_one_byte_for_byte(
     page must equal its capture."""
     _, client, _ = emx
     real = (_FIX / "gs110emx_fw1028_pvid.html").read_text()
-    assert client.get_page(_PAGE) == real.replace("GAMBITTOKEN", client._token)
+    assert client.get_page(_PAGE) == real.replace("GAMBITTOKEN", client._login.token)
 
 
 def test_set_pvid_applies_and_reads_back(

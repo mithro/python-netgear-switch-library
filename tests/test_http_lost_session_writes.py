@@ -89,6 +89,7 @@ def test_a_write_the_switch_bounced_is_an_error(
 #: requests after the Apply that a lost session can catch).
 _VERIFIED_CASES = [
     ("set_vlan_membership", (90, 2, VlanMode.EXCLUDED), 2),  # a GET, then a select
+    ("set_pvid", (2, 90), 1),
 ]
 
 
