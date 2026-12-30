@@ -829,6 +829,10 @@ Not known, for a live run on each model to settle:
   are tied together. The emulator's page does the same, and `set_pvid` then raises
   `WriteVerificationError`. The GSM7252PS has no switchport modes: its CLI rejects
   `switchport mode`, and 10.1.5.23 has no switchport table (4526.10.1.2.8.37) over SNMP.
+- Whether a new PVID moves the VLAN lists of an M4300 trunk. On 10.1.5.13 (12.0.13.8)
+  the trunks with PVID 1 show Tagged VLANs `2-4093`, every VLAN but the PVID. If the list
+  follows the PVID, a good write there raises `WriteVerificationError` with "more
+  changed". The check is not loosened on a guess.
 - The scripts that are not captured (`xui_types`, `xui_error`, `_xeobj_validate`,
   `_xeobj_buttonStyles` and others) are assumed to change no field. For `_xeobj_jsvars`
   on the GSM models the M4300-24X's stood in; on the M4300-24X jQuery 3.5.1 did for

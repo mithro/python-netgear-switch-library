@@ -1637,6 +1637,11 @@ class HttpWriter:
         changed is a ``WriteVerificationError`` too, unless it may change by itself
         (``_pvid_cell_is_fine``).
 
+        Not known until a live run: whether a new PVID moves the VLAN lists of an
+        M4300 trunk. Those of 10.1.5.13 (12.0.13.8) with PVID 1 show Tagged VLANs
+        ``2-4093``, every VLAN but the PVID. If the list follows the PVID, a good
+        write there raises "more changed".
+
         On the GSM7252PS only the Configured PVID is checked. The page's Current
         PVID, the one in effect, was 0 on both LAG ports of 10.1.5.22, so on a port
         in a LAG this may succeed and have no effect. It does not say when that is so.
