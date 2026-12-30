@@ -46,6 +46,9 @@ established for gsm7252ps and gsm7228ps. It was run on a real gsm7252ps on
 2026-12-30 (see ``HttpWriter._xui_create_vlan`` for what that run did not cover),
 and NEVER on a real gsm7228ps, so the facades refuse it there (see
 ``unverified_vlan_write``).
+
+The PVID page's write has run on a real gsm7252ps too, on the same day, and NEVER on a
+real gsm7228ps or m4300-24x (see ``unverified_pvid_write``).
 """
 
 from __future__ import annotations
@@ -374,6 +377,52 @@ def _require_csrf_dialect(spec: HttpModelSpec, model_key: str, op: str) -> None:
         raise UnsupportedCapabilityError(reason)
 
 
+#: What is still missing before HTTP ``set_pvid`` can be written for a FASTPATH
+#: model. A missing implementation, not a device limit: the switch has the page.
+FASTPATH_PVID_WRITE_MISSING: Mapping[str, str] = MappingProxyType(
+    {
+        "m4300-16x": (
+            "the served HTML of its /v1/portPvidConfiguration.html, and its "
+            "NetGearAppJS.js and NetGearGlobalJS.js"
+        ),
+    }
+)
+
+
+def pvid_write_refusal(spec: HttpModelSpec, model_key: str) -> str | None:
+    """Why HTTP ``set_pvid`` is not built for this model, or ``None``.
+
+    Read by the writers and by ``capabilities``, so the two cannot drift apart.
+    """
+    if not _is_fastpath_dialect(spec) or spec.pvid_rows_verified is not None:
+        return None
+    missing = FASTPATH_PVID_WRITE_MISSING.get(model_key, "a capture of its PVID page")
+    return (
+        f"model {model_key!r}: HTTP set_pvid is not implemented. The switch's web UI "
+        f"offers it, but no capture establishes the request it sends; needs {missing}"
+    )
+
+
+def unverified_pvid_write(spec: HttpModelSpec, model_key: str) -> str | None:
+    """Why the facades may not dispatch an implemented ``set_pvid`` yet, or ``None``.
+
+    Read by both facades and by ``capabilities``. ``HttpWriter`` itself does not
+    check it, so that the write can be driven directly for the live run.
+    """
+    if spec.pvid_rows_verified is not False:
+        return None
+    return (
+        f"model {model_key!r}: HTTP set_pvid is UNVERIFIED. It is built from the "
+        "switch's own page and scripts and has only run against the emulator"
+    )
+
+
+def _require_pvid_write(spec: HttpModelSpec, model_key: str) -> None:
+    refusal = pvid_write_refusal(spec, model_key)
+    if refusal is not None:
+        raise UnsupportedCapabilityError(refusal)
+
+
 def _reboot_outcome_unknown(path: str, reply: str) -> HttpUnexpectedPageError:
     """The error for any reply to a reboot: see ``HttpWriter.reboot``."""
     return HttpUnexpectedPageError(
@@ -526,6 +575,37 @@ _XUI_PORT_IFNAME = "v_1_2_1"
 # and RESET.
 _XUI_POE_IFNAME = "v_1_2_1"
 _XUI_POE_ADMIN = "v_1_2_2"
+# portPvidConfiguration.html on the gsm7252ps, gsm7228ps and m4300-24x.
+_XUI_PVID_IFNAME = "v_1_2_1"
+_XUI_PVID = "v_1_2_4"
+# ``VlanMemberTag``: hidden and write-only. The m4300-24x serves it empty and its
+# scripts fill in ``0`` before they submit; the S3300 serves ``0``; the gsm7252ps page
+# does not have it.
+_XUI_PVID_MEMBER_TAG = "v_1_2_40"
+# VLAN Member and VLAN Tag. Where one of them says that the list is too long to show,
+# the scripts of the pages that have them disable both.
+_XUI_PVID_LISTS = ("v_1_2_41", "v_1_2_42")
+_XUI_LIST_TOO_LONG = "Exceeded data limit to display"
+_XUI_PVID_APPLY = "v_3_1_2"
+# Current PVID, on the gsm7252ps only: what is in effect, 0 on a port in a LAG.
+_XUI_PVID_CURRENT = "v_1_2_9"
+_XUI_PVID_CURRENT_FILTERING = "v_1_2_10"
+_XUI_PVID_DYNAMIC = "v_1_2_14"
+_XUI_PVID_LABELS = {
+    _XUI_PVID_IFNAME: "Interface",
+    _XUI_PVID: "PVID",
+    "v_1_2_5": "Acceptable Frame Types",
+    "v_1_2_6": "Ingress Filtering",
+    "v_1_2_8": "Port Priority",
+    _XUI_PVID_CURRENT: "Current PVID",
+    _XUI_PVID_CURRENT_FILTERING: "Current Ingress Filtering",
+    "v_1_2_11": "Untagged VLANs",
+    "v_1_2_12": "Tagged VLANs",
+    "v_1_2_13": "Forbidden VLANs",
+    _XUI_PVID_DYNAMIC: "Dynamic VLANs",
+    "v_1_2_41": "VLAN Member",
+    "v_1_2_42": "VLAN Tag",
+}
 _XUI_POE_RESET = "v_1_2_20"
 _XUI_POE_RESET_VALUE = "Reset"
 # The two buttons' own shed lists, read off the firmware's
@@ -573,6 +653,116 @@ def _fastpath_ifnames(port: int) -> tuple[str, ...]:
     port order (the PoE page of a 52-port switch has only 48 rows).
     """
     return (f"1/0/{port}", f"1/g{port}", f"1/xg{port}")
+
+
+def _pvid_changes(row: XuiRow, vlan: int) -> dict[str, str]:
+    """The columns a PVID write sets in ``row``."""
+    changes = {_XUI_PVID: str(vlan)}
+    if row.field(_XUI_PVID_MEMBER_TAG) is not None:
+        changes[_XUI_PVID_MEMBER_TAG] = "0"
+    return changes
+
+
+def _pvid_omits(row: XuiRow) -> tuple[str, ...]:
+    """The columns of ``row`` that its page would not send back with a new PVID."""
+    too_long = any(row.field(c) == _XUI_LIST_TOO_LONG for c in _XUI_PVID_LISTS)
+    return _XUI_PVID_LISTS if too_long else ()
+
+
+def _vlan_ids(shown: str | None) -> frozenset[int] | None:
+    """The VLANs of a cell like ``1,4-7``, or ``None`` if it is not such a list."""
+    if shown is None:
+        return None
+    if shown == "None":
+        return frozenset()
+    if not re.fullmatch(r"\d{1,4}(-\d{1,4})?(,\d{1,4}(-\d{1,4})?)*", shown):
+        return None
+    ids: set[int] = set()
+    for part in shown.split(","):
+        first, _, last = part.partition("-")
+        ids.update(range(int(first), int(last or first) + 1))
+    return frozenset(ids)
+
+
+def _pvid_cell_is_fine(before: XuiRow, after: XuiRow, column: str) -> bool:
+    """Whether ``column`` of a port's PVID row is unchanged, or changes by itself.
+
+    ASSUMED, from what the columns are: none was seen to do it. Links and LAGs come
+    and go during a write, and GVRP adds and removes VLANs, so these may differ:
+
+    * Current Ingress Filtering and Dynamic VLANs, which show only what is in effect.
+    * Current PVID, but only to 0, as on a port in a LAG, or to the port's PVID.
+    * A VLAN in a VLAN list that Dynamic VLANs names before or after.
+
+    ``VlanMemberTag`` is write-only and shows nothing.
+    """
+    old, new = before.field(column), after.field(column)
+    if old == new or column in (
+        _XUI_PVID_CURRENT_FILTERING,
+        _XUI_PVID_DYNAMIC,
+        _XUI_PVID_MEMBER_TAG,
+    ):
+        return old is not None and new is not None
+    if column == _XUI_PVID_CURRENT:
+        return new in ("0", after.field(_XUI_PVID))
+    if column in ("v_1_2_11", "v_1_2_12", *_XUI_PVID_LISTS):
+        was, now = _vlan_ids(old), _vlan_ids(new)
+        if was is not None and now is not None:
+            dynamic: frozenset[int] = frozenset()
+            for row in (before, after):
+                dynamic |= _vlan_ids(row.field(_XUI_PVID_DYNAMIC)) or frozenset()
+            return was ^ now <= dynamic
+    return False
+
+
+def _verify_xui_pvids(
+    before: XuiListPage, after: XuiListPage, target: XuiRow, port: int, vlan: int
+) -> None:
+    """Raise unless ``port`` has PVID ``vlan`` and every other cell is as it was.
+
+    Every row of the page, since the request sends back more of the port than its
+    PVID. See ``_pvid_cell_is_fine`` for the cells that may change by themselves.
+    """
+
+    def by_port(page: XuiListPage) -> dict[str, XuiRow]:
+        return {row.field(_XUI_PVID_IFNAME) or row.prefix: row for row in page.rows}
+
+    rows, now = by_port(before), by_port(after)
+    name = target.field(_XUI_PVID_IFNAME) or target.prefix
+    found = now[name].field(_XUI_PVID) if name in now else None
+    was: dict[str, str | None] = {}
+    got: dict[str, str | None] = {}
+    if found != str(vlan):
+        was[f"{name} PVID"], got[f"{name} PVID"] = target.field(_XUI_PVID), found
+    if len(before.rows) != len(after.rows):
+        was["rows"], got["rows"] = str(len(before.rows)), str(len(after.rows))
+    for other in rows.keys() ^ now.keys():
+        was[other] = "shown" if other in rows else None
+        got[other] = "shown" if other in now else None
+    for other in rows.keys() & now.keys():
+        old, new = rows[other], now[other]
+        columns = {k.removeprefix(old.prefix) for k in old.fields}
+        columns |= {k.removeprefix(new.prefix) for k in new.fields}
+        for column in columns:
+            if (other, column) == (name, _XUI_PVID):
+                continue
+            if not _pvid_cell_is_fine(old, new, column):
+                cell = f"{other} {_XUI_PVID_LABELS.get(column, column)}"
+                was[cell], got[cell] = old.field(column), new.field(column)
+    if not got:
+        return
+    others = "; ".join(
+        f"{cell} went from {was[cell]!r} to {got[cell]!r}"
+        for cell in sorted(got)
+        if cell != f"{name} PVID"
+    )
+    what = f"PVID for port {port} "
+    if found != str(vlan):
+        what += f"did not read back as {vlan} on {before.action}"
+        what += f", and more changed: {others}" if others else ""
+    else:
+        what += f"is {vlan}, but more changed than was asked: {others}"
+    raise WriteVerificationError(what, before=was, after=got)
 
 
 def _find_xui_row(page: XuiListPage, port: int, column: str, what: str) -> XuiRow:
@@ -1390,6 +1580,7 @@ class HttpWriter:
 
     def set_pvid(self, port: int, vlan: int, *, force: bool = False) -> None:
         self._guard(port, force)
+        _require_pvid_write(self._spec, self.model.key)
         path = _require_path(self.model.key, self._spec.pvid_path, "port PVIDs")
         self._require_vlan_exists(vlan)
         if _is_xml_api_dialect(self._spec):
@@ -1412,6 +1603,9 @@ class HttpWriter:
         if self._spec.html_dialect is HtmlDialect.GS110EMX:
             self._set_gs110emx_pvid(path, port, vlan)
             return
+        if _is_fastpath_dialect(self._spec):
+            self._set_fastpath_pvid(path, port, vlan)
+            return
         page = self.session.get_page(path)
         write = SentWrite(f"PVID of port {port} -> {vlan}")
         with write.step():
@@ -1426,6 +1620,59 @@ class HttpWriter:
                 before=None,
                 after=after.get(port),
             )
+
+    def _set_fastpath_pvid(self, path: str, port: int, vlan: int) -> None:
+        """Set one port's PVID through ``portPvidConfiguration.html``.
+
+        The request is what the captured pages of the GSM7252PS, the S3300 and the
+        M4300-24X send when the switch's own scripts run them in a browser:
+        ``tests/browser_pvid_form.py`` records it in
+        ``fixtures/http/fastpath_pvid_submitted_forms.json``.
+
+        Run on a GSM7252PS (10.1.5.23, firmware 10.0.0.53) on 2026-12-30: port
+        1/0/45, link-down and not in a LAG, PVID 1 -> 4001 -> 1, sync and async. It
+        answered with the page again and ``err_flag`` 0, both PVID columns followed,
+        and over SNMP none of these changed otherwise: VLANs, PVIDs, and the ports'
+        admin state, descriptions and PoE admin state. One call took 9 to 12 seconds.
+        **UNVERIFIED on the S3300 and the M4300-24X: never run on either.**
+
+        No refusal was seen on any model, so one is expected in ``err_msg``, as from
+        the switch's other pages.
+
+        The rest of the row goes back as the page showed it. Over the CLI, the PVID
+        of a port in access mode is accepted and does nothing on the M4300 and the
+        S3300; if that is so here, this raises ``WriteVerificationError``. The
+        GSM7252PS has no switchport modes.
+
+        The whole page is then compared with what it was, and anything else that
+        changed is a ``WriteVerificationError`` too, unless it may change by itself
+        (``_pvid_cell_is_fine``).
+
+        Not known until a live run on an M4300: whether a new PVID moves the VLAN
+        lists of a trunk there. On 10.1.5.13 (12.0.13.8) the trunks with PVID 1 show
+        Tagged VLANs ``2-4093``, every VLAN but the PVID. If the list follows the
+        PVID, a good write there raises "more changed".
+
+        On the GSM7252PS only the Configured PVID is checked. The page's Current
+        PVID, the one in effect, was 0 on both LAG ports of 10.1.5.22, so on a port
+        in a LAG this may succeed and have no effect. It does not say when that is so.
+        """
+        page = parse.parse_xui_list_page(self.session.get_page(path), page=path)
+        row = _find_xui_row(page, port, _XUI_PVID_IFNAME, f"{self.model.key!r} PVID")
+        body = forms.xui_row_apply_form(
+            page,
+            row,
+            _pvid_changes(row, vlan),
+            button=_XUI_PVID_APPLY,
+            omit=_pvid_omits(row),
+        )
+        write = SentWrite(f"PVID of port {port} -> {vlan}", row.field(_XUI_PVID))
+        with write.step():
+            applied = self.session.post_form(page.action, body)
+            _raise_on_fastpath_err_flag(applied, f"PVID of port {port} -> {vlan}")
+        with write.read_back():
+            after = parse.parse_xui_list_page(self.session.get_page(path), page=path)
+        _verify_xui_pvids(page, after, row, port, vlan)
 
     def _set_gs110emx_pvid(self, path: str, port: int, vlan: int) -> None:
         """Set one port's PVID on the GS110EMX's ``vlan_pvidsetting.html``.
@@ -2763,6 +3010,7 @@ class AsyncHttpWriter:
 
     async def set_pvid(self, port: int, vlan: int, *, force: bool = False) -> None:
         self._guard(port, force)
+        _require_pvid_write(self._spec, self.model.key)
         path = _require_path(self.model.key, self._spec.pvid_path, "port PVIDs")
         await self._require_vlan_exists(vlan)
         if _is_xml_api_dialect(self._spec):
@@ -2785,6 +3033,9 @@ class AsyncHttpWriter:
         if self._spec.html_dialect is HtmlDialect.GS110EMX:
             await self._set_gs110emx_pvid(path, port, vlan)
             return
+        if _is_fastpath_dialect(self._spec):
+            await self._set_fastpath_pvid(path, port, vlan)
+            return
         page = await self.session.get_page(path)
         write = SentWrite(f"PVID of port {port} -> {vlan}")
         with write.step():
@@ -2799,6 +3050,27 @@ class AsyncHttpWriter:
                 before=None,
                 after=after.get(port),
             )
+
+    async def _set_fastpath_pvid(self, path: str, port: int, vlan: int) -> None:
+        """Async twin of ``HttpWriter._set_fastpath_pvid`` (see its docs)."""
+        page = parse.parse_xui_list_page(await self.session.get_page(path), page=path)
+        row = _find_xui_row(page, port, _XUI_PVID_IFNAME, f"{self.model.key!r} PVID")
+        body = forms.xui_row_apply_form(
+            page,
+            row,
+            _pvid_changes(row, vlan),
+            button=_XUI_PVID_APPLY,
+            omit=_pvid_omits(row),
+        )
+        write = SentWrite(f"PVID of port {port} -> {vlan}", row.field(_XUI_PVID))
+        with write.step():
+            applied = await self.session.post_form(page.action, body)
+            _raise_on_fastpath_err_flag(applied, f"PVID of port {port} -> {vlan}")
+        with write.read_back():
+            after = parse.parse_xui_list_page(
+                await self.session.get_page(path), page=path
+            )
+        _verify_xui_pvids(page, after, row, port, vlan)
 
     async def _set_gs110emx_pvid(self, path: str, port: int, vlan: int) -> None:
         """Async twin of ``HttpWriter._set_gs110emx_pvid`` (see its docs)."""
@@ -3163,6 +3435,9 @@ class AsyncHttpWriter:
         path = _require_path(
             self.model.key, self._spec.port_config_path, "the port-configuration page"
         )
+        if self._spec.html_dialect is HtmlDialect.GS110EMX:
+            await self._set_gs110emx_port_enabled(path, port, enabled)
+            return
         page = parse.parse_xui_list_page(await self.session.get_page(path), page=path)
         row = _find_xui_row(
             page, port, _XUI_PORT_IFNAME, f"{self.model.key!r} port configuration"
@@ -3193,6 +3468,38 @@ class AsyncHttpWriter:
                 f"{_xui_enabled(enabled)!r} on {path}",
                 before=before,
                 after=after,
+            )
+
+    async def _set_gs110emx_port_enabled(
+        self, path: str, port: int, enabled: bool
+    ) -> None:
+        """Async twin of ``HttpWriter._set_gs110emx_port_enabled`` (see its docs)."""
+        rows = parse.parse_gs110emx_port_form_fields(await self.session.get_page(path))
+        if port not in rows:
+            raise UnsupportedCapabilityError(
+                f"{self.model.key!r} port configuration: port {port} is not on "
+                f"this page (it renders {sorted(rows)!r})"
+            )
+        before = parse.parse_gs110emx_port_status(await self.session.get_page(path))
+        was = next((p.admin_enabled for p in before if p.port == port), None)
+        write = SentWrite(f"admin state of port {port} -> {enabled}", was)
+        with write.step():
+            await self.session.post_form(
+                path,
+                forms.gs110emx_port_admin_form(
+                    port=port,
+                    enabled=enabled,
+                    flow_control_mode=rows[port].get("FLOW_CONTROL_MODE", "0"),
+                ),
+            )
+        with write.read_back():
+            after = parse.parse_gs110emx_port_status(await self.session.get_page(path))
+            got = next((p.admin_enabled for p in after if p.port == port), None)
+        if got is not enabled:
+            raise WriteVerificationError(
+                f"port {port} admin mode did not read back as {enabled} on {path}",
+                before=was,
+                after=got,
             )
 
     async def set_mgmt_ip(
@@ -3273,14 +3580,108 @@ class AsyncHttpWriter:
             )
 
     async def set_hostname(self, name: str, *, force: bool = False) -> None:
-        """This backend does not serve a host-name write.
-
-        Refused by name rather than returned empty: an empty answer here
-        would be indistinguishable from a switch that genuinely has none.
-        """
-        raise UnsupportedCapabilityError(
-            f"model {self.model.key!r}: this backend does not expose a host-name write"
+        """Async twin of ``HttpWriter.set_hostname`` (see its docs)."""
+        del force  # renaming cannot strand a switch; reversible by writing back
+        if self._spec.html_dialect is HtmlDialect.GS110EMX:
+            await self._set_gs110emx_hostname(name)
+            return
+        if not _is_xml_api_dialect(self._spec):
+            raise UnsupportedCapabilityError(
+                f"model {self.model.key!r}: this backend does not expose a "
+                "host-name write"
+            )
+        path = _require_path(
+            self.model.key, self._spec.sysinfo_path, "the system-information page"
         )
+        before = parse.parse_goahead_hostname(await self.session.get_page(path))
+        # DeviceBasicInfo is a SCALAR section, so the body carries the field
+        # directly rather than a repeated <Entry>. The page's own JS rejects
+        # '&' in this field client-side; the value is XML-escaped here, and the
+        # switch's verdict is what the statusCode check reports.
+        write = SentWrite(f"host name -> {name!r}", before)
+        with write.step():
+            await self._goahead_write(
+                goahead.write_body("DeviceBasicInfo", "set", [{"deviceName": name}]),
+                f"hostname -> {name!r}",
+            )
+        with write.read_back():
+            after = parse.parse_goahead_hostname(await self.session.get_page(path))
+        if after != name:
+            raise WriteVerificationError(
+                f"hostname did not read back as {name!r}", before=before, after=after
+            )
+
+    async def _set_gs110emx_hostname(self, name: str) -> None:
+        """Async twin of ``HttpWriter._set_gs110emx_hostname`` (see its docs)."""
+        # The page's own checkValidName() builds its allowed set from
+        # `for (var i = 32; i < 127; i++)` -- so ASCII 32..126, and nothing
+        # else. The input carries maxlength="20". Enforced here so the caller
+        # gets a reason rather than a silently blanked field (that validator
+        # sets the box to "" and pops an alert on failure).
+        #
+        # isascii() AND isprintable(), not isprintable() alone: the latter is
+        # Unicode-aware, so an em dash passes it and would have been posted to
+        # a page that rejects it.
+        if (
+            not name
+            or len(name) > _EMX_NAME_MAX
+            or not (name.isascii() and name.isprintable())
+        ):
+            raise UnsupportedCapabilityError(
+                f"GS110EMX host name {name!r} is not acceptable to this page: it "
+                f"takes 1-{_EMX_NAME_MAX} printable ASCII characters"
+            )
+        path = _require_path(
+            self.model.key, self._spec.sysinfo_path, "the system-information page"
+        )
+        before = parse.parse_sysinfo(await self.session.get_page(path))
+        addressing = (
+            before.ip_mode,
+            before.ip_address,
+            before.subnet_mask,
+            before.gateway_address,
+        )
+        write = SentWrite(f"host name -> {name!r}", before.switch_name)
+        with write.step():
+            await self.session.post_form(
+                path,
+                forms.gs110emx_switch_info_form(
+                    switch_name=name,
+                    dhcp_mode=(
+                        forms.EMX_DHCP_ON
+                        if before.ip_mode is IpMode.DHCP
+                        else forms.EMX_DHCP_OFF
+                    ),
+                    ip_address=before.ip_address,
+                    subnet_mask=before.subnet_mask,
+                    gateway_address=before.gateway_address,
+                ),
+            )
+        with write.read_back():
+            after = parse.parse_sysinfo(await self.session.get_page(path))
+            # The addressing check comes FIRST and is the one that matters: a
+            # rename that moved the management address is a far worse outcome than
+            # a rename that did not happen, and the caller must hear about it even
+            # if the name did change.
+            now = (
+                after.ip_mode,
+                after.ip_address,
+                after.subnet_mask,
+                after.gateway_address,
+            )
+        if now != addressing:
+            raise WriteVerificationError(
+                "the host-name write CHANGED this switch's management "
+                "addressing -- it may be unreachable at the old address",
+                before=addressing,
+                after=now,
+            )
+        if after.switch_name != name:
+            raise WriteVerificationError(
+                f"hostname did not read back as {name!r}",
+                before=before.switch_name,
+                after=after.switch_name,
+            )
 
     async def set_port_speed(
         self, port: int, speed: PortSpeed, *, force: bool = False
@@ -3345,39 +3746,75 @@ class AsyncHttpWriter:
             "control but carries no control to change it"
         )
 
+    def _syslog_path(self) -> str:
+        return _require_path(
+            self.model.key, self._spec.syslog_path, "remote-logging configuration"
+        )
+
+    async def _syslog_page(self) -> XuiListPage:
+        """Async twin of ``HttpWriter._syslog_page`` (see its docs)."""
+        if self._spec.html_dialect is not HtmlDialect.M4300:
+            raise UnsupportedCapabilityError(
+                f"model {self.model.key!r}: no syslog-collector row write is "
+                "grounded for this web UI dialect (only the M4300 pages render "
+                "the template row and declare their cell metadata)"
+            )
+        page = parse.parse_xui_list_page(
+            await self.session.get_page(self._syslog_path()),
+            page="syslog configuration",
+        )
+        if not page.template:
+            raise HttpUnexpectedPageError(
+                "the syslog page renders no v_g_* template row, so a collector "
+                "cannot be added through it"
+            )
+        return page
+
     async def add_syslog_collector(
         self, host: str, *, port: int = 514, severity: int = 6, force: bool = False
     ) -> None:
-        """This backend cannot add a syslog collector.
-
-        Refused by name. The M4300 syslog page DOES declare the
-        mechanism -- cell 2_1_5 is a write-only ``L7_ROW_STATUS_t``
-        whose DELETE button writes "Delete" and whose APPLY writes
-        "Active" -- but no POST for a FASTPATH-XUI row add has ever
-        been captured, and the existing XUI write path covers only the
-        CSRF-hash dialects. The envelope would have to be invented.
-        The gsm7252ps/gsm7228ps pages do not even declare the cells.
-        """
+        """Refused, as by ``HttpWriter.add_syslog_collector`` (see its docs)."""
         raise UnsupportedCapabilityError(
-            f"model {self.model.key!r}: this backend has no grounded "
-            "syslog-collector row write"
+            f"model {self.model.key!r}: this web UI refuses a collector add "
+            "(measured: HTTP 200 + \"Failed to Set 'Host Address'\"); the page's "
+            "delete works, and the CLI backend adds"
         )
 
     async def remove_syslog_collector(self, host: str, *, force: bool = False) -> None:
-        """This backend cannot remove a syslog collector.
-
-        Refused by name. The M4300 syslog page DOES declare the
-        mechanism -- cell 2_1_5 is a write-only ``L7_ROW_STATUS_t``
-        whose DELETE button writes "Delete" and whose APPLY writes
-        "Active" -- but no POST for a FASTPATH-XUI row add has ever
-        been captured, and the existing XUI write path covers only the
-        CSRF-hash dialects. The envelope would have to be invented.
-        The gsm7252ps/gsm7228ps pages do not even declare the cells.
-        """
-        raise UnsupportedCapabilityError(
-            f"model {self.model.key!r}: this backend has no grounded "
-            "syslog-collector row write"
+        """Async twin of ``HttpWriter.remove_syslog_collector`` (see its docs)."""
+        del force
+        page = await self._syslog_page()
+        before = parse.parse_xui_syslog(
+            await self.session.get_page(self._syslog_path())
         )
+        if not any(s.host == host for s in before.servers):
+            raise HttpUnexpectedPageError(f"no syslog collector for {host!r} to remove")
+        row = page.row_for(f"v_{parse.SYSLOG_HOST_ADDRESS}", host)
+        if row is None:
+            raise HttpUnexpectedPageError(
+                f"the syslog page renders no row for {host!r}"
+            )
+        write = SentWrite(f"removal of syslog collector {host!r}", before.servers)
+        with write.step():
+            await self.session.post_form(
+                page.action,
+                forms.xui_row_delete_form(
+                    page,
+                    row,
+                    status_column=parse.SYSLOG_HOST_ROW_STATUS,
+                    button=_XUI_SYSLOG_DELETE,
+                ),
+            )
+        with write.read_back():
+            after = parse.parse_xui_syslog(
+                await self.session.get_page(self._syslog_path())
+            )
+        if any(s.host == host for s in after.servers):
+            raise WriteVerificationError(
+                f"syslog collector {host!r} is still configured after delete",
+                before=before.servers,
+                after=after.servers,
+            )
 
     async def set_syslog_enabled(self, enabled: bool, *, force: bool = False) -> None:
         """This backend does not serve a remote-logging toggle.

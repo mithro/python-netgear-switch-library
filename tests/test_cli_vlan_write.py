@@ -106,6 +106,43 @@ def _vlan(sw: VirtualSwitch, vid: int) -> object:
     return sw.state.vlans.get(vid)
 
 
+# --- how much is read ------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "model_key", ["gsm7252ps", "gsm7228ps", "m4300-24x", "m4300-16x"]
+)
+def test_a_vlan_write_reads_the_members_of_its_own_vlan_only(model_key: str) -> None:
+    """10.1.5.23 (gsm7252ps, 10.0.0.53) has 102 VLANs. Asking for each one's members,
+    before and after, made one create or delete there take about 2 minutes."""
+    writer, sw, session = _writer(model_key)
+    others = {f"show vlan {v}" for v in sw.state.vlans}
+    assert len(others) > 1
+    port = min(sw.state.pvids)
+    writer.create_vlan(4002, "ngsw-test")
+    writer.set_vlan_membership(4002, port, VlanMode.TAGGED)
+    writer.set_pvid(port, 4002)
+    writer.set_pvid(port, 1)
+    writer.set_vlan_membership(4002, port, VlanMode.EXCLUDED)
+    writer.delete_vlan(4002)
+    assert not others & set(session.commands)
+    assert "show vlan 4002" in session.commands
+
+
+def test_an_answer_for_another_vlan_is_an_error() -> None:
+    writer, _sw, session = _writer()
+    run = session.inner.run  # type: ignore[attr-defined]
+
+    class Mixed:
+        def run(self, command: str) -> str:
+            return str(run("show vlan 1" if command == "show vlan 90" else command))
+
+    session.inner = Mixed()
+    with pytest.raises(CliCommandError, match="answered for VLAN 1, not 90"):
+        writer.delete_vlan(90)
+    assert "no vlan 90" not in session.commands
+
+
 # --- per-model interface naming --------------------------------------------
 
 
@@ -174,7 +211,7 @@ def test_create_vlan_issues_the_proven_sequence_and_verifies() -> None:
 
 def test_create_vlan_verification_reads_back_through_the_cli_reader() -> None:
     # The verify step is a real CLI read: "show vlan brief" (for existence +
-    # name) plus one "show vlan <vid>" per VLAN, i.e. the same commands and the
+    # name) plus one "show vlan <vid>" of this VLAN, i.e. the same commands and the
     # same parsers CliReader.get_vlans() uses for a plain read.
     writer, _sw, session = _writer()
     writer.create_vlan(4002, "verify-me")
@@ -241,9 +278,7 @@ def test_delete_vlan_guards_protected_member_ports() -> None:
     sw = VirtualSwitch(_MODEL)
     member = sorted(sw.state.vlans[model_vlan].member)[0]
     session = _RecordingSession(sw.cli_session())
-    writer = CliWriter(
-        session, get_model(_MODEL), protected_ports=frozenset({member})
-    )
+    writer = CliWriter(session, get_model(_MODEL), protected_ports=frozenset({member}))
     with pytest.raises(ProtectedPortError):
         writer.delete_vlan(model_vlan)
     assert session.config_commands() == []

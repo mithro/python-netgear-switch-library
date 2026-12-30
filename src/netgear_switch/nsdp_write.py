@@ -655,14 +655,22 @@ class AsyncNsdpWriter:
             )
 
     async def set_hostname(self, name: str, *, force: bool = False) -> None:
-        """This backend does not serve a host-name write.
-
-        Refused by name rather than returned empty: an empty answer here
-        would be indistinguishable from a switch that genuinely has none.
-        """
-        raise UnsupportedCapabilityError(
-            f"model {self.model.key!r}: this backend does not expose a host-name write"
-        )
+        """Async twin of ``NsdpWriter.set_hostname`` (see its docs)."""
+        del force  # accepted for a uniform writer signature; nothing to gate
+        if not name.strip():
+            raise ValueError("hostname must not be empty")
+        before = await self._reader.get_hostname()
+        write = SentWrite(f"host name -> {name!r}", before)
+        with write.step():
+            await self.client.write([hostname_tlv(name)], password=self._password)
+        with write.read_back():
+            after = await self._reader.get_hostname()
+        if after != name:
+            raise WriteVerificationError(
+                f"host name is {after!r} after writing {name!r}",
+                before=before,
+                after=after,
+            )
 
     async def set_port_speed(
         self, port: int, speed: PortSpeed, *, force: bool = False

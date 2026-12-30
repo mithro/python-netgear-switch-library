@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from ..protocols.snmp.oids import SWITCHPORT_MODE_ACCESS
 from . import web_fastpath_xui as xui
 
 if TYPE_CHECKING:
@@ -193,18 +194,85 @@ def render_port_statistics(state: VirtualSwitchState) -> str:
     return _page(body)
 
 
-def render_pvids(state: VirtualSwitchState) -> str:
-    """``/v1/portPvidConfiguration.html`` -- per-port PVID."""
-    body = ""
-    physical = set(_physical_ports(state))
-    for port, pvid in sorted(state.pvids.items()):
-        if port not in physical:
-            continue
-        inst = f"1.{port}.24"
-        body += _cell(inst, "1_2_1", _iface(port), "baseinterfaceListing_Interfaces")
-        body += _cell(inst, "1_2_2", str(port), "baseport_ifIndex")
-        body += _cell(inst, "1_4_1", str(pvid), "SwitchingVlanPortConfig_Pvid")
-    return _page(body)
+def _pvid_cells(state: VirtualSwitchState, port: int) -> list[tuple[str, str, str]]:
+    """``(column, value, field)`` of one PVID row, in the page's order.
+
+    Columns and names from m4300_pvid.html (10.1.5.13, firmware 12.0.13.8). The
+    state holds nothing for the constants; they are what most rows show there.
+    """
+    member = {v for v, sim in state.vlans.items() if port in sim.member}
+    untagged = {v for v in member if port in state.vlans[v].untagged}
+    name = "SwitchingVlanPortConfig_"
+    return [
+        ("1_2_1", _iface(port), "baseinterfaceListing_Interfaces"),
+        ("1_2_4", str(state.pvids[port]), f"{name}Pvid"),
+        ("1_2_41", xui.vlan_ranges(member), f"{name}VlanMember"),
+        ("1_2_42", xui.vlan_ranges(member - untagged), f"{name}VlanTag"),
+        ("1_2_40", "", ""),
+        ("1_2_5", "Admit All", f"{name}AcceptableFrameTypes"),
+        ("1_2_6", "Enable", f"{name}IngressFiltering"),
+        ("1_2_10", "Enable", f"{name}CurrentIngressFiltering"),
+        ("1_2_11", xui.vlan_ranges(untagged), f"{name}UntaggedVlans"),
+        ("1_2_12", xui.vlan_ranges(member - untagged), f"{name}TaggedVlans"),
+        ("1_2_13", "None", f"{name}ForbiddenVlans"),
+        ("1_2_14", "None", f"{name}DynamicVlans"),
+        ("1_2_8", "0", "SwitchingDot1d_Dot1dPortDefaultUserPriority"),
+    ]
+
+
+def _pvid_ports(state: VirtualSwitchState) -> list[int]:
+    return [p for p in _physical_ports(state) if p in state.pvids]
+
+
+def render_pvids(state: VirtualSwitchState, *, err_msg: str = "") -> str:
+    """``/v1/portPvidConfiguration.html`` -- per-port PVID.
+
+    From the m4300-24x. The m4300-16x's page is not captured and is ASSUMED to read
+    the same; the fake takes no PVID from it, see ``faces.http``. What it
+    answers to an APPLY is ASSUMED to be the page again, as on the gsm7252ps.
+    """
+    ports = _pvid_ports(state)
+    blank = {xid: "" for xid, *_ in _pvid_cells(state, ports[0])}
+    body = xui.global_row(blank, _PORTS_CHECKBOX, "glblCbs_1_2")
+    for index, port in enumerate(ports):
+        inst = xui.instance(index, len(ports))
+        cells = "".join(_cell(inst, *cell) for cell in _pvid_cells(state, port))
+        body += xui.row(inst, cells, checkbox=_PORTS_CHECKBOX)
+    return xui.page(
+        "/v1/portPvidConfiguration.html",
+        f"{xui.nav_rows(go_to=True)}<table>\n{body}</table>\n",
+        buttons={"3_1_1": "Cancel", "3_1_2": "Apply"},
+        err_msg=err_msg,
+        title="NETGEAR -  PVID Configuration",
+        applet={
+            "applet_slot": "",
+            "applet_unit": "",
+            "applet_40gport": "",
+            "applet_portpos": "",
+            "m_83": "1",
+            "m_84": "^Physical$",
+            "m_85": "1",
+            "m_86": "^Physical$",
+        },
+    )
+
+
+def apply_pvids(state: VirtualSwitchState, form: dict[str, str]) -> str:
+    """Apply a /v1/portPvidConfiguration POST; returns the firmware ``err_msg``.
+
+    ASSUMED: no answer of this page is captured. It takes only the row the page's own
+    scripts send (fastpath_pvid_submitted_forms.json), and refuses any other in the
+    words the gsm7252ps PoE page uses. ``vlan pvid`` over the CLI is accepted and
+    does nothing while the port is in access mode; so it is here.
+    """
+    ports = _pvid_ports(state)
+    err, chosen = xui.pvids_in(
+        form, _PORTS_CHECKBOX, ports, lambda port: _pvid_cells(state, port)
+    )
+    for port, vlan in chosen.items():
+        if state.switchport_mode.get(port) != SWITCHPORT_MODE_ACCESS:
+            state.pvids[port] = vlan
+    return err
 
 
 def render_vlans(state: VirtualSwitchState) -> str:

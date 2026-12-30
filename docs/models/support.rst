@@ -113,6 +113,9 @@ restating them. A refusal falls into one of three kinds:
     worth the risk. The refusal names the pages still needed. Use SNMP or the
     CLI on these models.
 
+    HTTP ``set_pvid`` on the M4300-16X is refused for the same reason, and the
+    refusal names the page and the scripts that are needed.
+
 Any other "not implemented yet" does not belong on this list. A backend that
 could serve an operation but does not is a bug in this library, and is fixed
 rather than documented.
@@ -120,12 +123,18 @@ rather than documented.
 Verification status
 -------------------
 
-Three flags gate dispatch, and all appear in these tables as ``?``:
+These flags gate dispatch, and each appears in these tables as ``?``:
 
 ``HttpModelSpec.reads_verified``
     Set once that model's web-UI reads have been cross-verified against live
     hardware. While ``False``, the facade refuses HTTP for both reads and
     writes: unchecked output is worse than no output.
+
+``HttpModelSpec.pvid_rows_verified``
+    The same for ``set_pvid`` through a FASTPATH web UI. The GSM7252PS was run on
+    2026-12-30; see :doc:`gsm7252ps`. It is ``False`` on the S3300 and M4300-24X: the
+    write is built from each switch's own page and scripts, and has only run against
+    the emulator.
 
 ``CliModelSpec.reads_verified`` / ``writes_verified``
     The same for the FASTPATH CLI. ``writes_verified`` requires
@@ -140,5 +149,6 @@ Three flags gate dispatch, and all appear in these tables as ``?``:
     write has been run**, only the emulator's, so the facades refuse them over HTTP.
     Use NSDP on the GS110EMX; for the GSM7228PS see :doc:`gsm7228ps`.
 
-Those four operations are the only ones these flags hold back at present. The gate
-is what keeps an unverified backend from quietly becoming a source of truth.
+Those four operations, and ``set_pvid`` on those two models, are the only ones
+these flags hold back at present. The gate is what keeps an unverified backend from
+quietly becoming a source of truth.

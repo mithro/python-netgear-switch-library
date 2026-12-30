@@ -352,6 +352,11 @@ class HttpModelSpec:
     # model whose mgmt-IP page is a FASTPATH XUI form. ``None`` for the Plus/
     # GoAhead models, whose mgmt-IP pages are a different shape entirely.
     mgmt_ip_fields: XuiMgmtIpFields | None = None
+    # Whether ``set_pvid`` through a FASTPATH ``portPvidConfiguration.html`` grid is
+    # built (not ``None``), and has run on a real switch (``True``). The facades
+    # refuse it while it is ``False``. ``None`` on a FASTPATH model = no capture
+    # settles the request, see ``http_write.FASTPATH_PVID_WRITE_MISSING``.
+    pvid_rows_verified: bool | None = None
     # The single endpoint every write goes to on an XML-API UI, where the POST
     # BODY -- not the URL -- selects the operation. The GS728TPP's site map
     # lists exactly one POST target, ``wcd``, repeated for all 100-odd pages,
@@ -763,6 +768,7 @@ _GSM7228PS = HttpModelSpec(
     vlan_membership_path=_FASTPATH_VLAN_MEMBERSHIP,
     vlan_membership_post_path=_FASTPATH_VLAN_MEMBERSHIP_RW,
     pvid_path="/portPvidConfiguration.html",
+    pvid_rows_verified=False,  # run on the emulator only
     syslog_path=_FASTPATH_SYSLOG,
     reboot_path=None,
     logout_path=None,
@@ -925,6 +931,9 @@ _M4300 = HttpModelSpec(
     vlan_membership_path=_M4300_VLAN_MEMBERSHIP,
     vlan_membership_post_path=_M4300_VLAN_MEMBERSHIP_RW,
     pvid_path="/v1/portPvidConfiguration.html",
+    # Built from the page of 10.1.5.13 (firmware 12.0.13.8) and its own scripts. Set
+    # to True after a live run.
+    pvid_rows_verified=False,
     syslog_path=_M4300_SYSLOG,
     users_path=_M4300_USERS,
     http_service_path=_M4300_SERVICE_PAGES[0],
@@ -958,6 +967,7 @@ _M4300 = HttpModelSpec(
 _M4300_16X = dataclasses.replace(
     _M4300,
     model_key="m4300-16x",
+    pvid_rows_verified=None,  # its own page is not captured
     # LIVE cross-verified 2026-07-30 on the real M4300-16X-PoE (10.1.5.20:49152):
     # every HTTP read (ports/stats/PVIDs/VLANs/MACs/mgmt-IP + PoE) matches SNMP.
     reads_verified=True,
@@ -1077,6 +1087,10 @@ _GSM7252PS = HttpModelSpec(
     vlan_membership_path=_FASTPATH_VLAN_MEMBERSHIP,
     vlan_membership_post_path=_FASTPATH_VLAN_MEMBERSHIP_RW,
     pvid_path="/portPvidConfiguration.html",
+    # Run on 10.1.5.23 (10.0.0.53) on 2026-12-30: port 1/0/45, link-down and not in a
+    # LAG, PVID 1 -> 4001 -> 1 with the sync and the async writer. Over SNMP only that
+    # port's PVID changed. tests/fixtures/http/gsm7252ps_pvid_apply_replies.json.
+    pvid_rows_verified=True,
     syslog_path=_FASTPATH_SYSLOG,
     users_path=_FASTPATH_USERS,
     http_service_path=_FASTPATH_SERVICE_PAGES[0],

@@ -124,6 +124,13 @@ def test_mock_face_rejects_unknown_command() -> None:
     assert "Command not found" in sess.run("show nonsense")
 
 
+@pytest.mark.parametrize("command", ["show startup-config", "dir"])
+def test_the_gsm7252ps_cannot_show_its_saved_config(command: str) -> None:
+    """10.1.5.23, firmware 10.0.0.53, 2026-12-30: it has neither command."""
+    sess = VirtualSwitch("gsm7252ps").cli_session()
+    assert "Command not found" in sess.run(command)
+
+
 # --- command spec + registry ------------------------------------------------
 
 

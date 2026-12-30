@@ -75,7 +75,8 @@ class Support(enum.Enum):
     UNSUPPORTED = "unsupported"
     #: Implemented, but gated off because the backend's per-model spec is not
     #: yet cross-verified against live hardware (``HttpModelSpec.reads_verified``
-    #: / ``vlan_rows_verified`` / ``CliModelSpec.reads_verified`` /
+    #: / ``pvid_rows_verified`` / ``vlan_rows_verified`` /
+    #: ``CliModelSpec.reads_verified`` /
     #: ``writes_verified``). The facade
     #: refuses to dispatch rather than return output nobody has checked.
     UNVERIFIED = "unverified"
@@ -312,12 +313,9 @@ WRITE_OPERATIONS: tuple[Operation, ...] = (
         #       action="/switch_info.cgi">  switch_name, dhcpMode, ip_address,
         #       subnet_mask, gateway_address, hash
         #
-        # It is still NOT offered, for a different and better reason: that one
-        # form submits the host name TOGETHER with the management IP, so a
-        # rename must read-modify-write every other field back verbatim, and a
-        # mistake strands the switch on an address nobody can reach. Both units
-        # are powered off, so it cannot be proven -- and this is the one write
-        # where shipping unproven is not acceptable. See task #67.
+        # The gs110emx has it over HTTP since 2026-08-05, sync and async: a
+        # read-modify-write that sends the management address back unchanged, see
+        # ``HttpWriter._set_gs110emx_hostname``. The gs105pe has not.
         backends=frozenset({Backend.SNMP, Backend.NSDP, Backend.HTTP}) | _CLI_BACKENDS,
     ),
     Operation(
@@ -650,6 +648,8 @@ def _http_support(model: SwitchModel, op: Operation) -> tuple[Support, str]:
         CERT_UPLOAD_KNOWN_UNIMPLEMENTED,
         _is_xml_api_dialect,
         csrf_write_refusal,
+        pvid_write_refusal,
+        unverified_pvid_write,
         unverified_vlan_write,
     )
     from .protocols.http.endpoints import http_spec
@@ -675,6 +675,13 @@ def _http_support(model: SwitchModel, op: Operation) -> tuple[Support, str]:
                 f"this model takes a certificate by {mechanism}, not over the "
                 "web UI -- use upload_certificate_scp",
             )
+    if op.name == "set_pvid":
+        refusal = pvid_write_refusal(spec, model.key)
+        if refusal is not None:
+            return Support.UNSUPPORTED, refusal
+        gate = unverified_pvid_write(spec, model.key)
+        if gate is not None:
+            return Support.UNVERIFIED, gate
     if op.name in _CSRF_HTTP_WRITES and not _is_xml_api_dialect(spec):
         # These writers scrape an <input name="hash"> before posting, and some
         # dialects' pages do not carry one -- MEASURED on gsm7252ps and

@@ -2411,8 +2411,8 @@
     "model_key": "gsm7228ps",
     "backend": "http",
     "operation": "set_pvid",
-    "support": "supported",
-    "reason_nonempty": false,
+    "support": "unverified",
+    "reason_nonempty": true,
     "caveat_nonempty": false
   },
   {
@@ -4315,8 +4315,8 @@
     "model_key": "m4300-16x",
     "backend": "http",
     "operation": "set_pvid",
-    "support": "supported",
-    "reason_nonempty": false,
+    "support": "unsupported",
+    "reason_nonempty": true,
     "caveat_nonempty": false
   },
   {
@@ -5403,8 +5403,8 @@
     "model_key": "m4300-24x",
     "backend": "http",
     "operation": "set_pvid",
-    "support": "supported",
-    "reason_nonempty": false,
+    "support": "unverified",
+    "reason_nonempty": true,
     "caveat_nonempty": false
   },
   {

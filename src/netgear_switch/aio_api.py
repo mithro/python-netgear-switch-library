@@ -14,6 +14,7 @@ from ._dispatch import (
     http_reads_supported,
     require_http_backend,
     require_mac_table,
+    require_verified_pvid_write,
     require_verified_vlan_write,
     resolve_backend,
 )
@@ -708,6 +709,12 @@ class AsyncSwitch:
         force: bool = False,
         backend: Backend | None = None,
     ) -> None:
+        requested = backend or self.backend
+        chosen = self.resolve_backend(requested)
+        try:
+            require_verified_pvid_write(self.model, chosen)
+        except UnsupportedCapabilityError as exc:
+            raise self._cannot_serve(chosen, requested, exc) from exc
         await self._write(lambda w: w.set_pvid(port, vlan, force=force), backend)
 
     async def set_vlan_membership(

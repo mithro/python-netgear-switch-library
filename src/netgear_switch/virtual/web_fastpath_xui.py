@@ -27,10 +27,12 @@ All of it live-captured 2026-07-30 from gsm7252ps 10.1.5.22, gsm7228ps
 
 from __future__ import annotations
 
+import html
+from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping, Sequence
+    from collections.abc import Callable, Iterable, Mapping, Sequence
 
     from ..protocols.http.endpoints import HttpModelSpec
     from .state import VirtualSwitchState
@@ -77,25 +79,54 @@ LIST_UNIT_FIELDS = ("v_1_1_1", "v_1_3_1")
 LIST_TYPE_FILTER = "v_1_1_2"
 
 
-def nav_rows(unit: str = "1", *, type_filter: str = "^Physical$") -> str:
-    """The page's two ``class=deftestme`` list-navigation rows."""
+def nav_rows(
+    unit: str = "1", *, type_filter: str = "^Physical$", go_to: bool = False
+) -> str:
+    """The page's two ``class=deftestme`` list-navigation rows.
+
+    ``go_to`` names the "Go To Interface" boxes as the PVID pages do, and adds the
+    disabled ``_extn`` input that those have in each row.
+    """
+    top, bottom = ("1_1_2", "1_3_2") if go_to else ("1_1_null", "1_3_null")
+    extn = '<INPUT TYPE=hidden NAME=v_{}_extn DISABLED VALUE="">\n' if go_to else ""
     return (
         "<TR id=1_1 class=deftestme>\n"
+        f"{extn.format('1_1_1')}"
         "<TD class=defright id=1_1_1><INPUT xid=1_1_1 TYPE=hidden "
         f'NAME=v_1_1_1 VALUE="{unit}"></TD>\n'
         '<TD id=1_1_2 style="display:none"><INPUT xid=1_1_2 TYPE=hidden '
         f'NAME={LIST_TYPE_FILTER} VALUE="{type_filter}"></TD>\n'
-        '<td id="1_1_null"><INPUT type="text" '
-        'id="inputBox_interface_1_1_null" name="inputBox_interface_1_1_null" '
+        f'<td id="{top}"><INPUT type="text" '
+        f'id="inputBox_interface_{top}" name="inputBox_interface_{top}" '
         'SIZE="10" MAXLENGTH="10" VALUE=""></td>\n'
         "</TR>\n"
         "<TR id=1_3 class=deftestme>\n"
+        f"{extn.format('1_3_1')}"
         "<TD class=defright id=1_3_1><INPUT xid=1_3_1 TYPE=hidden "
         f'NAME=v_1_3_1 VALUE="{unit}"></TD>\n'
-        '<td id="1_3_null"><INPUT type="text" '
-        'id="inputBox_interface_1_3_null" name="inputBox_interface_1_3_null" '
+        f'<td id="{bottom}"><INPUT type="text" '
+        f'id="inputBox_interface_{bottom}" name="inputBox_interface_{bottom}" '
         'SIZE="10" MAXLENGTH="10" VALUE=""></td>\n'
         "</TR>\n"
+    )
+
+
+def global_row(cells: Mapping[str, str], checkbox: str, header_box: str = "") -> str:
+    """The row above the ports, whose ``v_g_*`` inputs apply to every ticked one.
+
+    ``cells`` gives the text of each column. ``header_box`` is the name of the box
+    that ticks every row, on the pages that have one."""
+    tick_all = f'<INPUT id="{header_box}" type="checkbox" name="{header_box}">\n'
+    return (
+        (tick_all if header_box else "")
+        + "<TR id=g_1_2 >\n"
+        + f'<td><INPUT id="1_2_null" type="checkbox" name="{checkbox}" xgc ></td>\n'
+        + "".join(
+            f'<TD class="def_getd alt0" id=g_{xid}><INPUT xid=g_{xid} TYPE=hidden '
+            f'NAME=v_g_{xid} VALUE="{value}"></TD>\n'
+            for xid, value in cells.items()
+        )
+        + "</TR>\n"
     )
 
 
@@ -124,16 +155,19 @@ def page(
     buttons: Mapping[str, str],
     err_msg: str = "",
     title: str = "NETGEAR",
+    applet: Mapping[str, str] = MappingProxyType({}),
 ) -> str:
     """One complete XUI page: both forms, the body, the redirection block and
-    the buttons. ``err_msg`` non-empty renders the refusal the way the firmware
+    the buttons. ``applet`` is what the first form holds after ``applet_port``.
+    ``err_msg`` non-empty renders the refusal the way the firmware
     does -- HTTP 200 with ``err_flag=1``."""
     name = path.rsplit("/", 1)[-1]
     return (
         f"<HTML>\n<HEAD><TITLE>{title}</TITLE></HEAD>\n<BODY CLASS=page>\n"
         f'<FORM method=post ACTION="{path}/a0">\n'
         '<INPUT TYPE="hidden" NAME="applet_port" XC=hidden VALUE="">\n'
-        "</FORM>\n"
+        + "".join(_hidden(k, v) for k, v in applet.items())
+        + "</FORM>\n"
         f'<FORM method=post ACTION="{path}/a1">\n'
         "<table>\n"
         f"{body}"
@@ -168,6 +202,56 @@ def is_apply(form: Mapping[str, str]) -> bool:
 def pressed(form: Mapping[str, str], candidates: Iterable[str]) -> str | None:
     """Which of ``candidates`` (button field names) this POST carries."""
     return next((c for c in candidates if c in form), None)
+
+
+# --- portPvidConfiguration.html ----------------------------------------------
+#
+def vlan_ranges(vlans: Iterable[int]) -> str:
+    """``1,5-7,20,21``, or ``None`` for no VLAN, as the page prints a list."""
+    runs: list[list[int]] = []
+    for vlan in sorted(vlans):
+        if runs and vlan == runs[-1][-1] + 1:
+            runs[-1].append(vlan)
+        else:
+            runs.append([vlan])
+    return (
+        ",".join(
+            f"{r[0]}-{r[-1]}" if len(r) > 2 else ",".join(map(str, r)) for r in runs
+        )
+        or "None"
+    )
+
+
+def pvids_in(
+    form: Mapping[str, str],
+    checkbox: str,
+    ports: Sequence[int],
+    cells: Callable[[int], Iterable[tuple[str, ...]]],
+) -> tuple[str, dict[int, int]]:
+    """``(err_msg, {port: PVID})`` of a PVID page's POST.
+
+    ``cells`` gives ``(column, value, ...)`` of a port's row as the page shows it. The
+    row has to come back like that, with a PVID in 1..4093 and ``0`` in the hidden
+    column 40, as the pages' own scripts send it. ASSUMED: that a switch refuses
+    anything else, and in these words, which are the gsm7252ps PoE page's.
+    """
+    if not is_apply(form) or "v_3_1_2" not in form:
+        return "", {}
+    chosen: dict[int, int] = {}
+    for prefix in checked_rows(form, checkbox):
+        port = ports[int(prefix.split(".")[1])]
+        for column, shown, *_ in cells(port):
+            sent = form.get(f"{prefix}v_{column}")
+            if column == "1_2_4":
+                fine = sent is not None and sent.isdigit() and 1 <= int(sent) <= 4093
+            elif column == "1_2_40":
+                fine = sent == "0"
+            else:
+                fine = sent == html.unescape(shown)
+            if not fine:
+                return f"Error! Failed to Set '{column}' with '{sent}'", {}
+        chosen[port] = int(form[f"{prefix}v_1_2_4"])
+    return "", chosen
 
 
 # --- management-IP pages ----------------------------------------------------

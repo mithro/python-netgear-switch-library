@@ -202,6 +202,21 @@ def http_reads_supported(model: SwitchModel) -> bool:
     return spec is not None and spec.reads_verified
 
 
+def require_verified_pvid_write(model: SwitchModel, backend: Backend) -> None:
+    """Raise if HTTP ``set_pvid`` is written for this model but never ran on one.
+
+    Both facades call this before any request.
+    """
+    if backend is not Backend.HTTP:
+        return
+    from .http_write import unverified_pvid_write
+    from .protocols.http.endpoints import http_spec
+
+    reason = unverified_pvid_write(http_spec(model), model.key)
+    if reason is not None:
+        raise UnsupportedCapabilityError(reason)
+
+
 def require_verified_vlan_write(model: SwitchModel, backend: Backend, op: str) -> None:
     """Raise if ``op`` over ``backend`` is written but never run on hardware.
 

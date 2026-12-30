@@ -85,11 +85,11 @@ _XUI_WRITE_PATH_FIELDS = (
 
 def _xui_write_paths(spec: HttpModelSpec) -> dict[str, str]:
     """``{"<page>.html/a1": "<page>.html"}`` for every XUI write page."""
-    return {
-        f"{value}/a1": value
-        for name in _XUI_WRITE_PATH_FIELDS
-        if (value := getattr(spec, name)) is not None
-    }
+    paths = [getattr(spec, name) for name in _XUI_WRITE_PATH_FIELDS]
+    if spec.pvid_rows_verified is not None:
+        # Only where a capture settles what the page sends; 404 for the others.
+        paths.append(spec.pvid_path)
+    return {f"{path}/a1": path for path in paths if path is not None}
 
 
 def _known_paths(spec: HttpModelSpec) -> set[str]:
@@ -538,7 +538,7 @@ class VirtualHttpFace:
             self.spec.port_config_path,
             self.spec.poe_config_path,
             self.spec.mgmt_ip_path,
-        ):
+        ) and not (page_path == self.spec.pvid_path and path in writes):
             return None
         dialect = self.spec.html_dialect
         if dialect is HtmlDialect.M4300:
@@ -561,6 +561,10 @@ class VirtualHttpFace:
             err = module.apply_ports(self.state, form)
             ports_html: str = module.render_ports(self.state, err_msg=err)
             return ports_html
+        if page_path == self.spec.pvid_path:
+            err = module.apply_pvids(self.state, form)
+            pvids_html: str = module.render_pvids(self.state, err_msg=err)
+            return pvids_html
         err = module.apply_poe(self.state, form)
         poe_html: str = module.render_poe(self.state, err_msg=err)
         return poe_html

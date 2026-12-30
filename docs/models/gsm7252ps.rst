@@ -58,6 +58,15 @@ with a blank name, deleting a VLAN that has member ports, and a delete while
 someone else changes the VLAN table. That last one could remove the wrong VLAN; the
 library then raises an error, but cannot bring the VLAN back.
 
+**A port's PVID can be set over HTTP.** Run on 2026-12-30 on 10.1.5.23 (firmware
+10.0.0.53), with the sync and the async writer: port 1/0/45, link-down, went from PVID
+1 to 4001 and back. SNMP showed no change to any other port's PVID, to the VLANs, or to
+the ports' admin state, descriptions and PoE admin state. One write took 9 to 12
+seconds. On a port in a LAG, which was not tried, the write may succeed and have no
+effect: the page then shows a Current PVID of 0, and only the Configured PVID is
+checked. How the switch reports a refusal, and whether the web login or the write saves
+the configuration, are not known.
+
 Protocols
 ---------
 

@@ -773,3 +773,105 @@ it on both switches at about 16:32: 39300 of 384000 on the GSM7252PS over SSH, a
 128700 of 390000 on the S3300 over telnet, there with PR #38's telnet client.
 
 No stack has been read on any backend.
+
+## DEFECT: HTTP `set_pvid` could not work on the FASTPATH models (2026-12-30)
+
+The table called it supported on `gsm7252ps`, `gsm7228ps`, `m4300-24x` and
+`m4300-16x`, but nothing was ever sent. The writer read the VLAN list as a Plus page
+and failed there; past that, it needs the `hash` token, which these pages do not have.
+Nothing caught it because the capability test counts any error but a refusal as
+support. `tests/virtual/test_write_outcomes.py` now runs every supported write and
+looks at the state afterwards.
+
+What the captures say about the request (`portPvidConfiguration.html`):
+
+| Model | Verdict | Why |
+|---|---|---|
+| gsm7252ps | Built, and run on 10.1.5.23 | Page and scripts from 10.1.5.22, but the PVID script from 10.1.5.23. Both run 10.0.0.53, and page and script name the same columns |
+| gsm7228ps | Built, UNVERIFIED | Page and scripts from 10.1.5.11 (6.6.4.26) |
+| m4300-24x | Built, UNVERIFIED | Page and scripts from 10.1.5.13 (12.0.13.8) |
+| m4300-16x | Not established | Neither its page nor its scripts are captured. It runs another firmware |
+
+`tests/browser_pvid_form.py` runs each page with the switch's own scripts, ticks a port,
+types a PVID and presses APPLY. `fastpath_pvid_submitted_forms.json` holds what is sent:
+the ticked row as the page showed it, but for `v_1_2_4` = the PVID, and `v_3_1_2`. The
+differences:
+
+- The GSM7252PS row has no `v_1_2_40`. The S3300 serves it as `0`; the M4300-24X serves
+  it empty and its scripts make it `0`.
+- The S3300 and M4300-24X rows hold the port's VLAN lists, `v_1_2_41` and `v_1_2_42`.
+  Where one says "Exceeded data limit to display", the scripts send neither.
+- The GSM7252PS row has a Current PVID, `v_1_2_9`, which is sent back
+  unchanged. On 10.1.5.22 it is 0 on ports 50 and 51, which are in a LAG. `set_pvid`
+  checks only the Configured PVID, so on a port in a LAG it may succeed and have no
+  effect.
+
+The request sends back the port's other settings, so `set_pvid` compares every row of
+the page with what it was. Anything else that changed is a `WriteVerificationError`
+naming the port and column. These may differ, because they are ASSUMED to change by
+themselves when a link or LAG comes up or GVRP adds a VLAN; none was seen to:
+
+- Current Ingress Filtering (`v_1_2_10`) and Dynamic VLANs (`v_1_2_14`).
+- Current PVID, to 0 or to the port's Configured PVID.
+- In the VLAN lists, a VLAN that Dynamic VLANs names before or after.
+
+NETGEAR's scripts are not in this repository. Of the two that were missing,
+`/scripts/_xe_portPvidConfiguration.js`, the SHA-256 is
+`6dbeff8fc4d8a6b6c992ccdf225c8516288bb2e86669427b1650f95b2a473355` (10.1.5.23) and
+`3587273f104bdbcb61cf275d39e319436c0ecd54ccab4a26b4bd4c5ff31c81c8` (10.1.5.11).
+
+Run on a GSM7252PS, 10.1.5.23 (10.0.0.53), 2026-12-30, 21:20 to 21:30: port 1/0/45
+(link-down, undescribed, not in a LAG) went from PVID 1 to 4001 and back with
+`HttpWriter`, then with `AsyncHttpWriter`.
+
+- Each of the 4 POSTs was answered in about 2 s with the page again: `err_flag` 0,
+  `err_msg` empty, `submit_flag` 0. Only the two PVID cells of that port changed. The
+  replies are described in `tests/fixtures/http/gsm7252ps_pvid_apply_replies.json`.
+- Current PVID followed the Configured one at once.
+- In the first form, which only holds page state, `m_68` and `m_69` are `.` in a reply;
+  a GET of 10.1.5.22 has `1` and `^Physical$`.
+- Over SNMP only that port's PVID changed, each time.
+- One `set_pvid` took 8.7 to 12.2 s.
+- `show logging buffered` had one line for each web login and none for the POSTs. Whether
+  a login or an APPLY saves the configuration is still not known: this switch has no
+  `show startup-config` to look with.
+
+The emulator's PVID pages now have the inputs they lacked: the row for all ports, the
+"Go To Interface" boxes and the first form's fields. The GSM7252PS one answers as
+measured.
+
+Not known, for a live run to settle:
+
+- What the page answers when it refuses, on any model, and what the S3300 and the M4300
+  answer when they accept. The emulator's answers there are assumed.
+- On the GSM7252PS, what it does for a port in a LAG.
+- What it does for a port in access mode. Over the CLI, `vlan pvid` is accepted there
+  and does nothing on the M4300 and the S3300, so on those a PVID and the access VLAN
+  are tied together. The emulator's page does the same, and `set_pvid` then raises
+  `WriteVerificationError`. The GSM7252PS has no switchport modes: its CLI rejects
+  `switchport mode`, and 10.1.5.23 has no switchport table (4526.10.1.2.8.37) over SNMP.
+- Whether a new PVID moves the VLAN lists of an M4300 trunk. On 10.1.5.13 (12.0.13.8)
+  the trunks with PVID 1 show Tagged VLANs `2-4093`, every VLAN but the PVID. If the list
+  follows the PVID, a good write there raises `WriteVerificationError` with "more
+  changed". The check is not loosened on a guess.
+- The scripts that are not captured (`xui_types`, `xui_error`, `_xeobj_validate`,
+  `_xeobj_buttonStyles` and others) are assumed to change no field. For `_xeobj_jsvars`
+  on the GSM models the M4300-24X's stood in; on the M4300-24X jQuery 3.5.1 did for
+  1.12.4.
+
+## FIXED: a VLAN write over the CLI read every VLAN's members, twice (2026-12-30)
+
+On 10.1.5.23 (gsm7252ps, 10.0.0.53, 102 VLANs) creating an empty VLAN over the CLI and
+deleting it took about 2 minutes each: 153 and 160 s in the log of the PVID run, less
+29 s for each SNMP snapshot and 6 s for a log read. No wait timed out: a read
+returns as soon as the prompt comes.
+
+`CliWriter` looked for its VLAN with `get_vlans()`, before and after the write. That
+sends `show vlan brief` and then one `show vlan N` for every VLAN, about 205 in all. So
+each took about 0.6 s; that is worked out from the totals, not timed.
+
+`create_vlan`, `delete_vlan` and `set_vlan_membership` now send `show vlan brief` and
+`show vlan N` for their own VLAN only. `set_pvid`, which only needs to know that the VLAN
+exists, sends `show vlan brief`. Measured on the same switch and day: creating VLAN 4001
+took 7.0 s and deleting it 6.8 s, connecting not included. The other two were not timed.
+`get_vlans()` itself still needs a command for every VLAN.
