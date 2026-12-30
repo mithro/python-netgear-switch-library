@@ -16,7 +16,7 @@ import socket
 import threading
 import time
 import tty
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -660,3 +660,67 @@ def test_an_ssh_peer_that_never_grants_the_terminal_is_given_up() -> None:
             assert time.monotonic() - began < 9
         finally:
             done.set()
+
+
+# --- an error while closing -------------------------------------------------
+
+
+class _Broken:
+    """A connection that works, but whose ``close()`` raises after closing."""
+
+    def __init__(self, real: Any) -> None:
+        self._real = real
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._real, name)
+
+    def close(self) -> None:
+        self._real.close()
+        raise OSError("the link is gone")
+
+
+def _with_a_broken_close(session: ShellTransport, attribute: str) -> None:
+    session.connect()
+    setattr(session, attribute, _Broken(getattr(session, attribute)))
+
+
+@pytest.mark.parametrize("fails", [False, True])
+@pytest.mark.parametrize("kind", ["ssh", "telnet", "console"])
+def test_an_error_while_closing_is_logged_and_hides_nothing(
+    kind: str, fails: bool, mock: VirtualSwitch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """``fails``: the close that follows a command that got no answer."""
+    attribute = {"ssh": "_transport", "telnet": "_conn", "console": "_serial"}[kind]
+    with contextlib.ExitStack() as stack:
+        if kind == "console":
+            session = stack.enter_context(_console({b"show A": b""}, 0.6))
+            where = f"{session._device} ({MODEL.key})"  # type: ignore[attr-defined]
+        else:
+            session = _transport(kind, mock, 5.0)
+            stack.callback(session.close)
+            where = f"{mock.host} ({MODEL.key})"
+        _with_a_broken_close(session, attribute)
+        if fails:
+
+            def no_answer(_driver: ShellDriver) -> None:
+                raise TimeoutError("no answer")
+
+            with pytest.raises(CliTimeoutError, match="'show A': no answer"):
+                session._do("show A", no_answer)
+        else:
+            session.run("show version")
+            session.close()
+        assert getattr(session, attribute) is None
+        [record] = [r for r in caplog.records if r.name.startswith("netgear_switch")]
+        assert record.getMessage().startswith(f"{where}: closing the ")
+        assert "the link is gone" in caplog.text
+
+
+@pytest.mark.parametrize("kind", ["ssh", "telnet"])
+def test_a_reboot_that_worked_does_not_fail_in_closing(
+    kind: str, mock: VirtualSwitch, caplog: pytest.LogCaptureFixture
+) -> None:
+    session = _transport(kind, mock, 5.0)
+    _with_a_broken_close(session, "_transport" if kind == "ssh" else "_conn")
+    CliWriter(session, MODEL).reboot(force=True)
+    assert "the link is gone" in caplog.text

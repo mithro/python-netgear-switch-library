@@ -10,7 +10,6 @@ pyserial is imported lazily so ``import netgear_switch`` never depends on it.
 
 from __future__ import annotations
 
-import contextlib
 import re
 from typing import TYPE_CHECKING, Any
 
@@ -46,6 +45,7 @@ class ConsoleCliTransport(ShellTransport):
     raises ``CliTimeoutError``: sent, outcome unknown.
     """
 
+    _connection_text = "serial port"
     _connect_text = "console open/login failed"
     # Each read takes the whole timeout unless 4096 bytes come first, and login and
     # setup make about six of them.
@@ -144,6 +144,7 @@ class ConsoleCliTransport(ShellTransport):
 
     def _close_connection(self) -> None:
         if self._serial is not None:
-            with contextlib.suppress(Exception):  # teardown must not raise
-                self._serial.close()
+            self._close_quietly(
+                f"{self._device} ({self._spec.model_key})", self._serial
+            )
             self._serial = None
