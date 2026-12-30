@@ -75,6 +75,11 @@ that share no vendor OIDs at all:
        milliwatts is a *vendor* column where one exists. Priority and class are
        columns 7 and 10. The FASTPATH switches answer 4 for low priority, where
        the standard has 3, and have a class row only for a port with a device.
+   * - PoE budget
+     - ``pethMainPseTable`` of the same MIB: columns 2 (power), 3 (status), 4
+       (consumption) and 5 (usage threshold). The MIB says watts; the GSM7252PS and
+       S3300 answer in milliwatts, so the unit is a registry field per model
+       (``SnmpPoeBudget``).
    * - Management IP
      - ``ipAddrTable`` / ``ipRouteTable``, the base MAC from
        ``dot1dBaseBridgeAddress``, with an RFC 4293 fallback for the M4300.

@@ -77,5 +77,6 @@ Reading the support tables
 A ``—`` cell is a genuine refusal with a stated reason, not an unimplemented
 feature. A ``?`` cell means the operation is implemented but gated off because
 that backend's output has not been cross-verified against live hardware; the
-facade refuses to dispatch rather than hand back unchecked data. The same
+facade refuses to dispatch rather than hand back unchecked data. A tick with a
+note works, and the note is its ``caveat``: what to know about the answer. The same
 verdicts are available in code from :py:func:`~netgear_switch.capabilities.support`.

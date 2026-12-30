@@ -549,7 +549,6 @@ addition next to `_xui_poe_admin`, the `_CSRF_HTTP_WRITES` entry comes out of
 passing — at which point HTTP VLAN creation works on all four FASTPATH models
 and the support table can say so truthfully.
 
-
 ### CORRECTION (2026-12-30): what the captures do and do not prove
 
 Re-read from the committed files only; no switch was contacted. Three statements
@@ -716,3 +715,23 @@ Still needed, all read-only GETs with a login:
 cell. This submit code, read on gsm7252ps, suggests ADD, status `"Add"`, and no
 blank cells. **Nobody has tried it**, on a switch or in the emulator, and the
 syslog code is unchanged.
+
+## PoE power budget — readers run live, 2026-12-30
+
+`get_poe_budget` on the switches, at about 16:22 +10:30. Values in mW; each reading is
+from its own moment, so they differ a little.
+
+| Switch | Backend | In use | Available |
+|---|---|---|---|
+| GSM7252PS (10.1.5.23) | HTTP, two reads | 37800, 38000 | 384000 |
+| GSM7252PS (10.1.5.23) | CLI | 38300 | 384000 |
+| GSM7252PS (10.1.5.23) | SNMP | 38300 | 384000 |
+| S3300 (10.1.5.11) | HTTP, two reads | 127300, 128100 | 390000 |
+| S3300 (10.1.5.11) | SNMP | 125800 | it answers 0 |
+
+That CLI read ran as `show poe` alone. The check of its units against
+`show poe port info all` was added afterwards, and the CLI reader was run again with
+it on both switches at about 16:32: 39300 of 384000 on the GSM7252PS over SSH, and
+128700 of 390000 on the S3300 over telnet, there with PR #38's telnet client.
+
+No stack has been read on any backend.

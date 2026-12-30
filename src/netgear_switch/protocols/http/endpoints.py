@@ -376,6 +376,8 @@ class HttpModelSpec:
     https_service_path: str | None = None
     ssh_service_path: str | None = None
     telnet_service_path: str | None = None
+    # The page with the PoE power budget. None where it is not captured.
+    poe_budget_path: str | None = None
     # Words the PoE page's own script displays differently, for a page that keeps
     # that table in a separate file: {(column, carried word): displayed word}.
     poe_labels: Mapping[tuple[str, str], str] = dataclasses.field(
@@ -536,6 +538,9 @@ _M4300_SERVICE_PAGES = tuple(f"/v1{p}" for p in _FASTPATH_SERVICE_PAGES)
 
 _FASTPATH_PORT_CONFIG = "/portsConfiguration.html"
 _FASTPATH_POE_CONFIG = "/poeInterfaceConfiguration.html"
+# Captured on 2026-12-30 from a GSM7252PS (10.1.5.23) and an S3300 (10.1.5.11), as
+# tests/fixtures/http/gsm72*_poeConfiguration.html.
+_GSM72XX_POE_BUDGET = "/poeConfiguration.html"
 _GSM72XX_MGMT_IP = "/ipConfiguration.html"
 _M4300_MGMT_IP = "/v1/mgmtVlanIpv4Configuration.html"
 
@@ -728,6 +733,7 @@ _GSM7228PS = HttpModelSpec(
     poe_config_path="/poeInterfaceConfiguration.html",
     poe_labels=_GSM7228PS_POE_LABELS,
     poe_headers=_GSM7228PS_POE_HEADERS,
+    poe_budget_path=_GSM72XX_POE_BUDGET,
     poe_status_path="/poeInterfaceConfiguration.html",
     vlan_config_path="/vlanStatus.html",
     # LIVE-DISCOVERED 2026-07-30 on the real S3300-52X (10.1.5.11) -- see
@@ -1033,6 +1039,7 @@ _GSM7252PS = HttpModelSpec(
     poe_config_path=_FASTPATH_POE_CONFIG,
     poe_labels=_GSM7252PS_POE_LABELS,
     poe_headers=_GSM7252PS_POE_HEADERS,
+    poe_budget_path=_GSM72XX_POE_BUDGET,
     poe_status_path=_FASTPATH_POE_CONFIG,
     vlan_config_path="/vlanStatus.html",
     # LIVE-DISCOVERED 2026-07-30 on the real GSM7252PS (10.1.5.22) -- see

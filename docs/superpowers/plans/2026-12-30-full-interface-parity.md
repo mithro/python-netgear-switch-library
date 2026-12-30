@@ -23,7 +23,7 @@ operation that another backend of the same model serves.
 |---|---|---|
 | VLANs | Read, membership and PVID on every backend | HTTP create/delete on the four FASTPATH models and on the GS110EMX (#24, that model only); SNMP create on the GS728TPP (its agent refuses it); GS110EMX HTTP faults are fixed in #17 and #19 |
 | Port status | Link, speed, byte/packet/error counters; LLDP on the managed models | LLDP on the three Plus models (NSDP has no such tag; their web UIs have no known page); HTTP counters on the GS728TPP; the event log anywhere but SNMP on the GSM7252PS and S3300; forced speed over SNMP (#7) and over every web UI but the GS728TPP's; flow control over anything but the CLI |
-| PoE | On/off, detection state, power drawn, cycle, fault clear | Configured mode, priority, power limit and class: `PoEStatus` has no field for them, although the captured web pages show them. The switch's power budget |
+| PoE | On/off, detection state, power drawn, cycle, fault clear | Configured mode, priority, power limit and class: `PoEStatus` has no field for them, although the captured web pages show them. The switch's power budget over the M4300-16X's CLI and web UI, the GS728TPP's and GS305EP's web UIs, and NSDP: not captured |
 | Services, read | HTTP/HTTPS/SSH/telnet state over CLI and HTTP | SNMP; the S3300 over HTTP; the GS728TPP and all Plus models; no backend reports whether SNMP or NSDP is on (#25 covers NSDP) |
 | Services, write | HTTPS off and on, only inside `upload_certificate_scp` | An operation to turn any service on or off |
 | HTTPS certificate | Upload over HTTP (GS728TPP, S3300) or SCP (GSM7252PS, both M4300s) | The Plus models, M7300 and XS748T; reading back the installed certificate |

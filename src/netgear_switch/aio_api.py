@@ -17,6 +17,7 @@ from ._dispatch import (
     require_verified_vlan_write,
     resolve_backend,
 )
+from ._poe_budget import require_poe_budget
 from .errors import CredentialError, ProtectedPortError, UnsupportedCapabilityError
 from .http_read import AsyncHttpReader
 from .http_write import AsyncHttpWriter, _reject_known_unimplemented_cert_upload
@@ -96,6 +97,7 @@ if TYPE_CHECKING:
         LLDPNeighbor,
         MacEntry,
         MgmtIpConfig,
+        PoEBudget,
         PoEStatus,
         PortSpeed,
         PortStats,
@@ -467,6 +469,18 @@ class AsyncSwitch:
 
     async def get_poe(self, *, backend: Backend | None = None) -> list[PoEStatus]:
         return await self._read(lambda r: r.get_poe(), backend)
+
+    async def get_poe_budget(
+        self, *, backend: Backend | None = None
+    ) -> list[PoEBudget]:
+        """Async twin of ``SyncSwitch.get_poe_budget`` -- see there."""
+        requested = backend or self.backend
+        chosen = self.resolve_backend(requested)
+        try:
+            require_poe_budget(self.model, chosen)
+        except UnsupportedCapabilityError as exc:
+            raise self._cannot_serve(chosen, requested, exc) from exc
+        return await self._read(lambda r: r.get_poe_budget(), backend)
 
     async def get_sensors(self, *, backend: Backend | None = None) -> list[Sensor]:
         return await self._read(lambda r: r.get_sensors(), backend)
