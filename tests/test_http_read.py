@@ -77,14 +77,28 @@ def _membership(*names: str):
     return respond
 
 
-def _pages() -> dict[str, str]:
+def _gs305ep_membership(data: dict[str, str]) -> str:
+    """The synthetic membership page of the VLAN asked for: 90 is the fixture,
+    1 is the same page with the other VLAN selected and no ports."""
+    vlan90 = (_FIX / "gs305ep_membership.html").read_text()
+    if data["VLAN_ID"] == "90":
+        return vlan90
+    assert data["VLAN_ID"] == "1"
+    return (
+        vlan90.replace('<option selected value="90">', '<option value="90">')
+        .replace('<option value="1">', '<option selected value="1">')
+        .replace('value="21133"', 'value="33333"')
+    )
+
+
+def _pages() -> dict:
     return {
         "/dashboard.cgi": (_FIX / "gs305ep_dashboard.html").read_text(),
         "/portStatistics.cgi": (_FIX / "gs305ep_portstats.html").read_text(),
         "/getPoePortStatus.cgi": (_FIX / "gs305ep_poestatus.html").read_text(),
         "/portPVID.cgi": (_FIX / "gs305ep_pvid.html").read_text(),
         "/8021qCf.cgi": (_FIX / "gs305ep_vlancfg.html").read_text(),
-        "/8021qMembe.cgi": (_FIX / "gs305ep_membership.html").read_text(),
+        "/8021qMembe.cgi": _gs305ep_membership,
     }
 
 
@@ -121,6 +135,7 @@ def test_get_vlans() -> None:
     assert vlan90.tagged_ports == frozenset({1})
     assert vlan90.untagged_ports == frozenset({2, 3})
     assert vlan90.member_ports == frozenset({1, 2, 3})
+    assert vlans[1].member_ports == frozenset()
 
 
 def test_mac_table_unsupported_on_plus() -> None:
@@ -157,9 +172,7 @@ def _gsm7228ps_pages() -> dict[str, str]:
         ).read_text(),
         # LIVE capture 2026-07-30 from 10.1.5.11. This page is why the old
         # "the S3300's mgmt IP is unreachable over HTTP" note was WRONG.
-        "/ipConfiguration.html": (
-            _FIX / "gsm7228ps_ipConfiguration.html"
-        ).read_text(),
+        "/ipConfiguration.html": (_FIX / "gsm7228ps_ipConfiguration.html").read_text(),
         # The VLAN-Membership page, captured 2026-07-30 -- only VLAN 5 was
         # captured on this switch, so get_vlans() (which needs all five VLANs)
         # is exercised against the MOCK instead; see
@@ -643,9 +656,7 @@ def _gsm7252ps_pages() -> dict[str, str]:
         ).read_text(),
         # LIVE capture 2026-07-30 from 10.1.5.22 -- the page that adds the
         # gateway and the DHCP/static method sysInfo does not carry.
-        "/ipConfiguration.html": (
-            _FIX / "gsm7252ps_ipConfiguration.html"
-        ).read_text(),
+        "/ipConfiguration.html": (_FIX / "gsm7252ps_ipConfiguration.html").read_text(),
         # VLAN-Membership, captured 2026-07-30 (VLANs 1 and 141 on this switch).
         "/switching/dot1q/vlan_port_cfg.html": _membership(
             "gsm7252ps_vlanPortCfg_vlan1.html",
@@ -672,9 +683,7 @@ def test_http_reader_refuses_unverified_model() -> None:
     from netgear_switch.protocols.http import endpoints
 
     original = endpoints._SPECS["gsm7228ps"]
-    endpoints._SPECS["gsm7228ps"] = dataclasses.replace(
-        original, reads_verified=False
-    )
+    endpoints._SPECS["gsm7228ps"] = dataclasses.replace(original, reads_verified=False)
     try:
         with pytest.raises(UnsupportedCapabilityError):
             HttpReader(_FakeSession({}), get_model("gsm7228ps"))
