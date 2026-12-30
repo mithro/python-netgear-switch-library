@@ -16,10 +16,11 @@ frames them into per-command text, and the parsers turn that text into models.
 
 from __future__ import annotations
 
+import logging
 import re
 import time
 from abc import abstractmethod
-from typing import TYPE_CHECKING, Protocol, TypeVar
+from typing import TYPE_CHECKING, Any, Protocol, TypeVar
 
 from ...errors import CliCommandError
 
@@ -27,6 +28,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 _T = TypeVar("_T")
+
+_log = logging.getLogger(__name__)
 
 # FASTPATH prompts look like "(GSM7252PS) #" (privileged) or "(GSM7252PS) >"
 # (unprivileged); some pages also show "(GSM7252PS) (Config)#". Match a ")"
@@ -393,6 +396,8 @@ class ShellTransport(CliSession):
     longer in all.
     """
 
+    #: What the connection is called when closing it fails.
+    _connection_text: str
     #: Leads the message of a failed ``connect()``.
     _connect_text: str
     #: ``connect()``, login and setup included, may take this many times
@@ -491,3 +496,21 @@ class ShellTransport(CliSession):
     def close(self) -> None:
         self._driver = None
         self._close_connection()
+
+    def _close_quietly(self, where: str, connection: Any) -> None:
+        """Close ``connection``; log a failure instead of raising it.
+
+        Closing follows every failed command and a finished ``reload``. Raising
+        would hide what failed, or fail a command that worked. A switch that hung
+        up first is no failure: a reload always ends that way, and a command it
+        interrupted has its own error."""
+        try:
+            connection.close()
+        except (EOFError, ConnectionError) as exc:
+            _log.debug(
+                "%s: the %s was already closed: %r", where, self._connection_text, exc
+            )
+        except Exception:
+            _log.warning(
+                "%s: closing the %s failed", where, self._connection_text, exc_info=True
+            )
