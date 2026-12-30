@@ -9,13 +9,19 @@ from netgear_switch.protocols.nsdp import write
 from netgear_switch.protocols.nsdp.client import NsdpError, check_result
 from netgear_switch.protocols.nsdp.protocol import NSDPPacket, Op, Tag
 from netgear_switch.transport.aio.nsdp_udp import AsyncUdpNsdpClient, _udp_transceive
+from netgear_switch.transport.nsdp_turns import Turn
 from netgear_switch.transport.sync.nsdp_udp import UdpNsdpClient
 
 _MAC = b"\x00\x00\x00\x00\x00\x01"
 
 
+def _answering(response: bytes, request: bytes) -> bytes:
+    """``response`` with the request's sequence number, as a switch sends it."""
+    return response[:20] + request[20:24] + response[24:]
+
+
 class _FakeSocket:
-    """Records sendto and returns a scripted recvfrom response (or raises).
+    """Records sendto and returns a scripted recvfrom response, once (or raises).
 
     ``fail_on_opt`` (e.g. ``socket.SO_BINDTODEVICE``) makes ``setsockopt``
     raise ``OSError`` for that specific option only -- mirrors the async
@@ -49,7 +55,9 @@ class _FakeSocket:
     def recvfrom(self, bufsize):
         if self._response is None:
             raise TimeoutError("timed out")
-        return self._response, ("127.0.0.1", 63322)
+        response, self._response = self._response, None
+        request, addr = self.sent[-1]
+        return _answering(response, request), addr
 
     def close(self):
         self.closed = True
@@ -233,10 +241,11 @@ def test_check_result_success_is_silent():
 
 
 def _fake_transceive(response: bytes | None):
-    async def transceive(payload, addr, *, client_port, interface, timeout):
-        if response is None:
+    async def transceive(payload, addr, *, match, **_kwargs):
+        reply = response and match(_answering(response, payload), addr[0])
+        if reply is None:
             raise TimeoutError("timed out")
-        return response
+        return reply
 
     return transceive
 
@@ -350,6 +359,8 @@ def _run_transceive_with_fake_socket(fake: _FakeAioSocket, monkeypatch, **kwargs
                 client_port=kwargs.get("client_port", 0),
                 interface=kwargs.get("interface"),
                 timeout=1.0,
+                match=lambda _data, _sender: None,
+                turn=Turn("a test", port=0, timeout=1.0),
             )
         )
     finally:

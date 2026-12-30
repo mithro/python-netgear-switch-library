@@ -395,16 +395,18 @@ class ModelSupportTable(_GeneratedTable):
             cells = []
             for backend in backends:
                 cap = support(model, backend, op)
-                if cap.supported:
+                if cap.supported and not cap.caveat:
                     cells.append(_YES)
                     continue
-                reason = _rst_escape(cap.reason)
+                reason = _rst_escape(cap.reason or cap.caveat)
                 index = seen.get(reason)
                 if index is None:
                     index = len(notes) + 1
                     seen[reason] = index
                     notes.append(reason)
                 marker = _NO if cap.support is Support.UNSUPPORTED else "?"
+                if cap.supported:
+                    marker = _YES
                 # Citation labels, not numbered footnotes: several of these
                 # tables share a page, and plain ``[1]`` labels would collide
                 # across them. The model key makes each label unique.
@@ -538,16 +540,17 @@ class BackendOperationTable(_GeneratedTable):
                     cells.append(_NO)
                     continue
                 cap = support(key, backend, op)
-                if cap.supported:
+                if cap.supported and not cap.caveat:
                     cells.append(_YES)
                     continue
-                reason = _rst_escape(cap.reason)
+                reason = _rst_escape(cap.reason or cap.caveat)
                 index = seen.get(reason)
                 if index is None:
                     index = len(notes) + 1
                     seen[reason] = index
                     notes.append(reason)
-                cells.append(f"{_NO} [{label}-{index}]_")
+                marker = _YES if cap.supported else _NO
+                cells.append(f"{marker} [{label}-{index}]_")
             # The facade class is documented under its defining module, so a
             # `netgear_switch.SyncSwitch.x` target does not resolve and would
             # render as plain text rather than a link.
@@ -664,6 +667,26 @@ class HttpSchemeFacts(_GeneratedTable):
                 "Session",
             ],
             rows,
+        )
+
+
+class HttpLogoutTable(_GeneratedTable):
+    """How each model's web session ends: its logout page, or none known."""
+
+    def body(self) -> str:
+        return _list_table(
+            "",
+            ["Switch", "Logout page"],
+            [
+                [
+                    f"``{spec.model_key}``",
+                    f"``{spec.logout_path}``"
+                    if spec.logout_path
+                    else "none known: the session stays open until the switch "
+                    "times it out",
+                ]
+                for spec in HTTP_SPECS.values()
+            ],
         )
 
 
@@ -899,6 +922,7 @@ def setup(app: Sphinx) -> dict[str, Any]:
     app.add_directive("ngsw-http-scheme-table", HttpSchemeTable)
     app.add_directive("ngsw-http-scheme", HttpSchemeFacts)
     app.add_directive("ngsw-http-scheme-pages", HttpSchemePages)
+    app.add_directive("ngsw-http-logout-table", HttpLogoutTable)
     app.add_post_transform(ReferenceLinks)
     app.connect("build-finished", _report_missing_photos)
     app.connect("build-finished", _report_reference_links)

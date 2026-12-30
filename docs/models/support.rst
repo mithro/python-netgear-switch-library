@@ -134,11 +134,11 @@ Three flags gate dispatch, and all appear in these tables as ``?``:
     verify a CLI write either.
 
 ``HttpModelSpec.vlan_rows_verified``
-    Set once a VLAN create and delete through the FASTPATH VLAN Configuration
-    page have been run on a real switch. The GSM7252PS was run on 2026-12-30; see
-    :doc:`gsm7252ps`. The GSM7228PS has the write, but it has only been tried
-    against the emulator, so the facade refuses it; see :doc:`gsm7228ps`.
+    Set once a VLAN create and delete through the model's VLAN Configuration page
+    have been run on a real switch. The GSM7252PS was run on 2026-12-30; see
+    :doc:`gsm7252ps`. The GS110EMX and the GSM7228PS have the writes, but **no live
+    write has been run**, only the emulator's, so the facades refuse them over HTTP.
+    Use NSDP on the GS110EMX; for the GSM7228PS see :doc:`gsm7228ps`.
 
-Those two GSM7228PS operations are the only ones these flags hold back at
-present. The gate is what keeps an unverified backend from quietly becoming a
-source of truth.
+Those four operations are the only ones these flags hold back at present. The gate
+is what keeps an unverified backend from quietly becoming a source of truth.

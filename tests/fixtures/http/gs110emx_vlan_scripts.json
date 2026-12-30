@@ -1,0 +1,11 @@
+{
+ "note": "Scripts of three GS110EMX web UIs, fetched with plain GETs and no login. They are NETGEAR's and are not in this repository; tests/browser_gs110emx_vlan_forms.py finds them by SHA-256 in a directory you give it.",
+ "scripts": [
+  {"model": "gs110emx", "host": "10.1.5.25", "path": "/frame.js", "fetched": "2026-12-30", "bytes": 44084, "sha256": "0068d6b9e31d59692e9ed2ba7957444c938a389c9db6356227a39fa12a1aac41"},
+  {"model": "gs110emx", "host": "10.1.5.25", "path": "/function.js", "fetched": "2026-12-30", "bytes": 91083, "sha256": "9b04c5f970c7e27773833ae8e92b8ac11ae90c3fd81640997ce7646ba1e6388e"},
+  {"model": "gs110emx", "host": "10.1.5.26", "path": "/frame.js", "fetched": "2026-12-30", "bytes": 44084, "sha256": "0068d6b9e31d59692e9ed2ba7957444c938a389c9db6356227a39fa12a1aac41"},
+  {"model": "gs110emx", "host": "10.1.5.26", "path": "/function.js", "fetched": "2026-12-30", "bytes": 91083, "sha256": "9b04c5f970c7e27773833ae8e92b8ac11ae90c3fd81640997ce7646ba1e6388e"},
+  {"model": "gs110emx", "host": "10.1.5.27", "path": "/frame.js", "fetched": "2026-12-30", "bytes": 44084, "sha256": "0068d6b9e31d59692e9ed2ba7957444c938a389c9db6356227a39fa12a1aac41"},
+  {"model": "gs110emx", "host": "10.1.5.27", "path": "/function.js", "fetched": "2026-12-30", "bytes": 91083, "sha256": "9b04c5f970c7e27773833ae8e92b8ac11ae90c3fd81640997ce7646ba1e6388e"}
+ ]
+}

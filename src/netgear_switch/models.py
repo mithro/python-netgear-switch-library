@@ -6,7 +6,7 @@ import enum
 import re
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeVar
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -18,6 +18,90 @@ class PoEDetect(enum.Enum):
     DELIVERING = "delivering"
     FAULT = "fault"
     UNKNOWN = "unknown"
+
+
+class PoEPowerMode(enum.Enum):
+    """The configured power-up mode of a PSE port.
+
+    The set is the M4300-16X web page's own list (firmware 12.0.19.15). The wire
+    word for ``DOT3AF`` is ``Disable``, which the M4300 and S3300 pages display as
+    ``802.3af``. The GSM7252PS page displays it as it is, so there it stays a string.
+    """
+
+    DOT3AF = "802.3af"
+    LEGACY = "legacy"
+    PRE_DOT3AT = "pre-802.3at"
+    DOT3AT = "802.3at"
+    UPOE = "upoe"
+
+
+class PoEPriority(enum.Enum):
+    """Which ports keep their power when the switch runs short of it."""
+
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+    CRITICAL = "critical"
+
+
+class PoELimitType(enum.Enum):
+    """Where a port's power limit comes from.
+
+    ``CLASS`` is the powered device's own class (wire word ``Dot3AF``, which the
+    web pages display as ``Class``); ``USER`` is the configured ``power_limit_mw``.
+    """
+
+    NONE = "none"
+    CLASS = "class"
+    USER = "user"
+
+
+class PoEDetectionType(enum.Enum):
+    """How a PSE port looks for a powered device.
+
+    These are the words the web pages carry. Each page displays shorter ones of
+    its own: "IEEE 802" or "ieee" for ``DOT3AF_4POINT``, for example.
+    """
+
+    NONE = "none"
+    LEGACY_ONLY = "legacy only"
+    DOT3AF_4POINT = "802.3af 4point only"
+    DOT3AF_4POINT_LEGACY = "802.3af 4point and legacy"
+    DOT3AF_2POINT = "802.3af 2point only"
+    DOT3AF_2POINT_LEGACY = "802.3af 2point and legacy"
+
+
+class PoEClass(enum.Enum):
+    """The IEEE 802.3 class of the attached powered device.
+
+    ``UNKNOWN`` is the switch's own answer for a port with no classified device.
+    It is not the same as ``None``, which means the backend carries no class.
+    """
+
+    CLASS0 = "0"
+    CLASS1 = "1"
+    CLASS2 = "2"
+    CLASS3 = "3"
+    CLASS4 = "4"
+    UNKNOWN = "unknown"
+
+
+_E = TypeVar("_E", bound=enum.Enum)
+
+
+def poe_word(kind: type[_E], text: str) -> _E | str | None:
+    """A switch's own word for a PoE setting, as ``kind`` where it is a known one.
+
+    An empty cell is ``None``. A word ``kind`` does not list comes back as the
+    switch spelled it, so it is neither lost nor given a guessed meaning.
+    """
+    word = text.strip()
+    if not word:
+        return None
+    try:
+        return kind(word.lower())
+    except ValueError:
+        return word
 
 
 class VlanMode(enum.Enum):
@@ -142,10 +226,60 @@ class PoEStatus:
     admin_enabled: bool
     detect: PoEDetect
     power_mw: int | None
+    #: Every field below is ``None`` when this backend's answer does not carry it.
+    #: A ``str`` is the switch's own word where no capture proves its meaning,
+    #: such as the GSM7252PS's ``"Disable"`` for its high power mode, or an SNMP
+    #: priority number that no capture ties to a name.
+    power_mode: PoEPowerMode | str | None = None
+    priority: PoEPriority | str | None = None
+    limit_type: PoELimitType | str | None = None
+    #: The configured limit.
+    power_limit_mw: int | None = None
+    #: The most the port can deliver, as the switch reports it.
+    max_power_mw: int | None = None
+    detection_type: PoEDetectionType | str | None = None
+    #: Read this only while ``delivering``: the GS728TPP reports class 0 on an
+    #: idle port, where the FASTPATH switches report unknown.
+    pd_class: PoEClass | str | None = None
 
     @property
     def delivering(self) -> bool:
         return self.detect is PoEDetect.DELIVERING
+
+
+class PoESupplyStatus(enum.Enum):
+    """The state of a group's power supply, as RFC 3621 names it.
+
+    Only ``ON`` has been seen on a real switch.
+    """
+
+    ON = "on"
+    OFF = "off"
+    FAULTY = "faulty"
+
+
+@dataclass(frozen=True)
+class PoEBudget:
+    """How much PoE power one PSE group can supply, and how much it is supplying.
+
+    A PSE group is one power source with its ports: one per switch on every model
+    measured. A field is ``None`` when this backend, or the switch, does not say.
+    Check ``power_unit_confirmed`` before relying on the two powers.
+    """
+
+    group: int
+    #: The most the group can supply. ``None`` for the S3300 over SNMP, where it
+    #: answers 0; its CLI and web page do say.
+    nominal_mw: int | None
+    #: What the switch says it is supplying now. The M4300-16X and GS728TPP count it in
+    #: whole watts, the others in steps of 100 mW.
+    consumed_mw: int | None
+    oper_status: PoESupplyStatus | None
+    #: The share of the budget, in percent, above which the switch raises an alarm.
+    threshold_percent: int | None
+    #: ``False`` when the switch gives bare numbers and their unit is an inference, not
+    #: a measurement, so both powers could be wrong by a factor. Only the GS728TPP.
+    power_unit_confirmed: bool = True
 
 
 def poe_cycle_complete(before: PoEStatus | None, now: PoEStatus | None) -> bool:

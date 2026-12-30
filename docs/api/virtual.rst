@@ -33,6 +33,12 @@ Protocol faces
 
 .. automodule:: netgear_switch.virtual.faces.cli
 
+.. automodule:: netgear_switch.virtual.faces.cli_shell
+
+.. automodule:: netgear_switch.virtual.faces.telnet
+
+.. automodule:: netgear_switch.virtual.faces.ssh
+
 .. automodule:: netgear_switch.virtual.cli_fastpath
 
 Web-UI renderers

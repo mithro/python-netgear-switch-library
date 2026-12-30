@@ -34,5 +34,12 @@ def test_dev_group_has_type_and_cov_tools():
     assert "pytest-cov" in dev
 
 
+def test_ci_runs_every_mcp_test_file_on_both_sdk_versions():
+    # test_mcp_event_log.py was left out, and failed on SDK 2 unnoticed.
+    ci = Path(".github/workflows/deb.yml").read_text()
+    for sdk in ("mcp>=1.2,<2", "mcp>=2,<3"):
+        assert f"uv run --with '{sdk}' pytest --no-cov tests/test_mcp*.py\n" in ci
+
+
 def test_protocols_snmp_package_importable():
     import netgear_switch.protocols.snmp  # noqa: F401

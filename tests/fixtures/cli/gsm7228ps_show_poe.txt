@@ -1,0 +1,11 @@
+Unit......................................... 1
+
+Firmware Version............................... 1.8.0.5
+PSE Main Operational Status.................... ON
+Total Power (Main AC).......................... 390.0 Watts
+Power Source................................... Main AC
+Threshold Power................................ 370.5 Watts
+Total Power Consumed........................... 128.2 Watts
+Usage Threshold................................ 95
+Power Management Mode.......................... Dynamic
+Traps.......................................... Enable

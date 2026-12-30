@@ -549,7 +549,6 @@ addition next to `_xui_poe_admin`, the `_CSRF_HTTP_WRITES` entry comes out of
 passing — at which point HTTP VLAN creation works on all four FASTPATH models
 and the support table can say so truthfully.
 
-
 ### CORRECTION (2026-12-30): what the captures do and do not prove
 
 Re-read from the committed files only; no switch was contacted. Three statements
@@ -666,8 +665,11 @@ forms, and the reply with most rows left out, are in
 * The new VLAN is the last row, 102 of 0 to 102, with type `Static`. Its id was the
   highest, so this does not show whether the table is sorted.
 * In SNMP it has no egress or forbidden port, and every port and LAG in the untagged
-  set. Nothing else changed: other VLANs, PVIDs, port admin state, descriptions and
-  PoE. After the delete everything equalled the start. Nothing was saved.
+  set. The rest of what was compared did not change: other VLANs, PVIDs, port admin
+  state, descriptions and PoE admin state. After the delete all of it equalled the start.
+  No save was issued. Whether this firmware saves by itself at a web login is not
+  known: its buffered log has no entry for the time of the run, and it has no
+  `show startup-config`.
 * The writes took 11.2 s and 17.3 s (sync), 17.8 s and 8.5 s (async), each with a
   read of the page before and after; the first of each pair also logged in. The
   requests were not timed one by one, so one could have come close to the client's
@@ -751,3 +753,23 @@ Still needed, all read-only GETs with a login:
 cell. This submit code, read on gsm7252ps, suggests ADD, status `"Add"`, and no
 blank cells. **Nobody has tried it**, on a switch or in the emulator, and the
 syslog code is unchanged.
+
+## PoE power budget — readers run live, 2026-12-30
+
+`get_poe_budget` on the switches, at about 16:22 +10:30. Values in mW; each reading is
+from its own moment, so they differ a little.
+
+| Switch | Backend | In use | Available |
+|---|---|---|---|
+| GSM7252PS (10.1.5.23) | HTTP, two reads | 37800, 38000 | 384000 |
+| GSM7252PS (10.1.5.23) | CLI | 38300 | 384000 |
+| GSM7252PS (10.1.5.23) | SNMP | 38300 | 384000 |
+| S3300 (10.1.5.11) | HTTP, two reads | 127300, 128100 | 390000 |
+| S3300 (10.1.5.11) | SNMP | 125800 | it answers 0 |
+
+That CLI read ran as `show poe` alone. The check of its units against
+`show poe port info all` was added afterwards, and the CLI reader was run again with
+it on both switches at about 16:32: 39300 of 384000 on the GSM7252PS over SSH, and
+128700 of 390000 on the S3300 over telnet, there with PR #38's telnet client.
+
+No stack has been read on any backend.

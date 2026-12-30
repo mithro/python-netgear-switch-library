@@ -14,7 +14,10 @@ reports ``admin_enabled=True``, ``name=None``), so port equality is on
 (neither backend's VLAN name is compared -- both are ``None`` here anyway).
 A real HTTP<->NSDP diff against live hardware is the same comparison run against
 ``10.1.5.25``; it is not a CI test because that switch rate-limits NSDP hard
-(see the live-hardware memory notes)."""
+(see the live-hardware memory notes).
+
+The PoE configuration fields are compared in ``test_poe_config.py``, over every
+backend of every PSE model."""
 
 from __future__ import annotations
 
@@ -349,9 +352,13 @@ def test_m4300_mock_enforces_referer_csrf_guard() -> None:
     try:
         base = f"http://127.0.0.1:{sw.http_port}"
         assert httpx.get(f"{base}/v1/portsConfiguration.html").status_code == 403
-        ok = httpx.get(
-            f"{base}/v1/portsConfiguration.html", headers={"Referer": f"{base}/"}
-        )
+        spec = http_spec(get_model("m4300-24x"))
+        with httpx.Client(headers={"Referer": f"{base}/"}) as ui:
+            ui.post(
+                f"{base}{spec.login_post_path}",
+                data={"uname": spec.username, "pwd": sw.http_password},
+            )
+            ok = ui.get(f"{base}/v1/portsConfiguration.html")
         assert ok.status_code == 200
     finally:
         sw.stop()

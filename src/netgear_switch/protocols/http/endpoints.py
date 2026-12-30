@@ -37,8 +37,9 @@ flows are grounded in captured prior art or still
   got 404s and WRONGLY concluded "NSDP-only" -- the real URLs
   (``port_settings``/``vlan_pvidsetting``/``Cf8021q``/``vlanMembership``) live
   only as JS string literals and were found live 2026-07-21. ``poe_*`` stay
-  ``None`` (this model genuinely has no PoE, confirmed 404), as do
-  ``reboot_path``/``logout_path`` (never captured, not guessed).
+  ``None`` (this model genuinely has no PoE, confirmed 404).
+  ``reboot_path`` and ``logout_path`` were found live 2026-07-31, among the
+  firmware's own page literals; the logout page really ends the session.
   The per-VLAN membership select was WRONG until 2026-10-14 (issue #16): it
   posted ``vlanIdSel`` = the requested VLAN, which on firmware 1.0.2.8 is the
   page's Apply and is answered with a 0-byte body. All twelve VLANs' pages are
@@ -323,11 +324,11 @@ class HttpModelSpec:
     # -- used for BOTH reads (``submt=0``, the VLAN <select>'s own onChange path)
     # and applies (``submt=16``). See ``parse.parse_fastpath_membership``.
     vlan_membership_post_path: str | None = None
-    # The page that creates and deletes VLANs, for a FASTPATH model where those
-    # requests are established from captures. ``vlan_config_path`` is the READ
-    # page there (``vlanStatus.html``), whose only button is Refresh. ``None`` on
-    # a FASTPATH model means the request is not established; see
-    # ``http_write.FASTPATH_VLAN_WRITE_MISSING``.
+    # The page that creates and deletes VLANs, for a model without a CSRF token
+    # where those requests are established from its own page and scripts. On a
+    # FASTPATH model ``vlan_config_path`` is only the READ page (``vlanStatus.html``,
+    # whose only button is Refresh). ``None`` on a model without a token means the
+    # request is not established; see ``http_write.FASTPATH_VLAN_WRITE_MISSING``.
     vlan_rows_path: str | None = None
     # What the buttons of that page send on this model. Set with the path.
     vlan_rows_layout: XuiVlanLayout | None = None
@@ -378,6 +379,71 @@ class HttpModelSpec:
     https_service_path: str | None = None
     ssh_service_path: str | None = None
     telnet_service_path: str | None = None
+    # The page with the PoE power budget. None where it is not captured.
+    poe_budget_path: str | None = None
+    # Words the PoE page's own script displays differently, for a page that keeps
+    # that table in a separate file: {(column, carried word): displayed word}.
+    poe_labels: Mapping[tuple[str, str], str] = dataclasses.field(
+        default_factory=lambda: MappingProxyType({})
+    )
+    # The PoE page's column headings, {column: heading}, for a page whose cells are
+    # found by column number. ``parse.parse_xe_poe`` refuses any other heading.
+    poe_headers: Mapping[str, str] = dataclasses.field(
+        default_factory=lambda: MappingProxyType({})
+    )
+
+
+# The headings of the columns ``parse.parse_xe_poe`` reads, from
+# tests/fixtures/http/*_poeInterfaceConfiguration.html. "Ouput" is the switch's
+# own spelling. The M4300's is from the m4300-16x; the m4300-24x has no PoE.
+_GSM7252PS_POE_HEADERS = MappingProxyType(
+    {
+        "1_2_1": "Port",
+        "1_2_2": "Admin Mode",
+        "1_2_4": "Max Power (mW)",
+        "1_2_5": "Port Priority",
+        "1_2_6": "High Power Mode",
+        "1_2_7": "Power Limit Type",
+        "1_2_8": "Power Limit (mW)",
+        "1_2_9": "Detection Type",
+        "1_2_12": "Class",
+        "1_2_15": "Ouput Power (mW)",
+        "1_2_17": "Status",
+    }
+)
+_GSM7228PS_POE_HEADERS = MappingProxyType(
+    {
+        "1_2_1": "Port",
+        "1_2_2": "Port Power",
+        "1_2_4": "Max Power (mW)",
+        "1_2_5": "Port Priority",
+        "1_2_6": "Power Mode",
+        "1_2_7": "Power Limit Type",
+        "1_2_8": "Power Limit (mW)",
+        "1_2_9": "Detection Type",
+        "1_2_12": "Class",
+        "1_2_15": "Output Power (mW)",
+        "1_2_17": "Status",
+    }
+)
+_M4300_16X_POE_HEADERS = MappingProxyType(
+    dict(_GSM7228PS_POE_HEADERS)
+    | {
+        "1_2_4": "Max Power (W)",
+        "1_2_8": "Power Limit (W)",
+        "1_2_15": "Output Power (W)",
+    }
+)
+
+
+# From /scripts/_xe_poeInterfaceConfiguration.js, read 2026-12-30 from 10.1.5.22
+# (gsm7252ps) and 10.1.5.11 (gsm7228ps) and kept in tests/fixtures/http. The
+# gsm7252ps script has no label for the mode "Disable", so that word stays as it
+# is there. The M4300 page carries its table itself.
+_GSM7252PS_POE_LABELS = MappingProxyType({("1_2_7", "Dot3AF"): "Class"})
+_GSM7228PS_POE_LABELS = MappingProxyType(
+    {("1_2_6", "Disable"): "802.3af", ("1_2_7", "Dot3AF"): "Class"}
+)
 
 
 # The managed (FASTPATH/Cheetah) "VLAN Membership" page, shared by every managed
@@ -475,6 +541,9 @@ _M4300_SERVICE_PAGES = tuple(f"/v1{p}" for p in _FASTPATH_SERVICE_PAGES)
 
 _FASTPATH_PORT_CONFIG = "/portsConfiguration.html"
 _FASTPATH_POE_CONFIG = "/poeInterfaceConfiguration.html"
+# Captured on 2026-12-30 from a GSM7252PS (10.1.5.23) and an S3300 (10.1.5.11), as
+# tests/fixtures/http/gsm72*_poeConfiguration.html.
+_GSM72XX_POE_BUDGET = "/poeConfiguration.html"
 _GSM72XX_MGMT_IP = "/ipConfiguration.html"
 _M4300_MGMT_IP = "/v1/mgmtVlanIpv4Configuration.html"
 
@@ -531,7 +600,8 @@ _GS305EP = HttpModelSpec(
 # vlan_pvidsetting.html, VLAN list=Cf8021q.html (Advanced 802.1Q), VLAN
 # membership=vlanMembership.html (same `hiddenMem`/VLAN_ID scheme as gs305ep).
 # poe_*_path stay None -- gs110emx genuinely has NO PoE (confirmed 404).
-# reboot_path/logout_path were never captured and stay None rather than guessed.
+# reboot_path=sys_reload.html and logout_path=logout.html came from the same page
+# literals (2026-07-31); fetching the logout page ends the session.
 #
 # reads_verified=True covers ports/stats/PVIDs/VLANs/mgmt-IP. Caveat: within
 # sysInfo.html, only the STATIC-IP case was directly observed; parse_sysinfo's
@@ -589,6 +659,11 @@ _GS110EMX = HttpModelSpec(
     poe_config_path=None,
     poe_status_path=None,  # confirmed 404 -- no PoE on this model
     vlan_config_path="/iss/specific/Cf8021q.html",
+    # The same page creates and deletes VLANs. What it submits was recorded from
+    # the page and the switch's own scripts in a browser
+    # (tests/browser_gs110emx_vlan_forms.py); it has never been sent to a real
+    # switch, so ``vlan_rows_verified`` stays False.
+    vlan_rows_path="/iss/specific/Cf8021q.html",
     vlan_membership_path="/iss/specific/vlanMembership.html",
     pvid_path="/iss/specific/vlan_pvidsetting.html",
     # LIVE-DISCOVERED 2026-07-31 on 10.1.5.25, the same way the FASTPATH VLAN
@@ -664,6 +739,9 @@ _GSM7228PS = HttpModelSpec(
     mac_table_path="/basicAddressTable.html",
     lldp_path="/lldpRemoteInventory.html",
     poe_config_path="/poeInterfaceConfiguration.html",
+    poe_labels=_GSM7228PS_POE_LABELS,
+    poe_headers=_GSM7228PS_POE_HEADERS,
+    poe_budget_path=_GSM72XX_POE_BUDGET,
     poe_status_path="/poeInterfaceConfiguration.html",
     vlan_config_path="/vlanStatus.html",
     # Captured 2026-12-30 from 10.1.5.11 as
@@ -893,6 +971,7 @@ _M4300_16X = dataclasses.replace(
     # to the gsm7252ps XE page, so _parse_poe routes the M4300 dialect through
     # parse_xe_poe (16 PSE rows, live-verified == pethPsePortTable).
     poe_status_path=f"/v1{_FASTPATH_POE_CONFIG}",
+    poe_headers=_M4300_16X_POE_HEADERS,
     # Same page, and it WRITES: live-proven 2026-07-30 on 10.1.5.20:49152 by
     # setting port 1/0/15's Port Priority Low -> High -> Low through this form
     # and reading each change back (err_flag=0 both times).
@@ -977,6 +1056,9 @@ _GSM7252PS = HttpModelSpec(
     # switch's own portsConfiguration page: only this page needs the scope field.
     # See ``XuiListPage.nav`` / ``forms.xui_row_apply_form``.
     poe_config_path=_FASTPATH_POE_CONFIG,
+    poe_labels=_GSM7252PS_POE_LABELS,
+    poe_headers=_GSM7252PS_POE_HEADERS,
+    poe_budget_path=_GSM72XX_POE_BUDGET,
     poe_status_path=_FASTPATH_POE_CONFIG,
     vlan_config_path="/vlanStatus.html",
     # LIVE-DISCOVERED 2026-07-30 on the real GSM7252PS (10.1.5.22) -- see

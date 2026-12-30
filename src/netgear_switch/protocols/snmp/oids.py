@@ -132,9 +132,9 @@ ENT_CLASS_POWER_SUPPLY = 6
 ENT_CLASS_FAN = 7
 # columns 5=chassis,7=portId,8=portDesc,9=sysName
 LLDP_REM_TABLE = "1.0.8802.1.1.2.1.4.1"
-# RFC3621; col3=admin, col6=detect
+# RFC3621; col3=admin, col6=detect, col7=priority, col10=class
 PETH_PSE_PORT_TABLE = "1.3.6.1.2.1.105.1.1.1"
-# The only two columns parse_poe honours. Reading them as two column-scoped
+# The two columns that say what a port is doing. Reading them as two column-scoped
 # walks instead of one whole-table walk is not a micro-optimisation on real
 # hardware: the GS728TPP's PoE MIB answers at roughly 0.35s per varbind (its
 # ifTable manages 69 rows in 1.5s), so the 288-row table walk takes 102s while
@@ -146,6 +146,18 @@ PETH_PSE_PORT_TABLE = "1.3.6.1.2.1.105.1.1.1"
 # table -- fetching fewer varbinds is the only safe speed-up.)
 PETH_PSE_PORT_ADMIN = PETH_PSE_PORT_TABLE + ".3"  # pethPsePortAdminEnable
 PETH_PSE_PORT_DETECT = PETH_PSE_PORT_TABLE + ".6"  # pethPsePortDetectionStatus
+# How the port is configured, and what is attached. Only get_poe reads these: a
+# write verifies against the two columns above, so it does not pay for them.
+PETH_PSE_PORT_PRIORITY = PETH_PSE_PORT_TABLE + ".7"  # pethPsePortPowerPriority
+PETH_PSE_PORT_CLASS = PETH_PSE_PORT_TABLE + ".10"  # pethPsePortPowerClassifications
+# RFC3621 pethMainPseTable, indexed by PSE group: 2=power, 3=oper status,
+# 4=consumption, 5=usage threshold in percent. The unit of 2 and 4 differs between
+# switches: see SwitchModel.snmp_poe_budget.
+PETH_MAIN_PSE_TABLE = "1.3.6.1.2.1.105.1.3.1.1"
+PETH_MAIN_PSE_POWER = PETH_MAIN_PSE_TABLE + ".2"
+PETH_MAIN_PSE_OPER_STATUS = PETH_MAIN_PSE_TABLE + ".3"
+PETH_MAIN_PSE_CONSUMPTION = PETH_MAIN_PSE_TABLE + ".4"
+PETH_MAIN_PSE_THRESHOLD = PETH_MAIN_PSE_TABLE + ".5"
 # ipAddrTable (snmp_common.py:36 base .4.20)
 IP_ADENT_ADDR = "1.3.6.1.2.1.4.20.1.1"
 IP_ADENT_IFINDEX = "1.3.6.1.2.1.4.20.1.2"
@@ -258,12 +270,13 @@ def unimplemented_roots(model: SwitchModel) -> list[str]:
 
     Real Netgear firmware only instantiates a MIB module when the underlying
     hardware capability actually exists: the RFC3621 PoE MIB
-    (``PETH_PSE_PORT_TABLE``) -- and Netgear's own vendor PoE-power column --
-    is entirely ABSENT, not merely empty, on a non-PoE model such as the
-    M4300-24X. Verified live: a GETNEXT/bulkwalk of the PoE MIB root on that
-    switch answers a single ``noSuchObject``, never silently falls through to
-    whatever unrelated OID happens to sort next (see ``is_oid_implemented``
-    and ``virtual/faces/mibview.py``). Every other MIB group this library
+    (``PETH_PSE_PORT_TABLE``, ``PETH_MAIN_PSE_TABLE``) -- and Netgear's own
+    vendor PoE-power column -- is entirely ABSENT, not merely empty, on a
+    non-PoE model such as the M4300-24X. Verified live: a GETNEXT/bulkwalk of
+    the PoE MIB root on that switch answers a single ``noSuchObject``, never
+    silently falls through to whatever unrelated OID happens to sort next (see
+    ``is_oid_implemented`` and ``virtual/faces/mibview.py``). Every other MIB
+    group this library
     reads (system/if/ifX/BRIDGE/Q-BRIDGE/IP/LLDP) is implemented by every
     currently-registered SNMP-backend model, so only the PoE-gated roots are
     tracked here; extend this list if a future model is found to lack some
@@ -271,7 +284,7 @@ def unimplemented_roots(model: SwitchModel) -> list[str]:
     """
     if model.poe_port_count > 0:
         return []
-    roots = [PETH_PSE_PORT_TABLE]
+    roots = [PETH_PSE_PORT_TABLE, PETH_MAIN_PSE_TABLE]
     if model.snmp_vendor_base is not None:
         roots.append(vendor_oids(model).poe_power_mw)
     return roots

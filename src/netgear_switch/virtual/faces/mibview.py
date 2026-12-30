@@ -34,17 +34,21 @@ class StateMibView:
             for oid, (snmp_type, value) in self._state.oid_map().items()
         ]
         entries.sort(key=lambda e: e[0])
-        self._entries = entries
-        self._oids = [e[0] for e in entries]  # parallel key list for bisect
+        # One assignment, because a CLI session rebuilds this view from its own
+        # thread while the SNMP agent reads it: a lookup must never pair the key
+        # list of one version with the entries of another. The second list holds
+        # the keys, in the same order, for bisect.
+        self._table = (entries, [e[0] for e in entries])
 
     def get(self, oid: tuple[int, ...]) -> _Entry | None:
         # Callers MUST check `is_implemented(oid)` first (see faces/snmp.py):
         # this flat bisect has no notion of "this whole subtree is not
         # registered on this model" -- a None here means only "no instance at
         # this exact OID within an implemented subtree" (-> NoSuchInstance).
-        i = bisect.bisect_left(self._oids, oid)
-        if i < len(self._oids) and self._oids[i] == oid:
-            return self._entries[i]
+        entries, oids = self._table
+        i = bisect.bisect_left(oids, oid)
+        if i < len(oids) and oids[i] == oid:
+            return entries[i]
         return None  # caller maps None -> NoSuchInstance
 
     def get_next(self, oid: tuple[int, ...]) -> _Entry | None:
@@ -53,9 +57,10 @@ class StateMibView:
         # a completely unrelated (but implemented) subtree when `oid` itself
         # is under an unregistered one.
         # bisect_right -> index of the first OID strictly greater than `oid`.
-        i = bisect.bisect_right(self._oids, oid)
-        if i < len(self._oids):
-            return self._entries[i]
+        entries, oids = self._table
+        i = bisect.bisect_right(oids, oid)
+        if i < len(oids):
+            return entries[i]
         return None  # caller maps None -> endOfMibView
 
     def rebuild(self) -> None:

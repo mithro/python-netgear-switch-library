@@ -425,6 +425,76 @@ class PoeSim:
     # passing by accident; SNMP's pethPsePortAdminEnable has no such lag and is
     # deliberately unaffected.
     cli_status_lag_reads: int = 0
+    # Configuration, in the words the switch's own page CARRIES (not the ones it
+    # displays, nor the library's): "Dot3AF", not "Class". ``None`` is "never
+    # captured", and a face that would print it prints an empty cell.
+    high_power: bool | None = None
+    max_power_mw: int | None = None
+    priority: str | None = None
+    power_mode: str | None = None
+    limit_type: str | None = None
+    limit_mw: int | None = None
+    detection_type: str | None = None
+    # pethPsePortPowerPriority as the agent answers it, measured apart from the
+    # web page's word: 4 on the FASTPATH switches, 3 on the GS728TPP, both "Low".
+    snmp_priority: int | None = None
+    # Class of the device on this port, whether or not it is powered now.
+    device_class: int | None = None
+
+    @property
+    def shown_power_mw(self) -> int:
+        """The power the switch reports now, 0 on a port whose PoE is turned off.
+
+        Measured over SNMP on a gsm7252ps (10.1.5.23, ports 12 and 16, 2026-12-30):
+        the row is there and holds 0. The other models and faces are taken to do the
+        same, since such a port gives no power. ``power_mw`` keeps what the attached
+        device draws, for when the port is turned on again.
+        """
+        return self.power_mw if self.admin else 0
+
+    @property
+    def shown_class(self) -> int | None:
+        """The class the switch reports now. Only a port delivering power has one.
+
+        Every idle row of the three FASTPATH captures reads "Unknown", and every
+        delivering row a class (tests/fixtures/{http,cli}). Over SNMP the same: 65
+        of 65 delivering ports had a class row, 2026-12-30. So a delivering port
+        whose device's class was never captured must answer something: class 0,
+        which is this fake's stand-in and not a measurement.
+        """
+        if self.detect != 3:
+            return None
+        return 0 if self.device_class is None else self.device_class
+
+
+@dataclass
+class MainPseSim:
+    """One row of pethMainPseTable, in the numbers the switch itself answers.
+
+    The CLI and the web page have their own, in ``PoeBudgetPageSim``: a switch does
+    not say the same thing everywhere. ``None`` is a column with no row.
+
+    The unit of the two powers differs between switches, and is not converted here.
+    Nothing changes these when a port's PoE is written: how a switch's reading follows
+    such a write is not measured.
+    """
+
+    threshold: int
+    power: int | None = None
+    oper_status: int | None = None
+    consumption: int | None = None
+    #: Column 6, a Netgear addition to the standard table.
+    firmware: str | None = None
+
+
+@dataclass
+class PoeBudgetPageSim:
+    """What ``show poe`` and poeConfiguration.html said, word for word."""
+
+    #: The label and value pairs after the ``Unit`` line.
+    cli: tuple[tuple[str, str], ...]
+    #: Cell number -> value.
+    web: dict[str, str]
 
 
 @dataclass
@@ -508,6 +578,25 @@ class ScpCertDeploy:
     saved: bool = False
 
 
+#: Fields of VirtualSwitchState that are configuration as a whole. ``ports`` and
+#: ``poe`` mix it with status, see ``_running_config``.
+_CONFIG_FIELDS = (
+    "vlans",
+    "pvids",
+    "mgmt",
+    "hostname",
+    "syslog",
+    "users",
+    "services",
+    "switchport_mode",
+    "switchport_access_vlan",
+    "switchport_native_vlan",
+    "switchport_allowed_vlans",
+    "switchport_general_untagged",
+    "switchport_general_tagged",
+)
+
+
 @dataclass
 class VirtualSwitchState:
     """The one authoritative virtual-switch device state.
@@ -520,7 +609,14 @@ class VirtualSwitchState:
     ports: dict[int, PortSim] = field(default_factory=dict)
     vlans: dict[int, VlanSim] = field(default_factory=dict)
     pvids: dict[int, int] = field(default_factory=dict)
+    #: The GS110EMX web UI's "Advanced 802.1Q VLAN" radio button. Only that page
+    #: reads or sets it.
+    advanced_dot1q: bool = True
     poe: dict[int, PoeSim] = field(default_factory=dict)
+    #: PSE group -> its power budget row.
+    main_pse: dict[int, MainPseSim] = field(default_factory=dict)
+    #: ``None`` where neither is captured: the CLI and web faces then do not serve it.
+    poe_budget_page: PoeBudgetPageSim | None = None
     # SNMP box sensors (the vendor box_fan/box_psu_power/box_temp columns
     # projected by oid_map()). This is the SNMP FACE's sensor set.
     sensors: list[SensorSim] = field(default_factory=list)
@@ -548,6 +644,12 @@ class VirtualSwitchState:
     serial: str = ""
     firmware: str = ""
     hostname: str = ""
+    #: The name the CLI prints between the brackets of its prompt. NOT
+    #: ``hostname``: on the S3300 (10.1.5.11, 2026-07-30) the prompt read
+    #: "(manage-sw-netgear-s3300-1) >" while sysName was "sw-netgear-s3300-1".
+    #: Whether a ``hostname`` write changes the prompt was never measured, so it
+    #: does not here. Each seed says where its value comes from.
+    cli_prompt_name: str = ""
     #: Remote-logging state. Only meaningful for a model with a vendor subtree;
     #: oid_map() projects it under <vendor base>.14 for those models only, which
     #: is what makes gs728tpp (no vendor OIDs) correctly unable to answer.
@@ -603,6 +705,14 @@ class VirtualSwitchState:
     nsdp_broadcast_filtering: bool | None = None
     # Loop detection (NSDP tag 0x9000): None = unseeded.
     nsdp_loop_detection: bool | None = None
+    # How many web-UI sessions a token-session (GS110EMX) face holds at
+    # once before it refuses a login. MEASURED 2026-10-14 on gs110emx1
+    # (10.1.5.25, firmware 1.0.2.8): one client logged in FIVE times and its
+    # sixth login was refused. Other clients share that table and could not
+    # be ruled out at that moment (an hour earlier a second login was
+    # refused, with others evidently holding four), so five is the most
+    # ever seen held, not a proven ceiling.
+    http_max_sessions: int = 5
     # Fixed seed MAC for device identity: the NSDP identity TLV (Tag.MAC /
     # server_mac) AND the SNMP dot1dBaseBridgeAddress scalar (see oid_map())
     # both project this same value -- on real hardware they're the same
@@ -636,6 +746,12 @@ class VirtualSwitchState:
     # restart, letting a test prove the right command was issued. Not part of any
     # SNMP/NSDP/HTTP projection.
     reboots: int = 0
+    # The configuration as last saved, i.e. what a reboot would bring back. This is
+    # the mock's bookkeeping and not part of what the switch is, so it does not
+    # count in ``==``. None = this model has no save step here, see mark_saved().
+    saved_config: dict[str, object] | None = field(
+        default=None, compare=False, repr=False
+    )
     # dot1dBaseBridgeAddress wire quirk: VERIFIED on the real M4300-24X (see
     # protocols/snmp/parse.py::_mac_from_ascii_text) -- that firmware answers
     # this scalar as a 17-character ASCII colon-hex STRING ("XX:XX:..:XX")
@@ -1085,10 +1201,43 @@ class VirtualSwitchState:
                 "1" if psim.admin else "2",
             )
             m[f"{oids.PETH_PSE_PORT_TABLE}.6.1.{port}"] = ("INTEGER", str(psim.detect))
+            if psim.snmp_priority is not None:
+                m[f"{oids.PETH_PSE_PORT_PRIORITY}.1.{port}"] = (
+                    "INTEGER",
+                    str(psim.snmp_priority),
+                )
+            # A FASTPATH agent has no class row for a port with no classified
+            # device; the GS728TPP answers 1 (class 0) there instead. Both from
+            # tests/fixtures/snmp/*_poe.txt, 2026-12-30.
+            pd_class = psim.shown_class
+            if pd_class is None and v is None:
+                pd_class = 0
+            if pd_class is not None:
+                m[f"{oids.PETH_PSE_PORT_CLASS}.1.{port}"] = (
+                    "INTEGER",
+                    str(pd_class + 1),
+                )
             # Per-port delivered-power (mW) is a Netgear VENDOR column; a model
             # with no vendor subtree (gs728tpp) exposes no such column at all.
             if v is not None:
-                m[f"{v.poe_power_mw}.1.{port}"] = ("Gauge32", str(psim.power_mw))
+                m[f"{v.poe_power_mw}.1.{port}"] = (
+                    "Gauge32",
+                    str(psim.shown_power_mw),
+                )
+
+        for group, pse in self.main_pse.items():
+            for column, snmp_type, cell in (
+                (2, "Gauge32", pse.power),
+                (3, "INTEGER", pse.oper_status),
+                (4, "Gauge32", pse.consumption),
+                (5, "INTEGER", pse.threshold),
+                (6, "OCTETSTR", pse.firmware),
+            ):
+                if cell is not None:
+                    m[f"{oids.PETH_MAIN_PSE_TABLE}.{column}.{group}"] = (
+                        snmp_type,
+                        str(cell),
+                    )
 
         # Vendor box sensors (fan RPM / PSU watts / temperature) -- only for a
         # model with a vendor subtree. Empty ``sensors`` on a no-vendor model.
@@ -1151,6 +1300,51 @@ class VirtualSwitchState:
             )
 
         return m
+
+    def _running_config(self) -> dict[str, object]:
+        """A copy of what the user configures: no counters, link states, learned
+        addresses or measurements, which change without anybody writing."""
+        now = copy.deepcopy(self)
+        if now._switchport_model:
+            for port in now.ports:
+                # Filled in by the first READ of a port, which is not a change.
+                now._switchport_defaults(port)
+        status = {"link", "speed"}
+        config: dict[str, object] = {
+            "ports": {
+                port: {
+                    name: value
+                    for name, value in vars(sim).items()
+                    if name not in status and not name.startswith(("rx_", "tx_"))
+                }
+                for port, sim in now.ports.items()
+            },
+            "poe": {port: sim.admin for port, sim in now.poe.items()},
+        }
+        for name in _CONFIG_FIELDS:
+            config[name] = getattr(now, name)
+        return config
+
+    def mark_saved(self) -> None:
+        """Save the running configuration.
+
+        Called at the start only for a model with a FASTPATH CLI, whose ``write
+        memory`` is what makes saving a step of its own. The Plus models are ASSUMED
+        to keep every change at once: they have no such command, and no capture
+        shows an unsaved state. For the models with SNMP alone, and the GS728TPP,
+        nothing here asks.
+        """
+        self.saved_config = self._running_config()
+
+    @property
+    def unsaved_changes(self) -> bool:
+        """Whether the configuration differs from the saved one, whichever face
+        changed it. The CLI's ``reload`` asks about it (assumed, see
+        ``faces/cli_shell.py``)."""
+        return (
+            self.saved_config is not None
+            and self._running_config() != self.saved_config
+        )
 
     def snapshot(self) -> VirtualSwitchState:
         """Deep-copy this state, for atomic multi-varbind SET rollback.

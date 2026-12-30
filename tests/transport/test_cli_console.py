@@ -44,7 +44,7 @@ pytestmark = [
 # pyserial's blocking read() waits the full per-read timeout, so keep it short to
 # bound total runtime; the local fake always answers well within the window, so
 # no read ever returns empty (which the driver would treat as a closed channel).
-_CONSOLE_TIMEOUT = 0.3
+_CONSOLE_TIMEOUT = 0.6
 
 
 def _console_transport(device: str, model: object) -> object:

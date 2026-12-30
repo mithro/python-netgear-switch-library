@@ -1270,6 +1270,7 @@ ssh = [
 ]
 testing = [
     { name = "mcp" },
+    { name = "paramiko" },
     { name = "pysnmp" },
 ]
 
@@ -1292,6 +1293,7 @@ requires-dist = [
     { name = "mcp", marker = "extra == 'testing'", specifier = ">=1.2,<3" },
     { name = "paramiko", marker = "extra == 'docs'", specifier = ">=2.12,<3" },
     { name = "paramiko", marker = "extra == 'ssh'", specifier = ">=2.12,<3" },
+    { name = "paramiko", marker = "extra == 'testing'", specifier = ">=2.12,<5" },
     { name = "pyserial", marker = "extra == 'docs'", specifier = ">=3.5" },
     { name = "pyserial", marker = "extra == 'ssh'", specifier = ">=3.5" },
     { name = "pysnmp", marker = "extra == 'async'", specifier = ">=7.0" },

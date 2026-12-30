@@ -120,14 +120,25 @@ def apply_ports(state: VirtualSwitchState, form: dict[str, str]) -> str:
     )
 
 
+# The page's whole relabel table (m4300_16x_poeInterfaceConfiguration.html).
+_POE_RELABEL = {
+    ("1_2_6", "Disable"): "802.3af",
+    ("1_2_7", "Dot3AF"): "Class",
+    ("1_2_9", "802.3af 4point Only"): "IEEE 802",
+    ("1_2_9", "802.3af 4point and Legacy"): "auto",
+    ("1_2_9", "Legacy Only"): "pre-IEEE",
+}
+
+
 def render_poe(state: VirtualSwitchState, *, err_msg: str = "") -> str:
     """``/v1/poeInterfaceConfiguration.html`` (M4300-16X only; the 24X has no
     PoE and its spec leaves the path None).
 
     The cell grid is byte-identical to the gsm7252ps XE page, so that renderer
-    is reused -- but with THREE M4300-specific differences, each live-measured:
-    the power column is decimal watts, the row checkbox is ``gecb_1_2``, and the
-    reset button reads ``Power Cycle Port(s)`` rather than ``RESET``.
+    is reused -- but with FOUR M4300-specific differences, each from the device:
+    the power columns are decimal watts, the row checkbox is ``gecb_1_2``, the
+    reset button reads ``Power Cycle Port(s)`` rather than ``RESET``, and the
+    page relabels some of the words its cells carry.
     """
     from . import web_gsm7252ps as _xe
 
@@ -137,8 +148,10 @@ def render_poe(state: VirtualSwitchState, *, err_msg: str = "") -> str:
         err_msg=err_msg,
         iface=_iface,
         checkbox=_POE_CHECKBOX,
+        headings=_xe.poe_headings_one_line("W"),
         reset_label="Power Cycle Port(s)",
         path="/v1/poeInterfaceConfiguration.html",
+        relabel=_POE_RELABEL,
     )
 
 

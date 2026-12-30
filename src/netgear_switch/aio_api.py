@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from typing import TYPE_CHECKING, Any, TypeVar
 
@@ -16,6 +17,7 @@ from ._dispatch import (
     require_verified_vlan_write,
     resolve_backend,
 )
+from ._poe_budget import require_poe_budget
 from .errors import CredentialError, ProtectedPortError, UnsupportedCapabilityError
 from .http_read import AsyncHttpReader
 from .http_write import AsyncHttpWriter, _reject_known_unimplemented_cert_upload
@@ -25,6 +27,8 @@ from .nsdp_write import AsyncNsdpWriter
 from .registry import Backend
 from .snmp_read import AsyncSnmpReader, async_read_system_info
 from .snmp_write import AsyncSnmpWriter, PoeCycleTimeouts
+
+_log = logging.getLogger(__name__)
 
 _DEFAULT_POE_TIMEOUTS = PoeCycleTimeouts()
 
@@ -93,6 +97,7 @@ if TYPE_CHECKING:
         LLDPNeighbor,
         MacEntry,
         MgmtIpConfig,
+        PoEBudget,
         PoEStatus,
         PortSpeed,
         PortStats,
@@ -173,9 +178,9 @@ class AsyncSwitch:
         self._http_password = http_password
         self._http_password_resolver = http_password_resolver
         self._resolved_http_password: str | None | _Unset = _UNSET
-        # A self-built AsyncHttpClient is the ONLY backend that holds a
-        # persistent connection worth closing (SNMP/NSDP clients are built
-        # fresh per call and need no equivalent teardown). Tracked separately
+        # A self-built AsyncHttpClient is the ONLY session this facade can hold:
+        # SNMP and NSDP hold no connection, and the CLI transports (which do)
+        # are synchronous, so only SyncSwitch builds them. Tracked separately
         # from `_http_client` so `aclose()` only ever tears down a client THIS
         # facade built -- never one the caller injected and therefore owns.
         self._built_http_client: AsyncHttpClient | None = None
@@ -199,11 +204,23 @@ class AsyncSwitch:
         await self.aclose()
 
     async def aclose(self) -> None:
-        """Release the HTTP client THIS facade built (never one injected by
-        the caller). Safe to call even when no HTTP op was ever dispatched."""
-        if self._built_http_client is not None:
-            await self._built_http_client.aclose()
-            self._built_http_client = None
+        """Close the web-UI session THIS facade built (never one the caller
+        injected). Safe to call twice, or when nothing was ever opened; an op
+        after it opens a new session. Does not raise: a failure is logged with
+        the host and model -- see ``SyncSwitch.close``."""
+        session, self._built_http_client = self._built_http_client, None
+        if session is None:
+            return
+        try:
+            await session.aclose()
+        except Exception:
+            _log.warning(
+                "%s (%s): closing the %s failed",
+                self.host,
+                self.model.key,
+                type(session).__name__,
+                exc_info=True,
+            )
 
     @classmethod
     def from_config(
@@ -271,7 +288,11 @@ class AsyncSwitch:
         if backend is Backend.SNMP:
             client = self._snmp_client
             if client is None:
-                client = build_async_snmp_client(self.host, self._snmp_community)
+                client = build_async_snmp_client(
+                    self.host,
+                    self._snmp_community,
+                    timeout=self.model.snmp_async_timeout,
+                )
             reader = AsyncSnmpReader(client, self.model)
         elif backend is Backend.NSDP:
             nsdp = self._nsdp_client
@@ -288,7 +309,7 @@ class AsyncSwitch:
                 _LazyAsyncHttpSession(self._http_session), self.model
             )
         else:  # a CLI backend (SSH/telnet/console)
-            # All three CLI transports are synchronous (paramiko / telnetlib /
+            # All three CLI transports are synchronous (paramiko / a socket /
             # pyserial) and none has an async twin, so the async facade cannot
             # serve a CLI read without blocking the event loop. Refuse honestly
             # instead; SyncSwitch has the full CLI surface, and a caller who
@@ -317,7 +338,9 @@ class AsyncSwitch:
             client = self._snmp_write_client
             if client is None:
                 client = build_async_snmp_write_client(
-                    self.host, self._resolve_write_community()
+                    self.host,
+                    self._resolve_write_community(),
+                    timeout=self.model.snmp_async_timeout,
                 )
             writer = AsyncSnmpWriter(
                 client, self.model, protected_ports=self.protected_ports
@@ -351,7 +374,7 @@ class AsyncSwitch:
         else:  # a CLI backend (SSH/telnet/console)
             # A CLI VLAN write backend DOES exist (cli_write.CliWriter, wired
             # into SyncSwitch), but only synchronously: all three CLI transports
-            # (paramiko SSH, telnetlib, pyserial console) are blocking and have
+            # (paramiko SSH, telnet, pyserial console) are blocking and have
             # no async twin, so the async facade has no CLI backend at all --
             # exactly like async CLI reads and upload_certificate_scp. Honest
             # UnsupportedCapabilityError naming the real reason; SNMP remains the
@@ -450,6 +473,18 @@ class AsyncSwitch:
     async def get_poe(self, *, backend: Backend | None = None) -> list[PoEStatus]:
         return await self._read(lambda r: r.get_poe(), backend)
 
+    async def get_poe_budget(
+        self, *, backend: Backend | None = None
+    ) -> list[PoEBudget]:
+        """Async twin of ``SyncSwitch.get_poe_budget`` -- see there."""
+        requested = backend or self.backend
+        chosen = self.resolve_backend(requested)
+        try:
+            require_poe_budget(self.model, chosen)
+        except UnsupportedCapabilityError as exc:
+            raise self._cannot_serve(chosen, requested, exc) from exc
+        return await self._read(lambda r: r.get_poe_budget(), backend)
+
     async def get_sensors(self, *, backend: Backend | None = None) -> list[Sensor]:
         return await self._read(lambda r: r.get_sensors(), backend)
 
@@ -522,7 +557,9 @@ class AsyncSwitch:
         """Async twin of ``SyncSwitch.identify`` -- see there."""
         client = self._snmp_client
         if client is None:
-            client = build_async_snmp_client(self.host, self._snmp_community)
+            client = build_async_snmp_client(
+                self.host, self._snmp_community, timeout=self.model.snmp_async_timeout
+            )
         return await async_read_system_info(client)
 
     async def snapshot(self, *, backend: Backend | None = None) -> SwitchData:

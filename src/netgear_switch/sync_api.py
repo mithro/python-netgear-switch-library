@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
+import logging
 import os
+import threading
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from ._dispatch import (
@@ -19,6 +22,7 @@ from ._dispatch import (
     require_verified_vlan_write,
     resolve_backend,
 )
+from ._poe_budget import require_poe_budget
 from .cli_read import CliReader
 from .cli_write import CliWriter, deploy_certificate_scp
 from .errors import CredentialError, ProtectedPortError, UnsupportedCapabilityError
@@ -30,6 +34,8 @@ from .nsdp_write import NsdpWriter
 from .registry import Backend
 from .snmp_read import SnmpReader, read_system_info
 from .snmp_write import PoeCycleTimeouts, SnmpWriter
+
+_log = logging.getLogger(__name__)
 
 _DEFAULT_POE_TIMEOUTS = PoeCycleTimeouts()
 
@@ -138,6 +144,9 @@ class _LazyCliSession:
     def run_write_memory(self, command: str = "write memory", *, prestuff: bool) -> str:
         return self._live().run_write_memory(command, prestuff=prestuff)
 
+    def run_reload(self, command: str = "reload") -> None:
+        self._live().run_reload(command)
+
     def close(self) -> None:
         if self._session is not None:
             self._session.close()
@@ -155,6 +164,7 @@ if TYPE_CHECKING:
         LLDPNeighbor,
         MacEntry,
         MgmtIpConfig,
+        PoEBudget,
         PoEStatus,
         PortSpeed,
         PortStats,
@@ -260,12 +270,15 @@ class SyncSwitch:
         # caller lets the facade build the SSH transport on demand). Only the
         # CLI cert-deploy path uses it today.
         self._cli_client = cli_client
-        # A self-built HttpClient is the ONLY backend that holds a persistent
-        # connection worth closing (SNMP/NSDP clients are built fresh per call
-        # and need no equivalent teardown). Tracked separately from
-        # `_http_client` so `close()` only ever tears down a client THIS facade
-        # built -- never one the caller injected and therefore owns.
+        # The sessions THIS facade built and close() must end: one HttpClient,
+        # and a CLI session (SSH/telnet) for each of the reader and the writer.
+        # Tracked apart from `_http_client`/`_cli_client` so close() never
+        # touches one the caller injected and therefore owns. SNMP and NSDP
+        # hold no connection and need no teardown.
         self._built_http_client: HttpClient | None = None
+        # Two threads' first calls must not each build (and log in) their own.
+        self._http_client_lock = threading.Lock()
+        self._built_cli_sessions: list[CliSession] = []
         self._reader_cache: dict[Backend, _AnyReader] = {}
         self._writer_cache: dict[Backend, _AnyWriter] = {}
         self.protected_ports = protected_ports
@@ -282,11 +295,37 @@ class SyncSwitch:
         self.close()
 
     def close(self) -> None:
-        """Release the HTTP client THIS facade built (never one injected by
-        the caller). Safe to call even when no HTTP op was ever dispatched."""
-        if self._built_http_client is not None:
-            self._built_http_client.close()
-            self._built_http_client = None
+        """Close every session THIS facade built -- web UI, SSH and telnet --
+        and never one the caller injected. Safe to call twice, or when nothing
+        was ever opened; an op after it opens a new session.
+
+        Does not raise: it runs in cleanup paths, where raising would replace
+        the error that led there. A session that fails to close is logged, with
+        the host and model, and the others are still closed."""
+        sessions: list[HttpClient | CliSession] = [*self._built_cli_sessions]
+        with self._http_client_lock:
+            http, self._built_http_client = self._built_http_client, None
+        if http is not None:
+            sessions.append(http)
+        self._built_cli_sessions = []
+        # A cached CLI reader/writer holds its session, and would quietly reopen
+        # it where the next close() could not find it.
+        self._reader_cache.clear()
+        self._writer_cache.clear()
+        for session in sessions:
+            self._close_session(session)
+
+    def _close_session(self, session: HttpClient | CliSession) -> None:
+        try:
+            session.close()
+        except Exception:
+            _log.warning(
+                "%s (%s): closing the %s failed",
+                self.host,
+                self.model.key,
+                type(session).__name__,
+                exc_info=True,
+            )
 
     @classmethod
     def from_config(
@@ -328,11 +367,12 @@ class SyncSwitch:
     def _http_session(self) -> HttpSession:
         if self._http_client is not None:
             return self._http_client
-        if self._built_http_client is None:
-            self._built_http_client = build_sync_http_client(
-                self.host, self._resolve_http_password(), self.model
-            )
-        return self._built_http_client
+        with self._http_client_lock:
+            if self._built_http_client is None:
+                self._built_http_client = build_sync_http_client(
+                    self.host, self._resolve_http_password(), self.model
+                )
+            return self._built_http_client
 
     def _resolve_http_password(self) -> str | None:
         if not isinstance(self._resolved_http_password, _Unset):
@@ -556,6 +596,27 @@ class SyncSwitch:
 
     def get_poe(self, *, backend: Backend | None = None) -> list[PoEStatus]:
         return self._read(lambda r: r.get_poe(), backend)
+
+    def get_poe_budget(self, *, backend: Backend | None = None) -> list[PoEBudget]:
+        """How much PoE power the switch can supply and is supplying, per PSE group.
+
+        Over SNMP on every PoE model that has it, and over the CLI and the web UI on
+        the GSM7252PS and S3300. The others refuse, because no capture shows it there
+        yet; the error names the page or command that is needed.
+
+        The unit of the GS728TPP's two powers is inferred, and its budget has
+        ``power_unit_confirmed`` ``False``. The S3300 gives its ``nominal_mw`` over
+        the CLI and the web UI only.
+        """
+        requested = backend or self.backend
+        chosen = self.resolve_backend(requested)
+        try:
+            # Before the reader is built, so that a backend which would first ask
+            # for a credential (HTTP's password) never does.
+            require_poe_budget(self.model, chosen)
+        except UnsupportedCapabilityError as exc:
+            raise self._cannot_serve(chosen, requested, exc) from exc
+        return self._read(lambda r: r.get_poe_budget(), backend)
 
     def get_sensors(self, *, backend: Backend | None = None) -> list[Sensor]:
         return self._read(lambda r: r.get_sensors(), backend)
@@ -1050,12 +1111,15 @@ class SyncSwitch:
     def _cli_session(self) -> CliSession:
         """Return a ready CLI session: the injected one, else a freshly-built SSH
         transport (username ``admin``, reusing the web-admin password as the CLI
-        password by default -- exactly like ``_reader_for(CLI)``)."""
+        password by default -- exactly like ``_reader_for(CLI)``). A built one is
+        tracked, so ``close()`` ends it."""
         if self._cli_client is not None:
             return self._cli_client
-        return build_sync_cli_client(
+        session = build_sync_cli_client(
             self.host, "admin", self._resolve_http_password(), self.model
         )
+        self._built_cli_sessions.append(session)
+        return session
 
     def upload_certificate_scp(
         self,
@@ -1113,4 +1177,8 @@ class SyncSwitch:
         finally:
             # Only tear down a session THIS facade built; never one injected.
             if self._cli_client is None:
-                session.close()
+                # close() in another thread may have taken it off the list already,
+                # and the upload may have reopened it since: close it regardless.
+                with contextlib.suppress(ValueError):
+                    self._built_cli_sessions.remove(session)
+                self._close_session(session)

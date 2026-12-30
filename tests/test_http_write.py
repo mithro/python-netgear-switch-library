@@ -322,7 +322,9 @@ def test_reboot_requires_force() -> None:
 def test_reboot_posts_form_with_force() -> None:
     sess = _StatefulSession()
     writer = HttpWriter(sess, get_model("gs305ep"))
-    writer.reboot(force=True)
+    with pytest.raises(HttpUnexpectedPageError, match="was sent, outcome unknown"):
+        writer.reboot(force=True)
+    assert len(sess.posts) == 1
     assert sess.posts[-1] == ("/device_reboot.cgi", {"hash": "h"})
 
 
@@ -429,7 +431,9 @@ def test_async_reboot_requires_force() -> None:
 def test_async_reboot_posts_form_with_force() -> None:
     sess = _AsyncStatefulSession()
     writer = AsyncHttpWriter(sess, get_model("gs305ep"))
-    _run(writer.reboot(force=True))
+    with pytest.raises(HttpUnexpectedPageError, match="was sent, outcome unknown"):
+        _run(writer.reboot(force=True))
+    assert len(sess.posts) == 1
     assert sess.posts[-1] == ("/device_reboot.cgi", {"hash": "h"})
 
 

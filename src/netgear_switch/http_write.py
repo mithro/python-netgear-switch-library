@@ -73,6 +73,7 @@ from .http_read import (
     _parse_vlan_ids,
     _require_csrf_hash,
     fastpath_membership_paths,
+    vlan_select,
 )
 from .models import IpMode, VlanMode, poe_cycle_complete
 from .protocols.http import forms, goahead, parse
@@ -87,6 +88,7 @@ if TYPE_CHECKING:
     from .protocols.http.session import AsyncHttpSession, HttpSession
     from .protocols.http.types import (
         FastpathMembership,
+        Gs110emxVlanPage,
         XuiListPage,
         XuiRow,
         XuiVlanLayout,
@@ -363,6 +365,15 @@ def _require_csrf_dialect(spec: HttpModelSpec, model_key: str, op: str) -> None:
         raise UnsupportedCapabilityError(reason)
 
 
+def _reboot_outcome_unknown(path: str, reply: str) -> HttpUnexpectedPageError:
+    """The error for any reply to a reboot: see ``HttpWriter.reboot``."""
+    return HttpUnexpectedPageError(
+        f"POST {path} was sent, outcome unknown: no reply to a reboot was ever "
+        f"captured from this model to compare with. The switch answered: "
+        f"{reply[:300]!r}"
+    )
+
+
 def _csrf(html: str) -> str:
     token = parse.parse_csrf_hash(html)
     if token is None:
@@ -616,6 +627,111 @@ def _empty_apply_reply_note(reply: str) -> str:
     if reply.strip():
         return ""
     return f"; the switch answered the Apply with an empty body ({len(reply)} bytes)"
+
+
+# The page's own limit on the id: ``checkForNumber(1,4094,event,this)``.
+_GS110EMX_VLAN_MAX = 4094
+
+
+def _require_gs110emx_vlan_id(vlan: int) -> None:
+    """Refuse an id no VLAN write may name, before anything is requested."""
+    if not 1 <= vlan <= _GS110EMX_VLAN_MAX:
+        raise ValueError(f"VLAN {vlan} is out of range: 1 to {_GS110EMX_VLAN_MAX}")
+    if vlan == 1:
+        raise ValueError("VLAN 1 is the default VLAN: it is not created or deleted")
+
+
+def _gs110emx_vlan_add_body(page: Gs110emxVlanPage, vlan: int) -> dict[str, str]:
+    if vlan in page.vlans:
+        raise HttpUnexpectedPageError(f"VLAN {vlan} already exists")
+    return forms.gs110emx_vlan_add_form(page, vlan=vlan)
+
+
+def _gs110emx_vlan_delete_body(page: Gs110emxVlanPage, vlan: int) -> dict[str, str]:
+    if vlan not in page.vlans:
+        raise HttpUnexpectedPageError(f"VLAN {vlan} not present to delete")
+    return forms.gs110emx_vlan_delete_form(page, vlan=vlan)
+
+
+def _require_no_gs110emx_pvid(html: str, vlan: int, port_count: int) -> None:
+    """Refuse to delete a VLAN that is still some port's PVID.
+
+    MEASURED for a membership change only: the switch will not take a port out of
+    the VLAN its PVID names. That it treats a delete the same way is assumed, so
+    the writer does not leave it to the switch.
+    """
+    pvids = dict(parse.parse_gs110emx_pvids(html))
+    if set(pvids) != set(range(1, port_count + 1)):
+        raise HttpUnexpectedPageError(
+            f"vlan_pvidsetting.html: shows ports {sorted(pvids)}, not 1 to "
+            f"{port_count}; cannot tell whether VLAN {vlan} is still a PVID"
+        )
+    users = sorted(port for port, pvid in pvids.items() if pvid == vlan)
+    if users:
+        raise HttpError(
+            f"VLAN {vlan} is still the PVID of port(s) "
+            f"{', '.join(map(str, users))}; change that first. Nothing was sent"
+        )
+
+
+def _gs110emx_vlan_changes(before: Gs110emxVlanPage, after: Gs110emxVlanPage) -> str:
+    """What differs between two readings of the VLAN page, or ``""``."""
+    changes = [
+        f"VLAN {vid}: {before.vlans.get(vid, 'absent')!r} -> "
+        f"{after.vlans.get(vid, 'absent')!r}"
+        for vid in sorted({*before.vlans, *after.vlans})
+        if before.vlans.get(vid) != after.vlans.get(vid)
+    ]
+    if after.status != before.status:
+        changes.insert(0, f"802.1Q VLANs: {before.status!r} -> {after.status!r}")
+    return "; ".join(changes)
+
+
+def _check_gs110emx_vlan_write(
+    before: Gs110emxVlanPage,
+    after: Gs110emxVlanPage,
+    expected: dict[int, str],
+    what: str,
+    reply: str,
+) -> None:
+    """Raise unless the switch accepted the write and did that and nothing else.
+
+    Every VLAN's id and ports and the page's 802.1Q status are compared, not just
+    the one VLAN: this page can also erase all of them. That holds for a refusal
+    too. The form carries the 802.1Q status, so the switch might refuse the VLAN and
+    still act on the rest; the caller hears both. ``reply`` is the answer to the
+    write and ``after`` the page read afterwards.
+    """
+    err = parse.parse_gs110emx_err_msg(reply)
+    changes = _gs110emx_vlan_changes(before, after)
+    if err and not changes:
+        raise HttpError(f"Cf8021q.html: switch refused to {what}; it said: {err!r}")
+    if err or (after.status, after.vlans) != (before.status, expected):
+        said = (
+            f"the switch refused, saying {err!r}, but the VLAN table changed"
+            if err
+            else "the VLAN table did not read back as expected"
+        )
+        raise WriteVerificationError(
+            f"{what}: {said}{_empty_apply_reply_note(reply)} "
+            f"(changes: {changes or 'none'})",
+            before=(before.status, before.vlans),
+            after=(after.status, after.vlans),
+        )
+
+
+def _gs110emx_vlans_unread(
+    before: Gs110emxVlanPage, what: str, reply: str, exc: HttpError
+) -> WriteVerificationError:
+    """The error for a VLAN write that WAS sent, but could not be read back."""
+    err = parse.parse_gs110emx_err_msg(reply)
+    said = f" The switch said: {err!r}." if err else ""
+    return WriteVerificationError(
+        f"{what} was sent, but the VLAN table could not be read back, so whether "
+        f"it took effect is unknown.{said} Reading failed with: {exc}",
+        before=(before.status, before.vlans),
+        after=None,
+    )
 
 
 def _check_gs110emx_apply(text: str, what: str) -> None:
@@ -978,7 +1094,7 @@ class HttpWriter:
 
     def _poe_status(self, port: int) -> PoEStatus | None:
         path = _require_path(self.model.key, self._spec.poe_status_path, "PoE status")
-        rows = _parse_poe(self._spec, self.session.get_page(path))
+        rows = _parse_poe(self.model, self._spec, self.session.get_page(path))
         return next((r for r in rows if r.port == port), None)
 
     def _goahead_poe_admin(self, port: int, on: bool) -> None:
@@ -1260,6 +1376,9 @@ class HttpWriter:
                     after=now.get(port),
                 )
             return
+        if self._spec.html_dialect is HtmlDialect.GS110EMX:
+            self._set_gs110emx_pvid(path, port, vlan)
+            return
         page = self.session.get_page(path)
         self.session.post_form(
             path, forms.pvid_form(port=port, vlan=vlan, csrf_hash=_csrf(page))
@@ -1269,6 +1388,54 @@ class HttpWriter:
             raise WriteVerificationError(
                 f"PVID for port {port} did not read back as {vlan}",
                 before=None,
+                after=after.get(port),
+            )
+
+    def _set_gs110emx_pvid(self, path: str, port: int, vlan: int) -> None:
+        """Set one port's PVID on the GS110EMX's ``vlan_pvidsetting.html``.
+
+        The page's own Apply (``forms.gs110emx_pvid_form``), then the switch's
+        answer is read before anything is verified: a refusal is an HTTP 200
+        with the table unchanged and the reason in ``errMsg``. MEASURED
+        2026-10-14 on gs110emx1 (10.1.5.25, firmware 1.0.2.8):
+
+            PVID naming a VLAN the port is not in -> 'Port 3 is not a member
+                                                      of VLAN 4001!'
+            PVID naming a VLAN the switch lacks   -> 'VLAN 4094 does not exist.'
+
+        The second never reaches the switch (``set_pvid`` checks the VLAN list
+        first); the first is the device's rule to report, in its words --
+        the port has to be put in the VLAN before its PVID can name it.
+        """
+        page = _membership_page_name(path)
+        before = dict(parse.parse_gs110emx_pvids(self.session.get_page(path)))
+        if port not in before:
+            raise ValueError(
+                f"{page}: port {port} is not one of this switch's ports "
+                f"({sorted(before)})"
+            )
+        reply = self.session.post_form(
+            path, forms.gs110emx_pvid_form(port=port, vlan=vlan)
+        )
+        err = parse.parse_gs110emx_err_msg(reply)
+        if err:
+            raise HttpError(
+                f"{page}: switch refused PVID for port {port} -> {vlan}; "
+                f"it said: {err!r}"
+            )
+        try:
+            after = dict(parse.parse_gs110emx_pvids(self.session.get_page(path)))
+        except HttpError as exc:
+            raise WriteVerificationError(
+                f"PVID for port {port} was sent as {vlan}, but could not be read "
+                f"back, so whether it took effect is unknown: {exc}",
+                before=before[port],
+                after=None,
+            ) from exc
+        if after.get(port) != vlan:
+            raise WriteVerificationError(
+                f"PVID for port {port} did not read back as {vlan} on {page}",
+                before=before.get(port),
                 after=after.get(port),
             )
 
@@ -1308,6 +1475,58 @@ class HttpWriter:
                 before=before,
                 after=after.get(port),
             )
+
+    def _create_gs110emx_vlan(self, vlan: int) -> None:
+        """Create a VLAN with the Add button of ``Cf8021q.html``.
+
+        NEVER RUN ON A REAL SWITCH. Built from the captured page and the switch's
+        own scripts (10.1.5.25-27) and driven only against the emulator, so the
+        facades refuse to dispatch it until ``HttpModelSpec.vlan_rows_verified`` is
+        set. The first live run should use a throwaway VLAN id.
+
+        The new VLAN must read back with NO ports. That is what a VLAN made over
+        NSDP showed on 10.1.5.25; for one made here it is assumed, and if the switch
+        does put ports in it, this raises rather than hide the change.
+
+        NOT ATOMIC. The form carries the 802.1Q status, as the browser's does. It
+        is sent only as ``Enable`` and only if the page shows ``Enable``, so it
+        changes nothing -- unless someone turns 802.1Q VLANs off between that read
+        and this write, when it may turn them back on.
+        """
+        path = _require_path(self.model.key, self._spec.vlan_rows_path, "VLAN rows")
+        _require_gs110emx_vlan_id(vlan)
+        before = parse.parse_gs110emx_vlan_page(self.session.get_page(path))
+        what = f"create VLAN {vlan}"
+        reply = self.session.post_form(path, _gs110emx_vlan_add_body(before, vlan))
+        expected = {**before.vlans, vlan: ""}
+        try:
+            after = parse.parse_gs110emx_vlan_page(self.session.get_page(path))
+        except HttpError as exc:
+            raise _gs110emx_vlans_unread(before, what, reply, exc) from exc
+        _check_gs110emx_vlan_write(before, after, expected, what, reply)
+
+    def _delete_gs110emx_vlan(self, vlan: int) -> None:
+        """Delete a VLAN with the Delete button of ``Cf8021q.html``.
+
+        NEVER RUN ON A REAL SWITCH, and not atomic; see ``_create_gs110emx_vlan``.
+        The PVIDs are read first, so that the VLAN page is read immediately before
+        the write.
+        """
+        path = _require_path(self.model.key, self._spec.vlan_rows_path, "VLAN rows")
+        pvid_path = _require_path(self.model.key, self._spec.pvid_path, "PVID")
+        _require_gs110emx_vlan_id(vlan)
+        _require_no_gs110emx_pvid(
+            self.session.get_page(pvid_path), vlan, self.model.port_count
+        )
+        before = parse.parse_gs110emx_vlan_page(self.session.get_page(path))
+        what = f"delete VLAN {vlan}"
+        reply = self.session.post_form(path, _gs110emx_vlan_delete_body(before, vlan))
+        expected = {vid: ports for vid, ports in before.vlans.items() if vid != vlan}
+        try:
+            after = parse.parse_gs110emx_vlan_page(self.session.get_page(path))
+        except HttpError as exc:
+            raise _gs110emx_vlans_unread(before, what, reply, exc) from exc
+        _check_gs110emx_vlan_write(before, after, expected, what, reply)
 
     def _set_gs110emx_membership(
         self, path: str, vlan: int, port: int, mode: VlanMode
@@ -1353,9 +1572,9 @@ class HttpWriter:
         html = self.session.get_page(path)
         shown = parse.parse_gs110emx_shown_vlan(html)
         if shown != vlan:
-            html = self.session.post_form(
-                path, _membership_form(self._spec, vlan, shown=shown)
-            )
+            form = _membership_form(self._spec, vlan, shown=shown)
+            with vlan_select(self._spec, path):
+                html = self.session.post_form(path, form)
         # An empty reply is named by the parser; a wrong VLAN is caught here.
         parse.parse_hidden_mem(html, page=_membership_page_name(path))
         _check_membership_is_for(self._spec, html, vlan)
@@ -1396,7 +1615,12 @@ class HttpWriter:
             ),
         )
         _raise_on_fastpath_err_flag(applied, f"VLAN {vlan} port {port} -> {mode.value}")
-        after = self._read_fastpath_membership(vlan, get_path, post_path)
+        try:
+            after = self._read_fastpath_membership(vlan, get_path, post_path)
+        except HttpError as exc:
+            raise _sent_but_unverified(
+                vlan, port, mode, before.configured.get(port), exc
+            ) from exc
         if after.configured.get(port) is not mode:
             raise WriteVerificationError(
                 f"VLAN {vlan} port {port} did not read back as {mode.value} on "
@@ -1413,7 +1637,9 @@ class HttpWriter:
         if page.vlan_id == vlan:
             return page
         body = forms.fastpath_membership_form(page, vlan=vlan)
-        shown = parse.parse_fastpath_membership(self.session.post_form(post_path, body))
+        with vlan_select(self._spec, post_path):
+            html = self.session.post_form(post_path, body)
+        shown = parse.parse_fastpath_membership(html)
         _require_fastpath_membership_for(shown, vlan, post_path)
         return shown
 
@@ -1425,8 +1651,9 @@ class HttpWriter:
 
         LIVE-VERIFIED 2026-12-30 on gsm7252ps 10.1.5.23, firmware 10.0.0.53:
         VLAN 4001 was created and then deleted, once by each writer. SNMP showed
-        no other VLAN, PVID or port setting change. The new VLAN is ``Static`` and
-        has no member port, and it must read back as ``Static`` here.
+        no change to any other VLAN, to the PVIDs, or to the ports' admin state,
+        descriptions and PoE admin state; nothing else was compared. The new VLAN is
+        ``Static`` and has no member port, and it must read back as ``Static`` here.
 
         Not measured: how the switch reports a refusal, and a blank name. That is
         sent blank, and must read back blank or this raises.
@@ -1501,11 +1728,18 @@ class HttpWriter:
             shown = parse.parse_selected_vlan(html)
         if shown != vlan:
             form = _membership_form(self._spec, vlan, csrf)
-            html = self.session.post_form(path, form)
+            with vlan_select(self._spec, path):
+                html = self.session.post_form(path, form)
         _require_membership_is_for(self._spec, html, vlan)
         return html
 
     def create_vlan(self, vlan: int, name: str, *, force: bool = False) -> None:
+        if self._spec.html_dialect is HtmlDialect.GS110EMX:
+            # No name field on the page, and NSDP cannot store one either: the
+            # name is ignored, as NsdpWriter.create_vlan ignores it.
+            del name, force  # an empty VLAN disturbs no port
+            self._create_gs110emx_vlan(vlan)
+            return
         if _is_xml_api_dialect(self._spec):
             del force
             self._goahead_create_vlan(vlan, name)
@@ -1528,6 +1762,10 @@ class HttpWriter:
             )
 
     def delete_vlan(self, vlan: int, *, force: bool = False) -> None:
+        if self._spec.html_dialect is HtmlDialect.GS110EMX:
+            del force  # the facade guards protected member ports
+            self._delete_gs110emx_vlan(vlan)
+            return
         if _is_xml_api_dialect(self._spec):
             del force  # membership disruptiveness is guarded per-member elsewhere
             self._goahead_delete_vlan(vlan)
@@ -1556,6 +1794,14 @@ class HttpWriter:
             )
 
     def reboot(self, *, force: bool = False) -> None:
+        """Ask the web UI to reboot the switch. ALWAYS raises, once it was sent.
+
+        No model's reply to this POST was ever captured, so there is no page that
+        shows the reboot was accepted, and none is guessed at. The error says "was
+        sent, outcome unknown" and quotes the reply, or names the transport error
+        if the connection dropped (as a reboot itself may cause). The POST is never
+        sent twice. Once a reply is captured, return on that page.
+        """
         # Capability check BEFORE the force gate: a model with no reboot endpoint
         # must raise the (accurate) UnsupportedCapabilityError, not ProtectedPortError.
         reboot_path = _require_path(
@@ -1567,7 +1813,10 @@ class HttpWriter:
         page = self.session.get_page(
             _require_path(self.model.key, landing, "web reboot")
         )
-        self.session.post_form(reboot_path, forms.reboot_form(csrf_hash=_csrf(page)))
+        reply = self.session.post_form(
+            reboot_path, forms.reboot_form(csrf_hash=_csrf(page))
+        )
+        raise _reboot_outcome_unknown(reboot_path, reply)
 
     def set_port_enabled(
         self, port: int, enabled: bool, *, force: bool = False
@@ -1765,7 +2014,7 @@ class HttpWriter:
         # is an XE grid, not a Plus ``portID``-row CGI, so hard-coding
         # parse_poe_status here made verify-after-write raise
         # HttpUnexpectedPageError on every managed model.
-        rows = _parse_poe(self._spec, self.session.get_page(path))
+        rows = _parse_poe(self.model, self._spec, self.session.get_page(path))
         for r in rows:
             if r.port == port:
                 return r.admin_enabled
@@ -2114,7 +2363,7 @@ class AsyncHttpWriter:
 
     async def _poe_admin(self, port: int) -> bool:
         path = _require_path(self.model.key, self._spec.poe_status_path, "PoE status")
-        rows = _parse_poe(self._spec, await self.session.get_page(path))
+        rows = _parse_poe(self.model, self._spec, await self.session.get_page(path))
         for r in rows:
             if r.port == port:
                 return r.admin_enabled
@@ -2133,7 +2382,7 @@ class AsyncHttpWriter:
 
     async def _poe_status(self, port: int) -> PoEStatus | None:
         path = _require_path(self.model.key, self._spec.poe_status_path, "PoE status")
-        rows = _parse_poe(self._spec, await self.session.get_page(path))
+        rows = _parse_poe(self.model, self._spec, await self.session.get_page(path))
         return next((r for r in rows if r.port == port), None)
 
     async def _goahead_poe_admin(self, port: int, on: bool) -> None:
@@ -2417,6 +2666,9 @@ class AsyncHttpWriter:
                     after=now.get(port),
                 )
             return
+        if self._spec.html_dialect is HtmlDialect.GS110EMX:
+            await self._set_gs110emx_pvid(path, port, vlan)
+            return
         page = await self.session.get_page(path)
         await self.session.post_form(
             path, forms.pvid_form(port=port, vlan=vlan, csrf_hash=_csrf(page))
@@ -2426,6 +2678,40 @@ class AsyncHttpWriter:
             raise WriteVerificationError(
                 f"PVID for port {port} did not read back as {vlan}",
                 before=None,
+                after=after.get(port),
+            )
+
+    async def _set_gs110emx_pvid(self, path: str, port: int, vlan: int) -> None:
+        """Async twin of ``HttpWriter._set_gs110emx_pvid`` (see its docs)."""
+        page = _membership_page_name(path)
+        before = dict(parse.parse_gs110emx_pvids(await self.session.get_page(path)))
+        if port not in before:
+            raise ValueError(
+                f"{page}: port {port} is not one of this switch's ports "
+                f"({sorted(before)})"
+            )
+        reply = await self.session.post_form(
+            path, forms.gs110emx_pvid_form(port=port, vlan=vlan)
+        )
+        err = parse.parse_gs110emx_err_msg(reply)
+        if err:
+            raise HttpError(
+                f"{page}: switch refused PVID for port {port} -> {vlan}; "
+                f"it said: {err!r}"
+            )
+        try:
+            after = dict(parse.parse_gs110emx_pvids(await self.session.get_page(path)))
+        except HttpError as exc:
+            raise WriteVerificationError(
+                f"PVID for port {port} was sent as {vlan}, but could not be read "
+                f"back, so whether it took effect is unknown: {exc}",
+                before=before[port],
+                after=None,
+            ) from exc
+        if after.get(port) != vlan:
+            raise WriteVerificationError(
+                f"PVID for port {port} did not read back as {vlan} on {page}",
+                before=before.get(port),
                 after=after.get(port),
             )
 
@@ -2466,6 +2752,42 @@ class AsyncHttpWriter:
                 after=after.get(port),
             )
 
+    async def _create_gs110emx_vlan(self, vlan: int) -> None:
+        """Async twin of ``HttpWriter._create_gs110emx_vlan`` (see its docs)."""
+        path = _require_path(self.model.key, self._spec.vlan_rows_path, "VLAN rows")
+        _require_gs110emx_vlan_id(vlan)
+        before = parse.parse_gs110emx_vlan_page(await self.session.get_page(path))
+        what = f"create VLAN {vlan}"
+        reply = await self.session.post_form(
+            path, _gs110emx_vlan_add_body(before, vlan)
+        )
+        expected = {**before.vlans, vlan: ""}
+        try:
+            after = parse.parse_gs110emx_vlan_page(await self.session.get_page(path))
+        except HttpError as exc:
+            raise _gs110emx_vlans_unread(before, what, reply, exc) from exc
+        _check_gs110emx_vlan_write(before, after, expected, what, reply)
+
+    async def _delete_gs110emx_vlan(self, vlan: int) -> None:
+        """Async twin of ``HttpWriter._delete_gs110emx_vlan`` (see its docs)."""
+        path = _require_path(self.model.key, self._spec.vlan_rows_path, "VLAN rows")
+        pvid_path = _require_path(self.model.key, self._spec.pvid_path, "PVID")
+        _require_gs110emx_vlan_id(vlan)
+        _require_no_gs110emx_pvid(
+            await self.session.get_page(pvid_path), vlan, self.model.port_count
+        )
+        before = parse.parse_gs110emx_vlan_page(await self.session.get_page(path))
+        what = f"delete VLAN {vlan}"
+        reply = await self.session.post_form(
+            path, _gs110emx_vlan_delete_body(before, vlan)
+        )
+        expected = {vid: ports for vid, ports in before.vlans.items() if vid != vlan}
+        try:
+            after = parse.parse_gs110emx_vlan_page(await self.session.get_page(path))
+        except HttpError as exc:
+            raise _gs110emx_vlans_unread(before, what, reply, exc) from exc
+        _check_gs110emx_vlan_write(before, after, expected, what, reply)
+
     async def _set_gs110emx_membership(
         self, path: str, vlan: int, port: int, mode: VlanMode
     ) -> None:
@@ -2498,9 +2820,9 @@ class AsyncHttpWriter:
         html = await self.session.get_page(path)
         shown = parse.parse_gs110emx_shown_vlan(html)
         if shown != vlan:
-            html = await self.session.post_form(
-                path, _membership_form(self._spec, vlan, shown=shown)
-            )
+            form = _membership_form(self._spec, vlan, shown=shown)
+            with vlan_select(self._spec, path):
+                html = await self.session.post_form(path, form)
         # An empty reply is named by the parser; a wrong VLAN is caught here.
         parse.parse_hidden_mem(html, page=_membership_page_name(path))
         _check_membership_is_for(self._spec, html, vlan)
@@ -2521,7 +2843,12 @@ class AsyncHttpWriter:
             ),
         )
         _raise_on_fastpath_err_flag(applied, f"VLAN {vlan} port {port} -> {mode.value}")
-        after = await self._read_fastpath_membership(vlan, get_path, post_path)
+        try:
+            after = await self._read_fastpath_membership(vlan, get_path, post_path)
+        except HttpError as exc:
+            raise _sent_but_unverified(
+                vlan, port, mode, before.configured.get(port), exc
+            ) from exc
         if after.configured.get(port) is not mode:
             raise WriteVerificationError(
                 f"VLAN {vlan} port {port} did not read back as {mode.value} on "
@@ -2537,9 +2864,9 @@ class AsyncHttpWriter:
         if page.vlan_id == vlan:
             return page
         body = forms.fastpath_membership_form(page, vlan=vlan)
-        shown = parse.parse_fastpath_membership(
-            await self.session.post_form(post_path, body)
-        )
+        with vlan_select(self._spec, post_path):
+            html = await self.session.post_form(post_path, body)
+        shown = parse.parse_fastpath_membership(html)
         _require_fastpath_membership_for(shown, vlan, post_path)
         return shown
 
@@ -2590,11 +2917,18 @@ class AsyncHttpWriter:
             shown = parse.parse_selected_vlan(html)
         if shown != vlan:
             form = _membership_form(self._spec, vlan, csrf)
-            html = await self.session.post_form(path, form)
+            with vlan_select(self._spec, path):
+                html = await self.session.post_form(path, form)
         _require_membership_is_for(self._spec, html, vlan)
         return html
 
     async def create_vlan(self, vlan: int, name: str, *, force: bool = False) -> None:
+        if self._spec.html_dialect is HtmlDialect.GS110EMX:
+            # No name field on the page, and NSDP cannot store one either: the
+            # name is ignored, as NsdpWriter.create_vlan ignores it.
+            del name, force  # an empty VLAN disturbs no port
+            await self._create_gs110emx_vlan(vlan)
+            return
         if _is_xml_api_dialect(self._spec):
             del force
             before = await self._goahead_vlan_ids()
@@ -2627,6 +2961,10 @@ class AsyncHttpWriter:
             )
 
     async def delete_vlan(self, vlan: int, *, force: bool = False) -> None:
+        if self._spec.html_dialect is HtmlDialect.GS110EMX:
+            del force  # the facade guards protected member ports
+            await self._delete_gs110emx_vlan(vlan)
+            return
         if _is_xml_api_dialect(self._spec):
             del force
             before = await self._goahead_vlan_ids()
@@ -2675,9 +3013,10 @@ class AsyncHttpWriter:
         page = await self.session.get_page(
             _require_path(self.model.key, landing, "web reboot")
         )
-        await self.session.post_form(
+        reply = await self.session.post_form(
             reboot_path, forms.reboot_form(csrf_hash=_csrf(page))
         )
+        raise _reboot_outcome_unknown(reboot_path, reply)
 
     async def set_port_enabled(
         self, port: int, enabled: bool, *, force: bool = False

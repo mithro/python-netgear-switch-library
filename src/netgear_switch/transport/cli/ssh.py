@@ -29,10 +29,11 @@ and the shared ``ShellDriver`` it builds on is unit-tested with a fake channel.
 
 from __future__ import annotations
 
-import contextlib
+import socket
+import threading
 from typing import TYPE_CHECKING, Any
 
-from .session import CliSession, CliTransportError, ShellDriver
+from .session import CliTransportError, ShellDriver, ShellTransport
 
 if TYPE_CHECKING:
     from ...protocols.cli.commands import CliModelSpec
@@ -44,8 +45,11 @@ _LEGACY_HOSTKEYS = ("ssh-rsa",)
 _DEFAULT_TIMEOUT = 20.0
 
 
-class SshCliTransport(CliSession):
+class SshCliTransport(ShellTransport):
     """An SSH interactive-shell CLI session over paramiko."""
+
+    _connection_text = "SSH connection"
+    _connect_text = "SSH connect/auth failed"
 
     def __init__(
         self,
@@ -57,15 +61,14 @@ class SshCliTransport(CliSession):
         port: int = 22,
         timeout: float = _DEFAULT_TIMEOUT,
     ) -> None:
+        super().__init__(timeout)
         self._host = host
         self._username = username
         self._password = password
         self._spec = spec
         self._port = port
-        self._timeout = timeout
         self._transport: Any = None
         self._channel: Any = None
-        self._driver: ShellDriver | None = None
 
     @staticmethod
     def _prefer_legacy_algorithms(transport: Any) -> None:
@@ -87,61 +90,62 @@ class SshCliTransport(CliSession):
                 *(k for k in opts.key_types if k not in wanted_keys),
             )
 
-    def connect(self) -> None:
+    def _open(self) -> ShellDriver:
         try:
             import paramiko
         except ImportError as exc:  # pragma: no cover - depends on optional extra
             raise CliTransportError(
                 "SSH CLI transport requires paramiko (install the '[ssh]' extra)"
             ) from exc
+        # Given a socket and not an address, because paramiko's own connect has
+        # no timeout.
+        sock = socket.create_connection(
+            (self._host, self._port), timeout=self._time_left()
+        )
         try:
-            transport = paramiko.Transport((self._host, self._port))
-            self._prefer_legacy_algorithms(transport)
-            transport.start_client(timeout=self._timeout)
-            transport.auth_password(self._username, self._password)
-            channel = transport.open_session(timeout=self._timeout)
-            channel.get_pty()
-            channel.invoke_shell()
-            channel.settimeout(self._timeout)
-        except Exception as exc:
-            self.close()
-            raise CliTransportError(f"SSH connect/auth failed: {exc}") from exc
-        self._transport = transport
-        self._channel = channel
-        self._driver = ShellDriver(
-            channel.sendall,
-            channel.recv,
+            self._transport = paramiko.Transport(sock)
+        except BaseException:
+            sock.close()
+            raise
+        self._prefer_legacy_algorithms(self._transport)
+        self._transport.start_client(timeout=self._time_left())
+        self._transport.auth_timeout = self._time_left()
+        self._transport.auth_password(self._username, self._password)
+        self._channel = self._transport.open_session(timeout=self._time_left())
+        self._channel.settimeout(self._time_left())
+        # paramiko waits for these two answers without a timeout of its own.
+        # Closing the connection ends the wait with an exception.
+        overdue = threading.Timer(self._time_left(), self._transport.close)
+        overdue.daemon = True
+        overdue.start()
+        try:
+            self._channel.get_pty()
+            self._channel.invoke_shell()
+        finally:
+            overdue.cancel()
+        return ShellDriver(
+            self._send,
+            self._recv,
             enable_cmd=self._spec.enable_cmd,
             paging_off_cmd=self._spec.paging_off_cmd,
             enable_password=self._password,
         )
-        self._driver.setup()
 
-    def run(self, command: str) -> str:
-        if self._driver is None:
-            self.connect()
-        assert self._driver is not None
-        return self._driver.run(command)
+    def _send(self, data: bytes) -> None:
+        self._channel.settimeout(self._time_left())
+        self._channel.sendall(data)
 
-    def run_scp_copy(self, command: str, scp_password: str) -> str:
-        if self._driver is None:
-            self.connect()
-        assert self._driver is not None
-        return self._driver.run_scp_copy(command, scp_password)
+    def _recv(self, n: int) -> bytes:
+        self._channel.settimeout(self._time_left())
+        data: bytes = self._channel.recv(n)
+        return data
 
-    def run_write_memory(self, command: str = "write memory", *, prestuff: bool) -> str:
-        if self._driver is None:
-            self.connect()
-        assert self._driver is not None
-        return self._driver.run_write_memory(command, prestuff=prestuff)
-
-    def close(self) -> None:
+    def _close_connection(self) -> None:
         if self._channel is not None:
-            with contextlib.suppress(Exception):  # teardown must not raise
-                self._channel.close()
+            self._close_quietly(f"{self._host} ({self._spec.model_key})", self._channel)
             self._channel = None
         if self._transport is not None:
-            with contextlib.suppress(Exception):  # teardown must not raise
-                self._transport.close()
+            self._close_quietly(
+                f"{self._host} ({self._spec.model_key})", self._transport
+            )
             self._transport = None
-        self._driver = None

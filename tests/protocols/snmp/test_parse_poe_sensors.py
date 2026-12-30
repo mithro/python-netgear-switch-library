@@ -33,14 +33,14 @@ def test_parse_poe_missing_detect_column_raises():
     tbl = "1.3.6.1.2.1.105.1.1.1"
     status = [SnmpRow(f"{tbl}.3.1.1", "1", "INTEGER")]  # no col6
     with pytest.raises(SnmpError):
-        parse.parse_poe(status, [])
+        parse.parse_poe(status, None)
 
 
 def test_parse_poe_missing_admin_column_raises():
     tbl = "1.3.6.1.2.1.105.1.1.1"
     status = [SnmpRow(f"{tbl}.6.1.1", "3", "INTEGER")]  # no col3
     with pytest.raises(SnmpError):
-        parse.parse_poe(status, [])
+        parse.parse_poe(status, None)
 
 
 def test_parse_poe_non_integer_status_value_raises():
@@ -48,7 +48,7 @@ def test_parse_poe_non_integer_status_value_raises():
     tbl = "1.3.6.1.2.1.105.1.1.1"
     status = [SnmpRow(f"{tbl}.3.1.1", "not_a_number", "OCTETSTR")]
     with pytest.raises(SnmpError):
-        parse.parse_poe(status, [])
+        parse.parse_poe(status, None)
 
 
 def test_parse_box_sensors_skips_not_supported():
@@ -72,15 +72,15 @@ def test_parse_box_sensors_raises_on_other_non_integer():
         parse.parse_box_sensors([("temperature", "C", rows)])
 
 
-def test_parse_poe_empty_vendor_power_yields_none():
-    # A model with no vendor mW column (gs728tpp) passes an empty power walk;
+def test_parse_poe_without_a_vendor_power_column_yields_none():
+    # A model with no vendor mW column (gs728tpp) passes None;
     # every port then reports power_mw None, never a fabricated 0.
     tbl = "1.3.6.1.2.1.105.1.1.1"
     status = [
         SnmpRow(f"{tbl}.3.1.1", "1", "INTEGER"),
         SnmpRow(f"{tbl}.6.1.1", "2", "INTEGER"),  # searching
     ]
-    poe = parse.parse_poe(status, [])
+    poe = parse.parse_poe(status, None)
     assert poe[0].admin_enabled is True
     assert poe[0].detect is PoEDetect.SEARCHING
     assert poe[0].power_mw is None

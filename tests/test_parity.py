@@ -31,6 +31,18 @@ def test_every_model_backend_and_operation_has_exactly_one_row() -> None:
     )
 
 
+def test_a_reason_and_a_caveat_are_told_apart() -> None:
+    """A reason is for a refusal; the one caveat is the GS728TPP's inferred unit."""
+    rows = matrix_rows()
+    for r in rows:
+        assert r["reason_nonempty"] is (r["support"] != "supported"), r
+    assert [
+        (r["model_key"], r["backend"], r["operation"], r["support"])
+        for r in rows
+        if r["caveat_nonempty"]
+    ] == [("gs728tpp", "snmp", "get_poe_budget", "supported")]
+
+
 def test_running_the_module_prints_the_table() -> None:
     out = subprocess.run(
         [sys.executable, "-W", "error", "-m", "netgear_switch.parity"],
