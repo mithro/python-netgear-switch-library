@@ -51,6 +51,13 @@ if TYPE_CHECKING:
 
 _CR, _LF = 0x0D, 0x0A
 _ERASE = (0x08, 0x7F)
+
+# ASSUMED, both the wording and that the first is asked at all, and only while
+# something is unsaved: no reload dialogue has been recorded on any switch.
+_SAVE_QUESTION = (
+    "\nThe system has unsaved changes.\nWould you like to save them now? (y/n) "
+)
+_RELOAD_QUESTION = "\nAre you sure you want to reload the switch? (y/n) "
 _JOIN_TIMEOUT = 10.0
 
 _COPY_SCP_RE = re.compile(r"^copy\s+scp://\S+\s+\S+$")
@@ -180,7 +187,15 @@ def run_shell(
                 else:
                     answer = "Transfer failed!"
         elif command in ("write memory", "reload"):
-            write("Are you sure? (y/n) ")
+            if command == "reload" and face.state.unsaved_changes:
+                write(_SAVE_QUESTION)
+                if (key := reader.key()) is None:
+                    return
+                write(f"{key}\n")
+                if key == "y":
+                    with lock:
+                        face.run_write_memory(prestuff=False)
+            write(_RELOAD_QUESTION if command == "reload" else "Are you sure? (y/n) ")
             if (key := reader.key()) is None:
                 return
             write(f"{key}\n")

@@ -25,6 +25,7 @@ from netgear_switch.protocols.cli.commands import cli_spec
 from netgear_switch.registry import get_model
 from netgear_switch.transport.cli.session import (
     CliConnectError,
+    CliSession,
     CliTimeoutError,
     CliTransportError,
     ShellDriver,
@@ -218,19 +219,98 @@ class _Script:
 
 @pytest.mark.parametrize("end", [b"", ConnectionResetError("reset")])
 def test_only_a_hang_up_after_the_question_is_a_reboot(end: bytes | Exception) -> None:
-    asked = _Script(b"reload\r\n", b"Are you sure? (y/n) y\r\n", end)
+    asked = _Script(b"reload\r\n", b"Reload the switch? (y/", b"n) ", b"y\r\n", end)
     asked.driver.run_reload()
-    assert asked.sent == [b"reload\ry\r"]
+    assert asked.sent == [b"reload\r", b"y"]
     unasked = _Script(b"reload\r\n", end)
     with pytest.raises(CliTransportError, match="was sent, outcome unknown"):
         unasked.driver.run_reload()
-    assert unasked.sent == [b"reload\ry\r"]
+    assert unasked.sent == [b"reload\r"]
 
 
 def test_a_prompt_after_the_confirm_is_not_a_reboot() -> None:
-    script = _Script(b"reload\r\nAre you sure? (y/n) y\r\nNot now.\r\n\r\n(SW) #")
+    script = _Script(b"Reload? (y/n) ", b"y\r\nNot now.\r\n\r\n(SW) #")
     with pytest.raises(CliCommandError, match="Not now"):
         script.driver.run_reload()
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        b"The system has unsaved changes.\r\nWould you like to save them now? (y/n) ",
+        b"Configuration changes are not SAVED. Reload the switch? (y/n) ",
+        b"Saving is needed before a reset. Go on? (Y/N) (y/n)",
+    ],
+)
+def test_a_question_that_mentions_saving_is_answered_no(question: bytes) -> None:
+    script = _Script(b"reload\r\n" + question, b"n\r\nReset the unit? (y/n) ", b"")
+    script.driver.run_reload()
+    assert script.sent == [b"reload\r", b"n", b"y"]
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        b"Are you sure? (y/n) ",  # the echoed "reload" does not count
+        b"Erase the startup configuration? (y/n) ",
+        b"Do you want to reload? (yes/no) ",  # not answered by one key
+        b"Save the configuration? [Y/N] ",
+        b"Write the configuration to flash before the reload? (y/n) ",
+        b"Reset to factory defaults? (y/n) ",
+    ],
+)
+def test_an_unknown_question_is_quoted_and_not_answered(question: bytes) -> None:
+    script = _Script(b"reload\r\n" + question)
+    with pytest.raises(CliCommandError, match="did not answer") as asked:
+        script.driver.run_reload()
+    assert question.decode().strip() in str(asked.value)
+    assert script.sent == [b"reload\r"]
+
+
+@pytest.mark.parametrize("kind", ["ssh", "telnet"])
+def test_reboot_never_saves_the_configuration(kind: str, mock: VirtualSwitch) -> None:
+    session = _transport(kind, mock, 10.0)
+    writer = CliWriter(session, MODEL)
+    writer.set_hostname("unsaved")
+    assert mock.state.unsaved_changes
+    writer.reboot(force=True)
+    assert mock.state.reboots == 1
+    assert mock.state.unsaved_changes
+    assert mock.state.scp_cert_deploy is None  # where a "write memory" shows
+
+
+def test_the_mock_saves_if_told_to_before_a_reload(mock: VirtualSwitch) -> None:
+    """What the client must not do has to be possible, or its test shows nothing."""
+    mock.state.unsaved_changes = True
+    session = _transport("telnet", mock, 10.0)
+    session.connect()
+    assert session._driver is not None
+    session._driver._send(b"reload\ry")
+    seen = ""
+    while "want to reload" not in seen:
+        seen += session._driver._recv(4096).decode()
+    session.close()
+    assert "unsaved changes" in seen
+    assert not mock.state.unsaved_changes
+    assert mock.state.scp_cert_deploy is not None
+    assert mock.state.scp_cert_deploy.saved
+    assert mock.state.reboots == 0
+
+
+def test_a_session_class_without_a_method_does_not_pretend() -> None:
+    class Bare(CliSession):
+        pass
+
+    bare = Bare()  # type: ignore[abstract]
+    calls: list[Callable[[], object]] = [
+        lambda: bare.run("show version"),
+        lambda: bare.run_scp_copy("copy scp://x y", "secret"),
+        lambda: bare.run_write_memory(prestuff=True),
+        lambda: bare.run_reload(),
+    ]
+    for call in calls:
+        with pytest.raises(NotImplementedError, match="Bare has no run"):
+            call()
 
 
 @contextlib.contextmanager
@@ -250,7 +330,8 @@ def _console(answers: dict[bytes, bytes], timeout: float) -> Iterator[ShellTrans
                 buf += data.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
                 while b"\n" in buf:
                     line, _, buf = buf.partition(b"\n")
-                    os.write(master, answers.get(line, line + b"\r\n(SW) #"))
+                    if line:
+                        os.write(master, answers.get(line, line + b"\r\n(SW) #"))
 
     threading.Thread(target=answer, daemon=True).start()
     session = ConsoleCliTransport(
@@ -266,7 +347,7 @@ def _console(answers: dict[bytes, bytes], timeout: float) -> Iterator[ShellTrans
 
 def test_a_console_reload_has_an_unknown_outcome() -> None:
     """No connection drops there, and no capture shows what a reboot prints."""
-    answers = {b"reload": b"reload\r\nAre you sure? (y/n) ", b"y": b"y\r\n"}
+    answers = {b"reload": b"reload\r\nReload the switch? (y/n) "}
     with (
         _console(answers, 0.6) as session,
         pytest.raises(CliTimeoutError, match="'reload' was sent, outcome unknown"),

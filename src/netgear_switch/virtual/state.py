@@ -642,6 +642,9 @@ class VirtualSwitchState:
     # restart, letting a test prove the right command was issued. Not part of any
     # SNMP/NSDP/HTTP projection.
     reboots: int = 0
+    # Whether an SNMP, web or CLI-listener write was accepted since the last save.
+    # The CLI's "reload" asks about it (assumed, see faces/cli_shell.py).
+    unsaved_changes: bool = False
     # dot1dBaseBridgeAddress wire quirk: VERIFIED on the real M4300-24X (see
     # protocols/snmp/parse.py::_mac_from_ascii_text) -- that firmware answers
     # this scalar as a 17-character ASCII colon-hex STRING ("XX:XX:..:XX")

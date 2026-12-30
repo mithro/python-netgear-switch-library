@@ -233,6 +233,7 @@ class VirtualCliFace:
         deploy = self._deploy()
         deploy.commands.append(command.strip())
         deploy.saved = True
+        self.state.unsaved_changes = False
         return ""
 
     def run_reload(self, command: str = "reload") -> None:
@@ -240,6 +241,7 @@ class VirtualCliFace:
 
         The mock cannot restart itself, so it records the request
         (``state.reboots``), which lets a test prove the right command was issued.
+        The questions are asked by ``cli_shell.run_shell``.
         """
         refusal = self.refuses(command)
         if refusal is not None:

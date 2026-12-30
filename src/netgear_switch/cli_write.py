@@ -850,11 +850,15 @@ class CliWriter:
         Command confirmed on all four models ("reload ?" -> ``<cr>`` /
         ``<unit>``). ``reload`` asks a ``(y/n)`` confirm.
 
+        Never saves the configuration: if the switch asks whether to save unsaved
+        changes, the answer is no, and they are lost.
+
         Returns only if the session was alive, the switch took the command and
         its confirm, and then closed the connection. A refusal raises
-        ``CliCommandError`` with the switch's answer. If the outcome is unknown
-        -- no answer in time, or no confirm seen -- ``CliTransportError`` says so;
-        ``reload`` was sent then, and is never sent twice. Over a serial console
+        ``CliCommandError`` with the switch's answer, and so does a question this
+        library does not recognise, which it leaves unanswered. If the outcome is
+        unknown -- no answer in time, or no confirm seen -- ``CliTransportError`` says
+        so; ``reload`` was sent then, and is never sent twice. Over a serial console
         the outcome is always unknown (see ``ConsoleCliTransport``).
 
         HONESTY: a dropped session shows that the switch went down, not that it

@@ -226,6 +226,7 @@ class VirtualSwitch:
 
     def _state_changed(self) -> None:
         """Let the running SNMP agent see what the web UI or a CLI session wrote."""
+        self.state.unsaved_changes = True
         if self._snmp_view is not None:
             self._snmp_view.rebuild()
 

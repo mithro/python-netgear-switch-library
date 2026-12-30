@@ -71,8 +71,11 @@ the next command is refused until ``connect()`` is called.
 
 **A reboot succeeds only if the switch hangs up.** ``reboot()`` first proves the
 session alive with ``show version``, logging in again if it had ended, and sends
-``reload`` once. It returns when the switch has asked its ``(y/n)`` and then closed the
-connection. If a prompt comes back instead, it raises with the switch's answer. If
+``reload`` once. It returns when the switch has asked whether to reboot, was told yes,
+and then closed the connection. It never saves the configuration: a question that
+mentions saving is answered no, and a question it does not recognise is quoted in an
+error and not answered. No reload dialogue has been recorded, so it matches what a
+question is about and not its exact words. If a prompt comes back instead, it raises with the switch's answer. If
 nothing comes, it raises an error that says the outcome is unknown. Over a serial
 console that is always so: no connection closes there, and no recording shows what a
 switch prints when it reboots.

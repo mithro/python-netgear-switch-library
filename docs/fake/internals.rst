@@ -101,7 +101,9 @@ Not recorded on any switch, so to be corrected by the first capture:
 * the words in the VLAN-database and interface prompts, ``(Vlan)`` and
   ``(Interface 1/0/3)``;
 * the answer to a wrong telnet password. The mock closes the connection;
-* the questions asked by ``reload``, ``write memory`` and ``copy scp://``;
+* the questions asked by ``reload``, ``write memory`` and ``copy scp://``, and that
+  ``reload`` first asks whether to save when something has been written since the last
+  ``write memory``;
 * the pager. The mock accepts ``terminal length 0`` but never pauses a long
   answer, so it does not catch a client that forgets the command;
 * a command that ends the session. Close the connection instead;

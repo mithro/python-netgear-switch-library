@@ -45,6 +45,16 @@ _MAX_READS = 10_000
 _SCP_TOFU_RE = re.compile(r"host key|continue connecting|\(yes\s*/\s*no", re.IGNORECASE)
 _SCP_PASSWORD_RE = re.compile(r"[Pp]assword:")
 _SCP_CONFIRM_RE = re.compile(r"\(y\s*/\s*n\)")
+# For ``reload``: that something is asked, and what it is about.
+_QUESTION_RE = re.compile(r"[(\[]\s*y(es)?\s*/\s*n(o)?\s*[)\]]", re.IGNORECASE)
+_SAVE_RE = re.compile(r"sav(e|ing)", re.IGNORECASE)
+# Other words for saving, or for doing more than a reboot: too unclear for a yes.
+_NOT_JUST_RELOAD_RE = re.compile(
+    r"writ|stor|copy|copied|flash|nvram|startup|persist|commit|keep|config|default"
+    r"|eras|clear|delet|discard",
+    re.IGNORECASE,
+)
+_RELOAD_RE = re.compile(r"reload|reset|restart|reboot", re.IGNORECASE)
 _SCP_SUCCESS_RE = re.compile(
     r"bytes transferred|completed successfully|operation completed", re.IGNORECASE
 )
@@ -61,7 +71,12 @@ class CliSession(Protocol):
     paging) is the transport's responsibility, done before the first ``run``.
     """
 
-    def run(self, command: str) -> str: ...
+    # A class that inherits from this one and lacks a method would get the body
+    # given here, and an empty body would report a command as done that was never
+    # sent. Only ``close`` may do nothing: a session may have nothing to close.
+
+    def run(self, command: str) -> str:
+        raise NotImplementedError(f"{type(self).__name__} has no run()")
 
     def run_scp_copy(self, command: str, scp_password: str) -> str:
         """Issue an interactive ``copy scp://...`` and drive its mid-command
@@ -69,20 +84,23 @@ class CliSession(Protocol):
         the transcript on success and raising ``CliTransportError`` on failure.
         Only the FASTPATH cert-deploy path (``cli_write``) uses this; a session
         used purely for reads never calls it."""
-        ...
+        raise NotImplementedError(f"{type(self).__name__} has no run_scp_copy()")
 
     def run_write_memory(self, command: str = "write memory", *, prestuff: bool) -> str:
         """Issue ``write memory`` and answer its ``(y/n)`` save-config confirm."""
-        ...
+        raise NotImplementedError(f"{type(self).__name__} has no run_write_memory()")
 
     def run_reload(self, command: str = "reload") -> None:
-        """Reboot the switch. Returns only if the switch asked its ``(y/n)``, was
-        answered, and then closed the connection. Raises ``CliCommandError`` if it
-        gave a prompt instead, and ``CliTransportError`` if the outcome is
-        unknown. The command is sent once at most."""
-        ...
+        """Reboot the switch, without saving its configuration.
 
-    def close(self) -> None: ...
+        Returns only if the switch asked whether to reboot, was told yes, and then
+        closed the connection. Raises ``CliCommandError`` if it gave a prompt
+        instead or asked something else, and ``CliTransportError`` if the outcome
+        is unknown. The command is sent once at most."""
+        raise NotImplementedError(f"{type(self).__name__} has no run_reload()")
+
+    def close(self) -> None:
+        """End the session. Does nothing unless overridden."""
 
 
 class CliTransportError(Exception):
@@ -251,16 +269,24 @@ class ShellDriver:
         raise CliTransportError("write memory did not complete")
 
     def run_reload(self, command: str = "reload") -> None:
-        """Reboot the switch, answering the ``(y/n)`` confirm.
+        """Reboot the switch. See ``CliSession.run_reload``.
 
-        See ``CliSession.run_reload``. The ``y`` goes in the same write as the
-        command, for the reason given in ``run_write_memory``.
+        Each question is read before it is answered. The dialogue has never been
+        recorded, and a switch with unsaved changes is ASSUMED to ask first
+        whether to save them, so the wording is matched by meaning: anything that
+        mentions saving is answered ``n``, a question about a reload, reset,
+        restart or reboot and nothing else ``y``, and any other is not answered at all.
         """
-        unknown = f"{command!r} was sent, outcome unknown"
         transcript = ""
         confirmed = False
+
+        def unknown(why: object) -> str:
+            return f"{command!r} was sent, outcome unknown: {why}; got {transcript!r}"
+
         try:
-            self._send((command + "\ry\r").encode("latin-1"))
+            # A lone CR, because a LF after it could answer the first question.
+            self._send((command + "\r").encode("latin-1"))
+            text = ""  # what came since the last answer
             for _ in range(_MAX_READS):
                 try:
                     chunk = self._recv(4096)
@@ -270,21 +296,44 @@ class ShellDriver:
                     if confirmed:
                         return
                     raise CliTransportError(
-                        f"{unknown}: connection closed before the (y/n) question; "
-                        f"received {transcript!r}"
+                        unknown("connection closed before the switch was told to")
                     )
-                transcript += chunk.decode("latin-1", errors="replace")
-                confirmed = confirmed or bool(_SCP_CONFIRM_RE.search(transcript))
-                if _PROMPT_RE.search(transcript):
+                new = chunk.decode("latin-1", errors="replace")
+                transcript += new
+                text += new
+                if _PROMPT_RE.search(text):
                     answer = self._clean(transcript, command).strip()
                     raise CliCommandError(
                         f"the switch did not reboot, it answered {command!r} with "
                         f"{answer!r} and a new prompt"
                     )
+                if not _QUESTION_RE.search(text):
+                    continue
+                # The echo of the command says nothing about the question.
+                question = text.strip().removeprefix(command).strip()
+                if not _SCP_CONFIRM_RE.search(question):
+                    reply = None  # not a question that one key answers
+                elif _SAVE_RE.search(question):
+                    reply = b"n"
+                elif _RELOAD_RE.search(question) and not (
+                    _NOT_JUST_RELOAD_RE.search(question)
+                ):
+                    reply = b"y"
+                else:
+                    reply = None
+                if reply is None:
+                    raise CliCommandError(
+                        f"{command!r} was not confirmed: the switch asked "
+                        f"{question!r}, which this library "
+                        "does not know and did not answer"
+                    )
+                self._send(reply)
+                confirmed = confirmed or reply == b"y"
+                text = ""
         except OSError as exc:
             kind = TimeoutError if isinstance(exc, TimeoutError) else CliTransportError
-            raise kind(f"{unknown}: {exc or repr(exc)}") from exc
-        raise CliTransportError(f"{unknown}: the switch kept sending")
+            raise kind(unknown(exc or repr(exc))) from exc
+        raise CliTransportError(unknown("the switch kept sending"))
 
     @staticmethod
     def _clean(raw: str, command: str) -> str:
