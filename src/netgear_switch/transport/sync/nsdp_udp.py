@@ -32,7 +32,7 @@ from ...protocols.nsdp.write import (
     build_write_request,
     build_write_request_v2,
 )
-from ..nsdp_turns import bind_port, port_turn, take_turn
+from ..nsdp_turns import Turn, bind_port, take_turn
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -77,15 +77,19 @@ class UdpNsdpClient:
         # Resolved first: a reply is matched by address, and a slow name lookup
         # should not hold the port.
         address = socket.gethostbyname(self.host)
+        turn = Turn(
+            f"an NSDP {request.op.name} to {self.host}",
+            port=self._client_port,
+            timeout=self._timeout,
+        )
+        with take_turn(turn):
+            return self._ask(request, address, turn)
+
+    def _ask(self, request: NSDPPacket, address: str, turn: Turn) -> NSDPPacket:
         match = ReplyMatcher(request, self.host, address)
-        with (
-            port_turn(self._client_port) as turn,
-            contextlib.closing(
-                turn.open(
-                    lambda: self._sock_factory(socket.AF_INET, socket.SOCK_DGRAM)
-                )
-            ) as sock,
-        ):
+        with contextlib.closing(
+            turn.open(lambda: self._sock_factory(socket.AF_INET, socket.SOCK_DGRAM))
+        ) as sock:
             if self._interface is not None:
                 # Bind the query to the switch's interface so it egresses that
                 # segment (and its unicast reply is captured here) even on a
@@ -142,12 +146,21 @@ class UdpNsdpClient:
         return resp
 
     def _write_v2(self, tlvs: list[TLVEntry], password: str) -> NSDPPacket:
-        switch = ("v2 write", socket.gethostbyname(self.host), self._server_port)
-        with take_turn(switch, f"The turn to write to {self.host}"):
+        address = socket.gethostbyname(self.host)
+        turn = Turn(
+            f"an NSDP v2 write to {self.host}",
+            port=self._client_port,
+            timeout=self._timeout,
+            v2_write_to=(address, self._server_port),
+        )
+        with take_turn(turn):
             # Fresh challenge: read the rotating salt (its response header also
             # carries the switch MAC the token folds in), then LEAD the packet
             # with the 8-byte AUTH_V2_PASSWORD token, config TLVs after it.
-            salt_resp = self.read([Tag.AUTH_V2_SALT])
+            ask = build_read_request(
+                self._client_mac, _BROADCAST_MAC, next_sequence(), [Tag.AUTH_V2_SALT]
+            )
+            salt_resp = self._ask(ask, address, turn)
             salt = first_tlv_value(salt_resp, Tag.AUTH_V2_SALT)
             if salt is None:
                 raise NsdpError(
@@ -155,8 +168,7 @@ class UdpNsdpClient:
                     "AUTH_V2_SALT (0x0017)"
                 )
             token = auth_v2_password(password, salt_resp.server_mac, salt)
-            return self._exchange(
-                build_write_request_v2(
-                    self._client_mac, _BROADCAST_MAC, next_sequence(), tlvs, token
-                )
+            request = build_write_request_v2(
+                self._client_mac, _BROADCAST_MAC, next_sequence(), tlvs, token
             )
+            return self._ask(request, address, turn)

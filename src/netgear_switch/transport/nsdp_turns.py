@@ -8,12 +8,19 @@ Two things are held in turn, by every thread and event loop of the process:
 * **A v2 write to one switch.** Each read of the salt replaces it, so another
   write's salt read between this write's two exchanges gets this one refused.
 
-Turns are never handed over. Whoever wants one looks every few milliseconds whether
-it is free, and takes it if everyone who came earlier is unable to: a task whose
-event loop is closed, stopped or blocked is passed over. So one that was cancelled
-or abandoned cannot be given a turn that never ends. Waiting never blocks an event
-loop. A turn held by a task whose loop was closed is taken over, and a child process
-made by ``fork`` starts with no turns held.
+A v2 write takes both in one turn, so nobody holds one while waiting for the other.
+
+Turns are never handed over. Whoever wants one looks every few milliseconds, and
+takes it if it is free and nobody who came earlier wants it. Only those who looked
+within the last second count: a task that was cancelled, or whose event loop is
+closed, stopped or blocked, does not look, so it holds nobody up.
+
+Every turn has a time limit. When the holder is past it, those waiting raise, having
+sent nothing. So a wait ends, however long the line: each turn ahead ends or
+raises. The limit does not free the turn: while a blocked event loop has it, every
+other exchange that needs it raises, because its request may still be answered. Only
+a turn whose event loop was closed is taken over. A child process made by ``fork``
+starts with no turns held.
 
 Other processes are kept off the port by binding it without ``SO_REUSEADDR``. With
 it, Linux gives every reply to one of the sockets, not always the one that asked.
@@ -35,44 +42,99 @@ from ..protocols.nsdp.client import NsdpError
 
 if TYPE_CHECKING:
     import socket
-    from collections.abc import AsyncIterator, Callable, Hashable, Iterator
+    from collections.abc import AsyncIterator, Callable, Iterator
 
 #: How long to wait for another program to let go of the port, in seconds.
 PORT_WAIT = 10.0
 _BIND_RETRY = 0.02
-_LOOK_AGAIN = 0.005
-# How long the loop of a turn's holder may stand still before waiting is given up.
-_STOPPED = 5.0
-# How long a synchronous caller may stop its own event loop to wait for a turn.
-_BLOCKING = 60.0
+_LOOK_AGAIN = 0.005  # for the first in line; those behind look less often,
+_LOOK_AGAIN_MAX = 0.2  # but this often
+_GONE = 1.0  # one who has not looked for this long does not count
+_OVERDUE = 5.0  # added to what a turn's exchanges can take
 
 
 class Turn:
-    """One turn, held or waited for."""
+    """One turn, held or waited for, at everything the exchange needs alone."""
 
     def __init__(
         self,
-        loop: asyncio.AbstractEventLoop | None = None,
-        blocks: asyncio.AbstractEventLoop | None = None,
+        what: str,
+        *,
+        port: int,
+        timeout: float,
+        v2_write_to: tuple[str, int] | None = None,
     ) -> None:
-        self.loop = loop  # that runs it, if one does
-        self.blocks = blocks  # that waiting for it stops, if any
-        self.sock: socket.socket | None = None
+        self.what = what
+        self.needs = set() if port == 0 else {f"UDP port {port}"}
+        self.limit = PORT_WAIT + timeout
+        if v2_write_to is not None:
+            self.needs.add("v2 writes to {}:{}".format(*v2_write_to))
+            self.limit *= 2  # the salt read, and the write
+        self.loop: asyncio.AbstractEventLoop | None = None  # that runs it
+        self.blocks: asyncio.AbstractEventLoop | None = None  # that waiting stops
+        self.looked = 0.0
+        self.started = 0.0
+        self._sock: socket.socket | None = None
 
     def open(self, factory: Callable[[], socket.socket]) -> socket.socket:
         """Make this turn's socket, known to the turn before any fork can copy it."""
         with _mutex:
-            self.sock = factory()
-        return self.sock
+            self._sock = factory()
+        return self._sock
 
     def close_socket(self) -> None:
         """For a holder that can no longer do it."""
-        if self.sock is not None:
-            self.sock.close()
+        if self._sock is not None:
+            self._sock.close()
+
+    def look(self) -> float:
+        """Take the turn if possible: 0, or in how many seconds to look again."""
+        with _mutex:
+            self.looked = now = time.monotonic()
+            if self not in _line:
+                _line.append(self)
+            for holder in [held for held in _held if held.needs & self.needs]:
+                if holder.loop is not None and holder.loop.is_closed():
+                    holder.close_socket()
+                    _held.remove(holder)
+                elif now - holder.started > holder.limit + _OVERDUE or (
+                    holder.loop is not None and holder.loop is self.blocks
+                ):
+                    raise self._stuck_behind(holder, now)
+                else:
+                    return self._later()
+            for other in _line:
+                if other is self:
+                    break
+                if other.needs & self.needs and now - other.looked < _GONE:
+                    return self._later()
+            _line.remove(self)
+            self.started = now
+            _held.append(self)
+            return 0.0
+
+    def _later(self) -> float:
+        return min(_LOOK_AGAIN * (1 + _line.index(self)), _LOOK_AGAIN_MAX)
+
+    def _stuck_behind(self, holder: Turn, now: float) -> NsdpError:
+        return NsdpError(
+            f"Nothing was sent for {self.what}: {holder.what} in this process has "
+            f"had {' and '.join(sorted(holder.needs & self.needs))} for "
+            f"{now - holder.started:.1f} s and cannot finish. Its event loop is "
+            "probably blocked. In a coroutine, use the asynchronous client, and do "
+            "not wait for a thread without await"
+        )
+
+    def end(self) -> None:
+        with _mutex:
+            # In neither, if it was taken over or this is a forked child.
+            for turns in (_line, _held):
+                if self in turns:
+                    turns.remove(self)
 
 
-_held: dict[Hashable, Turn] = {}
-_lines: dict[Hashable, list[Turn]] = {}  # those waiting, first come first
+_held: list[Turn] = []
+_line: list[Turn] = []  # those waiting, first come first
 # Reentrant: the garbage collector may end an abandoned task's turn at any point.
 _mutex = threading.RLock()
 
@@ -81,11 +143,11 @@ def _forget_all_in_child() -> None:
     """The holders are the parent's threads. Their sockets came along, and would
     keep the port bound after the parent closed its own."""
     try:
-        for turn in _held.values():
+        for turn in _held:
             turn.close_socket()
     finally:
         _held.clear()
-        _lines.clear()
+        _line.clear()
         _mutex.release()
 
 
@@ -97,137 +159,29 @@ if hasattr(os, "register_at_fork"):
     )
 
 
-class _Wait:
-    """One caller's wait for the turn at ``key``."""
-
-    def __init__(self, key: Hashable, what: str, turn: Turn) -> None:
-        self._key = key
-        self._what = what
-        self._turn = turn
-        self._since = time.monotonic()
-        self._stopped: tuple[Turn, float] | None = None
-        with _mutex:
-            _lines.setdefault(key, []).append(turn)
-
-    def over(self) -> bool:
-        """Take the turn if it is free. Raise if it cannot become free."""
-        with _mutex:
-            holder = _held.get(self._key)
-            if holder is not None and holder.loop and holder.loop.is_closed():
-                holder.close_socket()
-                del _held[self._key]
-                holder = None
-            if holder is None:
-                if not self._is_next():
-                    return self._not_yet()
-                self._leave_line()
-                _held[self._key] = self._turn
-                return True
-        if holder.loop is not None:
-            if holder.loop is self._turn.blocks:
-                raise self._stuck()
-            if holder.loop.is_running():
-                self._stopped = None
-            elif self._stopped is None or self._stopped[0] is not holder:
-                self._stopped = (holder, time.monotonic())
-            elif time.monotonic() - self._stopped[1] > _STOPPED:
-                raise self._stuck()
-        return self._not_yet()
-
-    def _is_next(self) -> bool:
-        line = _lines[self._key]
-        blocked = [turn.blocks for turn in line if turn.blocks is not None]
-        for turn in line:
-            if turn is self._turn:
-                return True
-            if turn.loop is None or (
-                turn.loop.is_running() and turn.loop not in blocked
-            ):
-                return False
-        return True  # a forked child: the line was cleared
-
-    def _not_yet(self) -> bool:
-        waited = time.monotonic() - self._since
-        if self._turn.blocks is not None and waited > _BLOCKING:
-            raise NsdpError(
-                f"{self._what} was still in use by other NSDP exchanges in this "
-                f"process after {_BLOCKING:g} s, so nothing was sent. This was a "
-                "synchronous client called from a coroutine, which stops the event "
-                "loop: use the asynchronous client there"
-            )
-        return False
-
-    def _stuck(self) -> NsdpError:
-        return NsdpError(
-            f"{self._what} is held by another NSDP exchange in this process that "
-            "cannot finish while its event loop stands still, so nothing was sent. "
-            "In a coroutine, use the asynchronous client: a synchronous one stops "
-            "the loop"
-        )
-
-    def _leave_line(self) -> None:
-        line = _lines.get(self._key, [])
-        if self._turn in line:
-            line.remove(self._turn)
-        if not line:
-            _lines.pop(self._key, None)
-
-    def end(self) -> None:
-        with _mutex:
-            self._leave_line()
-            # Not if it was taken over, or this is a forked child.
-            if _held.get(self._key) is self._turn:
-                del _held[self._key]
-
-
 @contextlib.contextmanager
-def take_turn(key: Hashable, what: str) -> Iterator[Turn]:
-    """Hold the turn at ``key``; ``what`` names it in an error."""
+def take_turn(turn: Turn) -> Iterator[Turn]:
+    """Wait for ``turn`` and hold it."""
+    with contextlib.suppress(RuntimeError):
+        turn.blocks = asyncio.get_running_loop()
     try:
-        blocks = asyncio.get_running_loop()
-    except RuntimeError:
-        blocks = None
-    turn = Turn(blocks=blocks)
-    wait = _Wait(key, what, turn)
-    try:
-        while not wait.over():
-            time.sleep(_LOOK_AGAIN)
+        while pause := turn.look():
+            time.sleep(pause)
         yield turn
     finally:
-        wait.end()
+        turn.end()
 
 
 @contextlib.asynccontextmanager
-async def async_take_turn(key: Hashable, what: str) -> AsyncIterator[Turn]:
-    """Async twin of ``take_turn``; both take the same turns."""
-    turn = Turn(loop=asyncio.get_running_loop())
-    wait = _Wait(key, what, turn)
+async def async_take_turn(turn: Turn) -> AsyncIterator[Turn]:
+    """Async twin of ``take_turn``; both wait in the same line."""
+    turn.loop = asyncio.get_running_loop()
     try:
-        while not wait.over():
-            await asyncio.sleep(_LOOK_AGAIN)
+        while pause := turn.look():
+            await asyncio.sleep(pause)
         yield turn
     finally:
-        wait.end()
-
-
-@contextlib.contextmanager
-def port_turn(port: int) -> Iterator[Turn]:
-    """Hold client ``port`` for one exchange."""
-    if port == 0:
-        yield Turn()
-        return
-    with take_turn(("port", port), f"UDP port {port}") as turn:
-        yield turn
-
-
-@contextlib.asynccontextmanager
-async def async_port_turn(port: int) -> AsyncIterator[Turn]:
-    """Async twin of ``port_turn``."""
-    if port == 0:
-        yield Turn()
-        return
-    async with async_take_turn(("port", port), f"UDP port {port}") as turn:
-        yield turn
+        turn.end()
 
 
 def _try_bind(sock: socket.socket, port: int, deadline: float) -> bool:

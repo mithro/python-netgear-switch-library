@@ -122,6 +122,12 @@ class _Switch:
             thread.join()
 
 
+def _short_limits(monkeypatch: pytest.MonkeyPatch) -> None:
+    turns = "netgear_switch.transport.nsdp_turns"
+    monkeypatch.setattr(f"{turns}.PORT_WAIT", 0.3)
+    monkeypatch.setattr(f"{turns}._OVERDUE", 0.5, raising=False)
+
+
 @pytest.fixture
 def switch() -> Iterator[_Switch]:
     it = _Switch()
@@ -270,13 +276,13 @@ def test_a_stopped_loop_does_not_hold_up_those_behind_it(
 def test_a_turn_held_by_a_stopped_loop_raises(
     job: str, switch: _Switch, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("netgear_switch.transport.nsdp_turns._STOPPED", 0.2)
+    _short_limits(monkeypatch)
     switch.silent.set()
     loop = asyncio.new_event_loop()
-    task = loop.create_task(switch.start(AsyncUdpNsdpClient, job))
+    task = loop.create_task(switch.start(AsyncUdpNsdpClient, job, timeout=0.2))
     loop.run_until_complete(asyncio.sleep(0.1))
-    with pytest.raises(NsdpError, match="its event loop stands still"):
-        switch.run(UdpNsdpClient, job)
+    with pytest.raises(NsdpError, match=r"Nothing was sent.*probably blocked"):
+        switch.run(UdpNsdpClient, job, timeout=0.2)
     task.cancel()
     with contextlib.suppress(asyncio.CancelledError):
         loop.run_until_complete(task)
@@ -302,17 +308,97 @@ def test_a_cancelled_waiter_does_not_make_a_sync_call_raise(
 
 
 @_JOBS
-def test_a_sync_call_in_a_coroutine_does_not_wait_for_ever(
-    job: str, switch: _Switch, monkeypatch: pytest.MonkeyPatch
+@_BOTH
+def test_a_coroutine_that_joins_a_thread_waiting_for_its_own_task(
+    kind: Any, job: str, switch: _Switch, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("netgear_switch.transport.nsdp_turns._BLOCKING", 0.1)
+    """The task has the turn, but its loop is blocked: the thread must raise."""
+    _short_limits(monkeypatch)
+    raised: list[NsdpError] = []
+
+    def in_thread() -> None:
+        try:
+            switch.run(kind, job, timeout=0.2)
+        except NsdpError as exc:
+            raised.append(exc)
 
     async def run() -> None:
-        with pytest.raises(NsdpError, match=r"still in use.*asynchronous client"):
-            switch.start(UdpNsdpClient, job)
+        switch.silent.set()
+        task = asyncio.create_task(switch.start(AsyncUdpNsdpClient, job, timeout=0.2))
+        await asyncio.sleep(0.1)
+        thread = threading.Thread(target=in_thread, daemon=True)
+        thread.start()
+        thread.join(4)
+        with pytest.raises(NsdpError, match="timed out"):
+            await task
+        assert raised, "still waiting after 4 s"
 
-    with switch.held(UdpNsdpClient, job):
-        asyncio.run(run())
+    asyncio.run(run())
+    text = str(raised[0])
+    assert "Nothing was sent for an NSDP" in text
+    assert "to 127.0.0.1 in this process has had" in text
+    held = f"UDP port {switch.fixed}" if job == "read" else "v2 writes to 127.0.0.1:"
+    assert held in text
+    assert "event loop is probably blocked" in text
+
+
+@_BOTH
+def test_a_v2_write_does_not_hold_the_switch_while_it_waits_for_the_port(
+    kind: Any, switch: _Switch
+) -> None:
+    """Else a thread has the switch and waits for the port behind a task whose loop
+    is blocked by a synchronous write that waits for the switch."""
+
+    def start_write(which: Any) -> Any:
+        client = which(
+            "127.0.0.1",
+            client_port=switch.fixed,
+            server_port=switch.port,
+            auth_scheme="v2",
+        )
+        return client.write([write.pvid_tlv(1, 90)], password="pw")
+
+    def in_thread() -> None:
+        async def run() -> None:
+            await start_write(kind)
+
+        if kind is AsyncUdpNsdpClient:
+            asyncio.run(run())
+        else:
+            start_write(kind)
+
+    async def run() -> None:
+        reading = asyncio.create_task(switch.start(AsyncUdpNsdpClient, "read"))
+        await asyncio.sleep(0.05)
+        thread = threading.Thread(target=in_thread)
+        thread.start()
+        time.sleep(0.1)
+        start_write(UdpNsdpClient)  # blocks the loop of ``reading``
+        await reading
+        thread.join()
+
+    with switch.held(UdpNsdpClient, "read"):
+        _soon(lambda: asyncio.run(run()), 8)
+
+
+@_JOBS
+def test_a_long_line_is_not_cut_short(
+    job: str, switch: _Switch, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Behind a silent switch, waiting far longer than the limit of one turn."""
+    _short_limits(monkeypatch)
+    switch.silent.set()
+
+    def wait(number: int) -> str:
+        with pytest.raises(NsdpError) as caught:
+            switch.run((UdpNsdpClient, AsyncUdpNsdpClient)[number % 2], job, 0.1)
+        return str(caught.value)
+
+    start = time.monotonic()
+    with ThreadPoolExecutor(20) as pool:
+        for text in pool.map(wait, range(20)):
+            assert "timed out" in text
+    assert time.monotonic() - start > 2
 
 
 @_JOBS
@@ -416,15 +502,15 @@ def test_a_write_refused_because_of_another_program_says_so_and_is_not_repeated(
         )
         other = UdpNsdpClient("127.0.0.1", client_port=0, server_port=emulator.port)
         sent: list[Op] = []
-        exchange = client._exchange
+        ask = client._ask
 
-        def spoil(request: NSDPPacket) -> Any:
+        def spoil(request: NSDPPacket, *rest: Any) -> Any:
             if request.op == Op.WRITE_REQUEST:
                 other.read([Tag.AUTH_V2_SALT])
             sent.append(request.op)
-            return exchange(request)
+            return ask(request, *rest)
 
-        monkeypatch.setattr(client, "_exchange", spoil)
+        monkeypatch.setattr(client, "_ask", spoil)
 
         def run() -> None:
             done = client.write(

@@ -68,6 +68,9 @@ Every request leaves from port 63321, so only one can be under way at a time:
   be closed first.
 * **A synchronous client called from a coroutine** raises if a task of the same
   event loop has the port, because neither could then finish.
+* **If the event loop of the exchange that has the port is blocked**, those waiting
+  raise once it is past its time limit (17 seconds, or 29 for a v2 write), having
+  sent nothing. A long queue is not cut short.
 
 Writes with v2 authentication (below) to the same switch take turns in one process
 too, because each read of the salt makes the one before it useless. A write from

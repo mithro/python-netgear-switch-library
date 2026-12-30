@@ -9,6 +9,7 @@ from netgear_switch.protocols.nsdp import write
 from netgear_switch.protocols.nsdp.client import NsdpError, check_result
 from netgear_switch.protocols.nsdp.protocol import NSDPPacket, Op, Tag
 from netgear_switch.transport.aio.nsdp_udp import AsyncUdpNsdpClient, _udp_transceive
+from netgear_switch.transport.nsdp_turns import Turn
 from netgear_switch.transport.sync.nsdp_udp import UdpNsdpClient
 
 _MAC = b"\x00\x00\x00\x00\x00\x01"
@@ -240,7 +241,7 @@ def test_check_result_success_is_silent():
 
 
 def _fake_transceive(response: bytes | None):
-    async def transceive(payload, addr, *, client_port, interface, timeout, match):
+    async def transceive(payload, addr, *, match, **_kwargs):
         reply = response and match(_answering(response, payload), addr[0])
         if reply is None:
             raise TimeoutError("timed out")
@@ -359,6 +360,7 @@ def _run_transceive_with_fake_socket(fake: _FakeAioSocket, monkeypatch, **kwargs
                 interface=kwargs.get("interface"),
                 timeout=1.0,
                 match=lambda _data, _sender: None,
+                turn=Turn("a test", port=0, timeout=1.0),
             )
         )
     finally:
