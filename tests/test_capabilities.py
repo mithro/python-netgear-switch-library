@@ -408,3 +408,28 @@ def test_no_capability_entry_without_a_facade_method() -> None:
     assert not orphans, (
         f"capability entries with no SyncSwitch method: {sorted(orphans)}"
     )
+
+
+def test_event_log_is_served_only_where_a_capture_proves_it() -> None:
+    """``get_event_log`` is SNMP only, and proven on two models only.
+
+    The GSM7252PS (4526.10) and the S3300 (4526.11) were captured on
+    12 December 2026. The M4300s share the 4526.10 family but have no capture,
+    so they are UNVERIFIED, not supported; the GS728TPP has no vendor subtree,
+    so the table cannot exist there; every other backend refuses by name.
+    """
+    for key in ("gsm7252ps", "gsm7228ps"):
+        assert support(key, Backend.SNMP, "get_event_log").supported, key
+    for key in ("m4300-24x", "m4300-16x", "m7300", "xs748t"):
+        cap = support(key, Backend.SNMP, "get_event_log")
+        assert cap.support is Support.UNVERIFIED, key
+        assert "capture" in cap.reason
+    cap = support("gs728tpp", Backend.SNMP, "get_event_log")
+    assert cap.support is Support.UNSUPPORTED
+    assert "vendor" in cap.reason
+    for key in MODELS:
+        for backend in backends_for(key):
+            if backend is not Backend.SNMP:
+                cap = support(key, backend, "get_event_log")
+                assert cap.support is Support.UNSUPPORTED, (key, backend)
+                assert "only over SNMP" in cap.reason

@@ -21,6 +21,12 @@ reference, the complete `ngsw` CLI reference, the virtual-switch guide (how to
 test your own tools against a mock), and generated
 [model × protocol and model × functionality support tables](https://python-netgear-switch-library.readthedocs.io/en/latest/models/support.html).
 
+Besides the usual reads (ports, VLANs, PoE, sensors ...), `get_event_log` /
+`ngsw events` / the `get_event_log` MCP tool read the switch's own log of its
+last 256 events (link up/down, PoE, spanning tree), newest first -- not only
+where it sends its syslog. SNMP, GSM7252PS and S3300; see the
+[reading guide](https://python-netgear-switch-library.readthedocs.io/en/latest/guide/reading.html).
+
 Status: **early development.** See `docs/superpowers/specs/` for the design and
 `docs/superpowers/plans/` for the implementation plans.
 

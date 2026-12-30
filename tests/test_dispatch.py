@@ -104,6 +104,7 @@ def test_build_sync_nsdp_client_returns_udp_client() -> None:
 def test_build_async_nsdp_client_returns_async_udp_client() -> None:
     from netgear_switch.transport.aio.nsdp_udp import AsyncUdpNsdpClient
 
-    client = _dispatch.build_async_nsdp_client("10.1.5.20", "eth0")
+    # lo, not eth0: the client reads the interface's MAC, and only lo is on every host
+    client = _dispatch.build_async_nsdp_client("10.1.5.20", "lo")
     assert isinstance(client, AsyncUdpNsdpClient)
     assert client.host == "10.1.5.20"

@@ -39,6 +39,7 @@ from .protocols.http.endpoints import http_spec
 
 if TYPE_CHECKING:
     from .models import (
+        EventLog,
         LLDPNeighbor,
         MacEntry,
         PoEStatus,
@@ -757,6 +758,17 @@ class HttpReader:
         )
         return parse.parse_xui_syslog(self.session.get_page(path))
 
+    def get_event_log(self) -> EventLog:
+        """This backend does not serve the switch's own event log.
+
+        Refused by name rather than returned empty: an empty answer here
+        would be indistinguishable from a switch that has logged nothing.
+        """
+        raise UnsupportedCapabilityError(
+            f"model {self.model.key!r}: this backend does not expose "
+            "the switch's own event log"
+        )
+
 
 class AsyncHttpReader:
     """Asynchronous web-UI read facade (mirror of ``HttpReader``)."""
@@ -932,6 +944,17 @@ class AsyncHttpReader:
             self.model.key, self._spec.syslog_path, "remote-logging configuration"
         )
         return parse.parse_xui_syslog(await self.session.get_page(path))
+
+    async def get_event_log(self) -> EventLog:
+        """This backend does not serve the switch's own event log.
+
+        Refused by name rather than returned empty: an empty answer here
+        would be indistinguishable from a switch that has logged nothing.
+        """
+        raise UnsupportedCapabilityError(
+            f"model {self.model.key!r}: this backend does not expose "
+            "the switch's own event log"
+        )
 
     async def get_hostname(self) -> str:
         """This backend does not serve a host name field.
