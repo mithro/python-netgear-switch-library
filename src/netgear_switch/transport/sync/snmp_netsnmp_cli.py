@@ -13,7 +13,13 @@ import subprocess
 from typing import TYPE_CHECKING, Any, Protocol
 
 from ...errors import reason
-from ...protocols.snmp.client import SnmpError, SnmpNoReplyError, SnmpRow
+from ...protocols.snmp.client import (
+    SnmpError,
+    SnmpNoReplyError,
+    SnmpRow,
+    SnmpUnknownOutcomeError,
+)
+from ...protocols.snmp.write import set_timing
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -227,7 +233,10 @@ class NetsnmpCliClient:
         self.retries = retries
         self._runner = runner
 
-    def _base_args(self, binary: str) -> list[str]:
+    def _base_args(
+        self, binary: str, timing: tuple[float, int] | None = None
+    ) -> list[str]:
+        timeout, retries = timing or (self.timeout, self.retries)
         return [
             _which(binary),
             "-v2c",
@@ -235,9 +244,9 @@ class NetsnmpCliClient:
             self.community,
             *_OUTPUT_FLAGS,
             "-t",
-            str(self.timeout),
+            str(timeout),
             "-r",
-            str(self.retries),
+            str(retries),
         ]
 
     def get(self, oids: list[str]) -> list[SnmpRow]:
@@ -265,28 +274,37 @@ class NetsnmpCliClient:
         triples: list[str] = []
         for vb in varbinds:
             triples += list(_set_argv(vb))
-        argv = [*self._base_args("snmpset"), self.host, *triples]
-        # _run raises SnmpError on non-zero exit or any stderr (commitFailed,
-        # noSuchName, wrong type). The echoed varbinds are not looked at: the SET
-        # was accepted, whatever they look like.
-        try:
-            self._run(argv)
-        except SnmpError as exc:
-            # A timeout on a SET is ambiguous in a way that cost real debugging
-            # time: an agent SILENTLY DROPS a request whose community lacks write
-            # access (RFC-mandated -- no error is returned), so an unauthorized
-            # write community is indistinguishable from an unreachable host. Say
-            # so, since reads can be succeeding on the same host at the same time.
-            # (Observed on an S3300-52X whose communities are "pib"/"public", both
-            # Read/Write, while the fleet default write community is "private".)
-            if "Timeout" in str(exc):
-                raise SnmpNoReplyError(
-                    f"{exc} -- a SET that times out often means the write "
-                    "community is not authorized for writes on this device "
-                    "(agents drop unauthorized requests without replying); "
-                    "check the device's community list and its access mode"
-                ) from exc
-            raise
+        timeout, retries, limit = set_timing(varbinds, self.timeout, self.retries)
+        args = self._base_args("snmpset", (timeout, retries))
+        argv = [*args, self.host, *triples]
+        options = {} if limit is None else {"timeout": limit}
+        # The echoed varbinds are not looked at, nor need they be text: the SET was
+        # accepted, whatever they look like.
+        proc = self._finish(argv, errors="replace", **options)
+        stderr = (proc.stderr or "").strip()
+        if proc.returncode == 0 and not stderr:
+            return
+        error = self._failure(argv, proc)
+        # A timeout on a SET is ambiguous in a way that cost real debugging
+        # time: an agent SILENTLY DROPS a request whose community lacks write
+        # access (RFC-mandated -- no error is returned), so an unauthorized
+        # write community is indistinguishable from an unreachable host. Say
+        # so, since reads can be succeeding on the same host at the same time.
+        # (Observed on an S3300-52X whose communities are "pib"/"public", both
+        # Read/Write, while the fleet default write community is "private".)
+        if "Timeout" in stderr:
+            raise SnmpNoReplyError(
+                f"{error} -- a SET that times out often means the write "
+                "community is not authorized for writes on this device "
+                "(agents drop unauthorized requests without replying); "
+                "check the device's community list and its access mode"
+            )
+        # Exit 0 is an accepted SET, whatever was warned about. A signal, or an exit
+        # with no reason, can have come after the request went out.
+        if proc.returncode <= 0 or not stderr:
+            raise SnmpUnknownOutcomeError(str(error))
+        # The agent's refusal (commitFailed, noSuchName), or nothing was sent.
+        raise error
 
     def _invoke(
         self, argv: Sequence[str], *, empty_subtree_ok: bool = False
@@ -294,19 +312,30 @@ class NetsnmpCliClient:
         return parse_netsnmp_lines(self._run(argv), empty_subtree_ok=empty_subtree_ok)
 
     def _run(self, argv: Sequence[str]) -> str:
+        proc = self._finish(argv)
+        if proc.returncode != 0 or (proc.stderr or "").strip():
+            raise self._failure(argv, proc)
+        return str(proc.stdout)
+
+    def _finish(self, argv: Sequence[str], **options: Any) -> _CompletedProcess:
         kwargs: dict[str, Any] = {
             "capture_output": True,
             "text": True,
             "check": False,
+            **options,
         }
         try:
-            proc = self._runner(list(argv), **kwargs)
+            return self._runner(list(argv), **kwargs)
+        except subprocess.TimeoutExpired as exc:  # it has been killed
+            raise SnmpNoReplyError(
+                f"{argv[0]}: no answer from {self.host} within {exc.timeout} s"
+            ) from exc
         except OSError as exc:  # binary vanished between _which and run
             raise SnmpError(f"failed to run {argv[0]!r}: {reason(exc)}") from exc
+
+    def _failure(self, argv: Sequence[str], proc: _CompletedProcess) -> SnmpError:
         stderr = (proc.stderr or "").strip()
-        if proc.returncode != 0 or stderr:
-            raise SnmpError(
-                f"{argv[0]} exited {proc.returncode} for {self.host}: "
-                f"{stderr or 'unknown error'}"
-            )
-        return str(proc.stdout)
+        return SnmpError(
+            f"{argv[0]} exited {proc.returncode} for {self.host}: "
+            f"{stderr or 'unknown error'}"
+        )

@@ -1569,6 +1569,16 @@ class VirtualSwitchState:
                 self._refuse_vlan_creation_if_unsupported(oid)
                 if int(value) == oids.ROW_STATUS_CREATE_AND_GO:
                     self.vlans[vid] = VlanSim(name="")
+            elif int(value) in (
+                oids.ROW_STATUS_CREATE_AND_GO,
+                oids.ROW_STATUS_CREATE_AND_WAIT,
+            ):
+                # ASSUMED from RFC 2579 (RowStatus): creating a row that exists is
+                # refused. No switch was measured. A SET sent again because its
+                # reply was lost runs into this.
+                raise InconsistentValueError(
+                    f"VLAN {vid} exists already (inconsistentValue at {oid})"
+                )
             return
 
         # dot1qVlanStaticName.<vid>

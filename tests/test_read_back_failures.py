@@ -194,24 +194,45 @@ def _is_read(name: str, args: tuple[Any, ...]) -> bool:
     return name in {"get_page", "get", "walk", "read"}
 
 
+#: What a write raises that a test refuses for good.
+_LOST = HttpError("refused for good")
+
+
+def _once(args: tuple[Any, ...]) -> bool:
+    """Whether the real clients never send this write twice."""
+    varbinds = args[0] if isinstance(args[0], list) else [args[0]]
+    return any(getattr(varbind, "once", False) for varbind in varbinds)
+
+
 class _Link:
     """A client or session that notes the writes, and can fail.
 
     ``reads_fail_after`` writes, every read raises ``fault``. Write number
     ``refused`` raises it too, or gets the answer ``refusal``. Number ``reply_lost``
-    is done, and then raises it. ``page`` is what a failing read gives instead."""
+    is done, and then raises it. ``page`` is what a failing read gives instead.
+
+    From write number ``refused_from`` on, every one raises ``refusing``. ``fail_once``
+    is ``(writes, reads)``: that many reads after that many writes, one read raises
+    ``fault``. ``repeated`` is a write that is sent twice, as by a client that got no
+    reply to the first; the second answer counts."""
 
     def __init__(
         self,
         real: Any,
         *,
-        fault: Exception | None = None,
+        fault: BaseException | None = None,
         reads_fail_after: int | None = None,
         refused: int | None = None,
         refusal: str | None = None,
         reply_lost: int | None = None,
         page: str | None = None,
+        refused_from: int | None = None,
+        refusing: BaseException = _LOST,
+        fail_once: tuple[int, int] | None = None,
+        repeated: int | None = None,
     ) -> None:
+        self._refused_from, self._fail_once = refused_from, fail_once
+        self._repeated, self._refusing = repeated, refusing
         self._real, self._fault = real, fault
         self._after, self._refused, self._refusal = reads_fail_after, refused, refusal
         self._reply_lost, self._page = reply_lost, page
@@ -233,12 +254,21 @@ class _Link:
                         return self._refusal
                     assert self._fault is not None
                     raise self._fault
+                if self._refused_from and self.writes >= self._refused_from:
+                    raise self._refusing
+                if self.writes == self._repeated and not _once(args):
+                    method(*args, **kwargs)
                 if self.writes == self._reply_lost:
                     method(*args, **kwargs)
                     assert self._fault is not None
                     raise self._fault
             elif _is_read(name, args):
                 self.log.append("read")
+                last = "".join(event[0] for event in self.log).rpartition("w")[2]
+                if (self.writes, len(last)) == self._fail_once:
+                    self._fail_once = None
+                    assert self._fault is not None
+                    raise self._fault
                 if self._after is not None and self.writes >= self._after:
                     if self._page is not None:
                         return self._page
@@ -270,12 +300,14 @@ def _drive(
     op: str,
     use_async: bool,
     watch: Callable[[_Link], None] = lambda _link: None,
+    prepare: Callable[[VirtualSwitchState], None] = lambda _state: None,
     **faults: Any,
 ) -> _Link:
     """Call ``op`` on a new virtual switch; the link says what went over it."""
     model = get_model(key)
     sw = VirtualSwitch(model=key, ssh=False)
     args, _ = _CALLS[op](sw.state)
+    prepare(sw.state)
     kwargs: dict[str, Any] = {"timeouts": _QUICK} if op in _TIMED else {}
     if family == "cli" and op == "set_poe":
         kwargs["timeouts"] = _QUICK
@@ -413,6 +445,17 @@ def test_a_write_that_was_refused_is_not_called_sent(
             assert name in text
 
 
+@pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.parametrize(
+    ("key", "op"), [(key, op) for family, key, op in _CASES if family == "snmp"]
+)
+def test_a_repeated_snmp_write_does_no_harm(key: str, op: str, use_async: bool) -> None:
+    """The clients send a SET again if no reply came. Each has to stand that, or be
+    marked as one that is never repeated."""
+    for number in range(1, _drive("snmp", key, op, use_async).writes + 1):
+        _drive("snmp", key, op, use_async, repeated=number)
+
+
 def test_every_public_method_of_every_writer_is_driven() -> None:
     for classes in _WRITERS.values():
         for writer in classes:
@@ -534,7 +577,10 @@ _CYCLES = pytest.mark.parametrize(
 
 
 def _cycle(
-    monkeypatch: pytest.MonkeyPatch, *case: Any, **faults: Any
+    monkeypatch: pytest.MonkeyPatch,
+    *case: Any,
+    raises: type[BaseException] = WriteVerificationError,
+    **faults: Any,
 ) -> tuple[str, bool]:
     """The error of a failing power cycle, and whether the port then has PoE on."""
     made: list[VirtualSwitch] = []
@@ -546,7 +592,7 @@ def _cycle(
             made.append(self)
 
     monkeypatch.setitem(globals(), "VirtualSwitch", Switch)
-    with pytest.raises(WriteVerificationError) as caught:
+    with pytest.raises(raises) as caught:
         _drive(*case, **faults)
     return str(caught.value), made[0].state.poe[port].admin
 
@@ -575,11 +621,9 @@ def test_a_power_cycle_that_cannot_switch_poe_on_again_warns(
     use_async: bool,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    text, on = _cycle(
-        monkeypatch, family, key, op, use_async, fault=_FAULTS[family], refused=2
-    )
+    text, on = _cycle(monkeypatch, family, key, op, use_async, refused_from=2)
     assert not on
-    assert "was switched off and MAY STILL BE OFF" in text
+    assert "MAY NOT BE ON, as it was before" in text
 
 
 @pytest.mark.parametrize("use_async", [False, True])
@@ -601,3 +645,142 @@ def test_a_link_that_never_drops_does_not_leave_the_port_off(
     assert on
     assert "did not turn off within 1s. PoE on port" in text
     assert "was then switched on again" in text
+
+
+def _port_off(state: VirtualSwitchState) -> None:
+    poe = state.poe[_powered(state)]
+    poe.admin, poe.power_mw = False, 0
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.parametrize("op", ["cycle_poe", "clear_poe_fault"])
+def test_a_page_lost_before_poe_on_does_not_leave_the_port_off(
+    op: str, use_async: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The GS728TPP writer reads twice between its writes: "off" back, and the state
+    before "on". Losing the second kept "on" from being sent."""
+    fault = _FAULTS["http"]
+    case = ("http", "gs728tpp", op, use_async)
+    text, on = _cycle(monkeypatch, *case, fault=fault, fail_once=(1, 2))
+    assert on
+    assert "was then switched on again" in text
+    assert str(fault) in text
+
+
+@_CYCLES
+@pytest.mark.parametrize(
+    ("faults", "said"),
+    [
+        ({"fail_once": (1, 1)}, "was off before, and was left off"),
+        ({"fail_once": (2, 1)}, "was then switched off again, as it was before"),
+        ({"refused_from": 2}, "MAY NOT BE OFF, as it was before"),
+    ],
+)
+def test_a_failed_cycle_of_a_port_that_was_off_leaves_it_off(
+    family: str,
+    key: str,
+    op: str,
+    use_async: bool,
+    faults: dict[str, Any],
+    said: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    text, on = _cycle(
+        monkeypatch,
+        *(family, key, op, use_async),
+        fault=_FAULTS[family],
+        prepare=_port_off,
+        **faults,
+    )
+    assert not on
+    assert said in text
+
+
+@_CYCLES
+def test_a_cycle_that_succeeds_ends_with_poe_on(
+    family: str, key: str, op: str, use_async: bool
+) -> None:
+    states: list[VirtualSwitchState] = []
+
+    def prepare(state: VirtualSwitchState) -> None:
+        _port_off(state)
+        states.append(state)
+
+    port = _powered(VirtualSwitch(key).state)
+    _drive(family, key, op, use_async, prepare=prepare)
+    assert states[0].poe[port].admin
+
+
+@_CYCLES
+@pytest.mark.parametrize("was_on", [True, False])
+@pytest.mark.parametrize("writes", [1, 2])
+def test_an_interrupted_cycle_restores_the_port(
+    family: str,
+    key: str,
+    op: str,
+    use_async: bool,
+    was_on: bool,
+    writes: int,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    fault = asyncio.CancelledError() if use_async else KeyboardInterrupt()
+    _, on = _cycle(
+        monkeypatch,
+        *(family, key, op, use_async),
+        raises=type(fault),
+        fault=fault,
+        fail_once=(writes, 1),
+        **({} if was_on else {"prepare": _port_off}),
+    )
+    assert on is was_on
+    assert "MAY NOT BE" not in caplog.text
+
+
+@_CYCLES
+def test_an_interrupted_cycle_that_cannot_restore_the_port_warns(
+    family: str,
+    key: str,
+    op: str,
+    use_async: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    fault = asyncio.CancelledError() if use_async else KeyboardInterrupt()
+    _, on = _cycle(
+        monkeypatch,
+        *(family, key, op, use_async),
+        raises=type(fault),
+        fault=fault,
+        fail_once=(1, 1),
+        refused_from=2,
+    )
+    assert not on
+    assert f"{key}: PoE on port" in caplog.text
+    assert "MAY NOT BE ON, as it was before" in caplog.text
+    assert "refused for good" in caplog.text
+
+
+@_CYCLES
+def test_an_interruption_of_the_restoring_is_logged_too(
+    family: str,
+    key: str,
+    op: str,
+    use_async: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The first error may be anything; here a read-back failed."""
+    fault = asyncio.CancelledError() if use_async else KeyboardInterrupt()
+    _, on = _cycle(
+        monkeypatch,
+        *(family, key, op, use_async),
+        raises=type(fault),
+        fault=_FAULTS[family],
+        fail_once=(1, 1),
+        refused_from=2,
+        refusing=fault,
+    )
+    assert not on
+    assert f"{key}: PoE on port" in caplog.text
+    assert "MAY NOT BE ON, as it was before" in caplog.text

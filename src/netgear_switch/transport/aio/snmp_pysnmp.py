@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 
 from ...errors import reason
 from ...protocols.snmp.client import ABSENT_TYPES, SnmpError, SnmpNoReplyError, SnmpRow
+from ...protocols.snmp.write import set_timing
 
 if TYPE_CHECKING:
     from ...protocols.snmp.write import SetVarbind
@@ -239,8 +240,9 @@ class PysnmpClient:
         hlapi = _pysnmp_asyncio()
         engine = hlapi.SnmpEngine()
         try:
+            timeout, retries, _ = set_timing(varbinds, self.timeout, self.retries)
             target = await hlapi.UdpTransportTarget.create(
-                (self.host, self.port), timeout=self.timeout, retries=self.retries
+                (self.host, self.port), timeout=timeout, retries=retries
             )
             objects = [
                 hlapi.ObjectType(hlapi.ObjectIdentity(vb.oid), _to_set_value(hlapi, vb))

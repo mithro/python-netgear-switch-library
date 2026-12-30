@@ -36,3 +36,8 @@ Internal: what a PoE write raises when it was sent, but reading it back failed.
 
 .. automodule:: netgear_switch._read_back
    :members:
+
+Internal: what becomes of a port whose power cycle fails or is interrupted.
+
+.. automodule:: netgear_switch._poe_cycle
+   :members:

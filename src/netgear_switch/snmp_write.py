@@ -14,13 +14,13 @@ import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from . import _poe_cycle
+from ._poe_cycle import PoeCycle, async_restoring, restoring
 from ._read_back import (
     SentWrite,
     description_write,
     membership_write,
     mgmt_ip_write,
-    poe_left_off,
-    poe_on_again,
 )
 from .errors import (
     ProtectedPortError,
@@ -35,6 +35,7 @@ from .protocols.snmp.write import (
     SetVarbind,
     encode_port_bitmap,
     membership_bitmaps,
+    row_status,
     vlan_bitmap_width,
 )
 from .registry import Backend
@@ -65,11 +66,14 @@ def _poe_admin_oid(port: int) -> str:
 # commitFailed, as did := a VLAN id that does not exist.
 _DEFAULT_VLAN = 1
 
-#: SMI RowStatus ``destroy``. The one row-status value the FASTPATH syslog host
-#: table honours: creation is refused through every mechanism (see
-#: ``SnmpWriter.add_syslog_collector``) while destroy works, LIVE-VERIFIED on
-#: m4300-24x 10.1.5.13 2026-08-05.
-_ROW_DESTROY = "6"
+
+def _poe_restore(port: int, on: bool) -> SetVarbind:
+    limit = _poe_cycle.RESTORE_LIMIT
+    return SetVarbind(_poe_admin_oid(port), 1 if on else 2, "i", within=limit)
+
+
+def _vlan_row(vlan: int, value: int) -> SetVarbind:
+    return row_status(oids.DOT1Q_VLAN_STATIC_ROW_STATUS, vlan, value)
 
 
 def _vlan_bitmap(vlans: Iterable[int]) -> bytes:
@@ -479,7 +483,10 @@ class SnmpWriter:
         is undefined on real hardware (RFC 3416); a real agent may reject it
         or collapse it (last-wins), silently defeating the off->on re-arm.
         Shared by ``cycle_poe`` (recovery = delivering) and ``clear_poe_fault``
-        (recovery = delivering OR searching, i.e. detect has left FAULT)."""
+        (recovery = delivering OR searching, i.e. detect has left FAULT).
+
+        A cycle that succeeds ends with PoE on, even if it was off before. One that
+        fails or is interrupted restores what was there: see ``_poe_cycle``."""
         before = self._poe_status(port)
         write = SentWrite(f"PoE power cycle of port {port}", before)
 
@@ -494,8 +501,12 @@ class SnmpWriter:
         def switch(on: bool) -> None:
             self.client.set(SetVarbind(_poe_admin_oid(port), 1 if on else 2, "i"))
 
-        # Phase 1: off, poll until unused/searching + link down.
-        try:
+        def restore(on: bool) -> None:
+            self.client.set(_poe_restore(port, on))
+
+        cycle = PoeCycle(self.model.key, port, before, write)
+        with restoring(cycle, restore):
+            # Phase 1: off, poll until unused/searching + link down.
             with write.step("PoE off"):
                 switch(on=False)
             deadline = clock() + timeouts.off_timeout
@@ -508,29 +519,19 @@ class SnmpWriter:
                         after=status(),
                     )
                 sleep(timeouts.poll_interval)
-        except WriteVerificationError as exc:
-            # The port is off, or may be. A power cycle that stops here must not
-            # leave its device without power, so send the second half anyway.
-            try:
-                switch(on=True)
-            except Exception as again:
-                raise poe_left_off(port, exc, again) from exc.__cause__ or exc
-            raise poe_on_again(port, exc) from exc.__cause__ or exc
-        # Phase 2: on, poll until the caller's recovery predicate is met.
-        try:
+            # Phase 2: on, poll until the caller's recovery predicate is met.
+            cycle.on_sent = True
             with write.step("PoE on"):
                 switch(on=True)
-        except WriteVerificationError as exc:
-            raise poe_left_off(port, exc) from exc.__cause__ or exc
-        deadline = clock() + timeouts.on_timeout
-        while not on_recovered(before, status()):
-            if clock() >= deadline:
-                raise WriteVerificationError(
-                    on_timeout_message.format(timeout=timeouts.on_timeout),
-                    before=before,
-                    after=status(),
-                )
-            sleep(timeouts.poll_interval)
+            deadline = clock() + timeouts.on_timeout
+            while not on_recovered(before, status()):
+                if clock() >= deadline:
+                    raise WriteVerificationError(
+                        on_timeout_message.format(timeout=timeouts.on_timeout),
+                        before=before,
+                        after=status(),
+                    )
+                sleep(timeouts.poll_interval)
 
     def cycle_poe(
         self,
@@ -821,11 +822,7 @@ class SnmpWriter:
         with write.step():
             self.client.set_many(
                 [
-                    SetVarbind(
-                        f"{oids.DOT1Q_VLAN_STATIC_ROW_STATUS}.{vlan}",
-                        oids.ROW_STATUS_CREATE_AND_GO,
-                        "i",
-                    ),
+                    _vlan_row(vlan, oids.ROW_STATUS_CREATE_AND_GO),
                     SetVarbind(f"{oids.DOT1Q_VLAN_STATIC_NAME}.{vlan}", name, "s"),
                 ]
             )
@@ -859,13 +856,7 @@ class SnmpWriter:
                 )
         write = SentWrite(f"deletion of VLAN {vlan}", before)
         with write.step():
-            self.client.set(
-                SetVarbind(
-                    f"{oids.DOT1Q_VLAN_STATIC_ROW_STATUS}.{vlan}",
-                    oids.ROW_STATUS_DESTROY,
-                    "i",
-                )
-            )
+            self.client.set(_vlan_row(vlan, oids.ROW_STATUS_DESTROY))
         with write.read_back():
             after = self._vlan(vlan)
         if after is not None:
@@ -980,7 +971,7 @@ class SnmpWriter:
         write = SentWrite(f"removal of syslog collector {host!r}", before.servers)
         with write.step():
             self.client.set(
-                SetVarbind(f"{vo.syslog_host_status}.{row.index}", _ROW_DESTROY, "i")
+                row_status(vo.syslog_host_status, row.index, oids.ROW_STATUS_DESTROY)
             )
         with write.read_back():
             after = self._reader.get_syslog()
@@ -1202,8 +1193,12 @@ class AsyncSnmpWriter:
         async def switch(on: bool) -> None:
             await self.client.set(SetVarbind(_poe_admin_oid(port), 1 if on else 2, "i"))
 
-        # Phase 1: off, poll until unused/searching + link down.
-        try:
+        async def restore(on: bool) -> None:
+            await self.client.set(_poe_restore(port, on))
+
+        cycle = PoeCycle(self.model.key, port, before, write)
+        async with async_restoring(cycle, restore):
+            # Phase 1: off, poll until unused/searching + link down.
             with write.step("PoE off"):
                 await switch(on=False)
             deadline = clock() + timeouts.off_timeout
@@ -1216,29 +1211,19 @@ class AsyncSnmpWriter:
                         after=await status(),
                     )
                 await sleep(timeouts.poll_interval)
-        except WriteVerificationError as exc:
-            # The port is off, or may be. A power cycle that stops here must not
-            # leave its device without power, so send the second half anyway.
-            try:
-                await switch(on=True)
-            except Exception as again:
-                raise poe_left_off(port, exc, again) from exc.__cause__ or exc
-            raise poe_on_again(port, exc) from exc.__cause__ or exc
-        # Phase 2: on, poll until the caller's recovery predicate is met.
-        try:
+            # Phase 2: on, poll until the caller's recovery predicate is met.
+            cycle.on_sent = True
             with write.step("PoE on"):
                 await switch(on=True)
-        except WriteVerificationError as exc:
-            raise poe_left_off(port, exc) from exc.__cause__ or exc
-        deadline = clock() + timeouts.on_timeout
-        while not on_recovered(before, await status()):
-            if clock() >= deadline:
-                raise WriteVerificationError(
-                    on_timeout_message.format(timeout=timeouts.on_timeout),
-                    before=before,
-                    after=await status(),
-                )
-            await sleep(timeouts.poll_interval)
+            deadline = clock() + timeouts.on_timeout
+            while not on_recovered(before, await status()):
+                if clock() >= deadline:
+                    raise WriteVerificationError(
+                        on_timeout_message.format(timeout=timeouts.on_timeout),
+                        before=before,
+                        after=await status(),
+                    )
+                await sleep(timeouts.poll_interval)
 
     async def cycle_poe(
         self,
@@ -1486,11 +1471,7 @@ class AsyncSnmpWriter:
         with write.step():
             await self.client.set_many(
                 [
-                    SetVarbind(
-                        f"{oids.DOT1Q_VLAN_STATIC_ROW_STATUS}.{vlan}",
-                        oids.ROW_STATUS_CREATE_AND_GO,
-                        "i",
-                    ),
+                    _vlan_row(vlan, oids.ROW_STATUS_CREATE_AND_GO),
                     SetVarbind(f"{oids.DOT1Q_VLAN_STATIC_NAME}.{vlan}", name, "s"),
                 ]
             )
@@ -1520,13 +1501,7 @@ class AsyncSnmpWriter:
                 )
         write = SentWrite(f"deletion of VLAN {vlan}", before)
         with write.step():
-            await self.client.set(
-                SetVarbind(
-                    f"{oids.DOT1Q_VLAN_STATIC_ROW_STATUS}.{vlan}",
-                    oids.ROW_STATUS_DESTROY,
-                    "i",
-                )
-            )
+            await self.client.set(_vlan_row(vlan, oids.ROW_STATUS_DESTROY))
         with write.read_back():
             after = await self._vlan(vlan)
         if after is not None:
@@ -1602,7 +1577,7 @@ class AsyncSnmpWriter:
         write = SentWrite(f"removal of syslog collector {host!r}", before.servers)
         with write.step():
             await self.client.set(
-                SetVarbind(f"{vo.syslog_host_status}.{row.index}", _ROW_DESTROY, "i")
+                row_status(vo.syslog_host_status, row.index, oids.ROW_STATUS_DESTROY)
             )
         with write.read_back():
             after = await self._reader.get_syslog()

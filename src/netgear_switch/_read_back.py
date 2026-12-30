@@ -101,25 +101,3 @@ def mgmt_ip_write(
             "the address that this connection uses"
         ),
     )
-
-
-def poe_on_again(port: int, exc: WriteVerificationError) -> WriteVerificationError:
-    """A power cycle that failed in its first half, then switched PoE on again."""
-    return WriteVerificationError(
-        f"{exc}. PoE on port {port} was then switched on again, because the port was "
-        "off or may have been; that was accepted, but not read back",
-        before=exc.before,
-        after=exc.after,
-    )
-
-
-def poe_left_off(
-    port: int, exc: WriteVerificationError, again: Exception | None = None
-) -> WriteVerificationError:
-    """A power cycle that could not switch PoE on again."""
-    why = f": switching it on again failed too: {reason(again)}" if again else ""
-    return WriteVerificationError(
-        f"{exc}. PoE on port {port} was switched off and MAY STILL BE OFF{why}",
-        before=exc.before,
-        after=exc.after,
-    )
