@@ -363,7 +363,7 @@ def render_poe(
         )
         # "None" (no schedule) on every row of all three captures.
         cells += _cell(inst, "1_2_19", "None")
-        cells += _cell(inst, "1_2_15", power(sim.power_mw or 0))
+        cells += _cell(inst, "1_2_15", power(sim.shown_power_mw))
         cells += _cell(inst, "1_2_17", _DETECT_TEXT.get(sim.detect, "Other Fault"))
         cells += _cell(inst, "1_2_20", "Reset")
         body += xui.row(inst, cells, checkbox=checkbox)

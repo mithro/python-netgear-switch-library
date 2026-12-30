@@ -523,6 +523,98 @@ def test_a_short_or_unreadable_vendor_power_walk_raises(
     refused([bad, *tables[column][1:]], f"power 'n/a' at {bad.oid}")
 
 
+@pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.parametrize("keeps_row", [False, True])
+@pytest.mark.parametrize("key", ["gsm7228ps", "gsm7252ps", "m4300-16x"])
+def test_set_poe_off_whether_or_not_the_power_row_stays(
+    key: str, keeps_row: bool, use_async: bool
+) -> None:
+    """The gsm7252ps keeps the row, with 0; the others are not measured."""
+    model = get_model(key)
+    column = oids.vendor_oids(model).poe_power_mw
+
+    class Agent(_Agent):
+        def set_many(self, vbs: list[SetVarbind]) -> None:
+            super().set_many(vbs)
+            row = SnmpRow(f"{column}.1.1", 0, "Gauge32")
+            self.tables[column] = [row] * keeps_row + self.tables[column][1:]
+
+    agent = Agent(_captured_rows(key))
+    if use_async:
+        writer = AsyncSnmpWriter(_AsyncAgent(agent), model)
+        asyncio.run(writer.set_poe(1, on=False, force=True))
+    else:
+        SnmpWriter(agent, model).set_poe(1, on=False, force=True)
+    port = _get_poe(agent, key, use_async=use_async)[0]
+    assert (port.port, port.admin_enabled) == (1, False)
+    assert port.power_mw == (0 if keeps_row else None)
+    # The same row missing from an enabled port is a walk that lost something.
+    agent.tables[column] = [
+        r for r in agent.tables[column] if not r.oid.endswith(".1.2")
+    ]
+    with pytest.raises(SnmpError, match=r"PoE ports \[2\] have no vendor power row"):
+        _get_poe(agent, key, use_async=use_async)
+
+
+@pytest.mark.parametrize("back_on", [False, True])
+@pytest.mark.parametrize("key", ["gsm7228ps", "gsm7252ps", "m4300-16x"])
+def test_the_fake_reports_no_power_on_a_port_turned_off(
+    key: str, back_on: bool
+) -> None:
+    sw = VirtualSwitch(model=key)
+    port, draw = next((p, s.power_mw) for p, s in sw.state.poe.items() if s.power_mw)
+    sw.state.apply_poe_admin(port, on=False)
+    if back_on:
+        sw.state.apply_poe_admin(port, on=True)
+    sw.start()  # the SNMP face answers from the state as it is here
+    try:
+        for backend in ("snmp", "http", "cli"):
+            power = _read(sw, backend)[port].power_mw
+            assert power == (draw if back_on else 0), backend
+    finally:
+        sw.stop()
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+def test_a_stack_whose_second_unit_hides_a_gap_raises(use_async: bool) -> None:
+    """5 ports of unit 1 and all 48 of unit 2: every number occurs, 5 of them twice."""
+    tables = {
+        column: [r for r in rows if int(r.oid.rsplit(".", 1)[1]) <= 5]
+        + [
+            SnmpRow(f"{column}.2.{r.oid.rsplit('.', 1)[1]}", r.value, r.snmp_type)
+            for r in rows
+        ]
+        for column, rows in _captured_rows("gsm7252ps").items()
+    }
+    with pytest.raises(SnmpError, match=r"PoE ports \[1, 2, 3, 4, 5\] more than once"):
+        _get_poe(_Agent(tables), "gsm7252ps", use_async=use_async)
+
+
+@pytest.mark.parametrize("backend", ["cli", "http"])
+def test_a_repeated_port_raises_over_cli_and_web(backend: str) -> None:
+    model = get_model("m4300-16x")
+    message = r"PoE ports \[1\] more than once"
+    if backend == "http":
+        page = (_FIX / "http" / _PAGES["m4300-16x"]).read_text()
+        rows = [m.start() for m in re.finditer(r"NAME=\S*\.v_1_2_1 ", page)]
+        first = page[rows[0] : rows[1]].replace("NAME=1.0.16.", "NAME=1.99.16.")
+        assert "NAME=1.99.16.v_1_2_1 " in first
+        session: Any = _Page(page + first)
+        with pytest.raises(HttpUnexpectedPageError, match=message):
+            HttpReader(session, model).get_poe()
+        return
+    text = (_FIX / "cli" / _CLI["m4300-16x"]).read_text()
+    line = next(x for x in text.splitlines(keepends=True) if x.startswith("1/0/1 "))
+
+    class Session:
+        def run(self, command: str) -> str:
+            return text.replace(line, line + line.replace("1/0/1 ", "2/0/1 "))
+
+    session = Session()
+    with pytest.raises(CliCommandError, match=message):
+        CliReader(session, model).get_poe()
+
+
 def test_the_fake_has_a_power_row_for_every_poe_port() -> None:
     """Idle ports too, as on the three switches that have the column."""
     for key in ("gsm7228ps", "gsm7252ps", "m4300-16x"):

@@ -442,6 +442,17 @@ class PoeSim:
     device_class: int | None = None
 
     @property
+    def shown_power_mw(self) -> int:
+        """The power the switch reports now, 0 on a port whose PoE is turned off.
+
+        Measured over SNMP on a gsm7252ps (10.1.5.23, ports 12 and 16, 2026-12-30):
+        the row is there and holds 0. The other models and faces are taken to do the
+        same, since such a port gives no power. ``power_mw`` keeps what the attached
+        device draws, for when the port is turned on again.
+        """
+        return self.power_mw if self.admin else 0
+
+    @property
     def shown_class(self) -> int | None:
         """The class the switch reports now. Only a port delivering power has one.
 
@@ -1133,7 +1144,10 @@ class VirtualSwitchState:
             # Per-port delivered-power (mW) is a Netgear VENDOR column; a model
             # with no vendor subtree (gs728tpp) exposes no such column at all.
             if v is not None:
-                m[f"{v.poe_power_mw}.1.{port}"] = ("Gauge32", str(psim.power_mw))
+                m[f"{v.poe_power_mw}.1.{port}"] = (
+                    "Gauge32",
+                    str(psim.shown_power_mw),
+                )
 
         # Vendor box sensors (fan RPM / PSU watts / temperature) -- only for a
         # model with a vendor subtree. Empty ``sensors`` on a no-vendor model.

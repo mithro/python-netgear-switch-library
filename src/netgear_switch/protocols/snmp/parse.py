@@ -714,9 +714,9 @@ def parse_poe(
     drift (not absence) and raises SnmpError naming the offending port.
     ``power_mw`` is the vendor per-port power walk, matched to a port by the
     final OID suffix component. ``None`` says the model has no such column (the
-    GS728TPP), and every port reads ``power_mw=None``. Otherwise a port without a
-    row raises: idle ports have one too (48 of 48 on a gsm7252ps and a gsm7228ps,
-    16 of 16 on an m4300-16x, four reads each, 2026-12-30).
+    GS728TPP), and every port reads ``power_mw=None``. Otherwise an enabled port
+    without a row raises: idle ports have one too (48 of 48 on a gsm7252ps and a
+    gsm7228ps, 16 of 16 on an m4300-16x, four reads each, 2026-12-30).
     """
     from . import oids
 
@@ -749,7 +749,15 @@ def parse_poe(
                 f"non-integer PoE power {row.value!r} at {row.oid}"
             ) from exc
     if power_mw is not None:
-        unpowered = sorted({port for _group, port in cols} - set(mw))
+        # A port whose PoE is turned off may lack the row, and then reads None. A
+        # gsm7252ps has it, holding 0 (10.1.5.23, ports 12 and 16, 2026-12-30). No
+        # gsm7228ps or m4300-16x port was off, so they are not measured, and raising
+        # there would fail a set_poe(off) that the switch had accepted.
+        unpowered = sorted(
+            port
+            for (_group, port), c in cols.items()
+            if c.get(3) == 1 and port not in mw
+        )
         if unpowered:
             raise SnmpError(f"PoE ports {unpowered} have no vendor power row")
 

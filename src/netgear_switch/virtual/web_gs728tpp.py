@@ -136,7 +136,7 @@ def render_poe(state: VirtualSwitchState) -> str:
         f"<powerPriority>{_POE_PRIORITY[sim.priority]}</powerPriority>"
         f"<powerClassification>{(sim.shown_class or 0) + 1}</powerClassification>"
         f"<outputVoltage>0</outputVoltage><outputCurrent>0</outputCurrent>"
-        f"<outputPower>{sim.power_mw}</outputPower>"
+        f"<outputPower>{sim.shown_power_mw}</outputPower>"
         f"<powerLimit>{'' if sim.limit_mw is None else sim.limit_mw}</powerLimit>"
         "</Interface>"
         for p, sim in sorted(state.poe.items())
