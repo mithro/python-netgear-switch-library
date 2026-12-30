@@ -349,7 +349,7 @@ def test_goahead_face_xml_api_login_and_wrong_password(goahead_face) -> None:
     client = HttpClient(f"127.0.0.1:{port}", "password", _GS728TPP_SPEC)
     try:
         client.login()
-        assert client._session_path  # captured from the 302 redirect
+        assert client._login.path  # captured from the 302 redirect
     finally:
         client.close()
 

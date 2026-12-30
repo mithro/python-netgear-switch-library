@@ -13,13 +13,15 @@ from netgear_switch.errors import (
     HttpUnexpectedPageError,
 )
 from netgear_switch.protocols.http.crypt import merge_hash_md5
-from netgear_switch.protocols.http.endpoints import LoginScheme, http_spec
+from netgear_switch.protocols.http.endpoints import HTTP_SPECS, LoginScheme, http_spec
 from netgear_switch.protocols.http.session import MultipartFile
 from netgear_switch.registry import get_model
 from netgear_switch.transport.http.client import (
     AsyncHttpClient,
     HttpClient,
     _extract_session_token,
+    _is_login_page,
+    _Login,
     _login_body,
     _token_form_field,
     _token_params,
@@ -324,7 +326,7 @@ def test_sync_get_page_mid_session_redirect_to_login_raises_auth() -> None:
     )
     # Skip login() so no SID cookie is set; the handler serves the
     # "redirect to login" page as it would for a server-expired session.
-    client._logged_in = True
+    client._login = _Login()
     with pytest.raises(HttpAuthError, match=r"session lost fetching /dashboard\.cgi"):
         client.get_page("/dashboard.cgi")
     client.close()
@@ -382,7 +384,7 @@ def test_sync_gambit_login_gets_login_path_but_posts_to_login_post_path() -> Non
     )
     try:
         client.login()
-        assert client._token == _GAMBIT_TOKEN
+        assert client._login.token == _GAMBIT_TOKEN
         page = client.get_page(_GAMBIT_SPEC.sysinfo_path)
         assert "sysinfo ok" in page
     finally:
@@ -436,8 +438,7 @@ def test_sync_get_page_mid_session_stale_gambit_token_raises_auth() -> None:
         _GAMBIT_SPEC,
         transport=httpx.MockTransport(_gambit_handler),
     )
-    client._logged_in = True
-    client._token = "stale-token"  # the server no longer recognizes this
+    client._login = _Login(token="stale-token")  # the server no longer recognizes this
     try:
         with pytest.raises(
             HttpAuthError, match=r"session lost fetching /iss/specific/sysInfo\.html"
@@ -457,8 +458,7 @@ def test_async_get_page_mid_session_stale_gambit_token_raises_auth() -> None:
             _GAMBIT_SPEC,
             transport=httpx.MockTransport(_gambit_handler),
         )
-        client._logged_in = True
-        client._token = "stale-token"
+        client._login = _Login(token="stale-token")
         try:
             with pytest.raises(
                 HttpAuthError,
@@ -476,7 +476,7 @@ def test_async_get_page_mid_session_redirect_to_login_raises_auth() -> None:
         client = AsyncHttpClient(
             "sw.example", _PASSWORD, _SPEC, transport=httpx.MockTransport(_handler)
         )
-        client._logged_in = True
+        client._login = _Login()
         try:
             with pytest.raises(
                 HttpAuthError, match=r"session lost fetching /dashboard\.cgi"
@@ -629,7 +629,7 @@ def test_close_sends_nothing_for_a_model_with_no_logout_page() -> None:
     client = HttpClient(
         "sw.example", _PASSWORD, _CHEETAH_SPEC, transport=httpx.MockTransport(seen)
     )
-    client._logged_in = True
+    client._login = _Login()
     client.close()
     assert seen.requests == []
 
@@ -747,8 +747,7 @@ def _dead_client() -> HttpClient:
         _GAMBIT_SPEC,
         transport=httpx.MockTransport(_dead_session_handler),
     )
-    client._logged_in = True
-    client._token = "idled-out"
+    client._login = _Login(token="idled-out")
     return client
 
 
@@ -773,9 +772,8 @@ def test_post_form_reports_a_bounced_post_and_does_not_resend_it() -> None:
         _GAMBIT_SPEC,
         transport=httpx.MockTransport(handler),
     )
-    client._logged_in = True
-    client._token = "idled-out"
-    with pytest.raises(HttpAuthError, match="NOT applied and NOT re-sent"):
+    client._login = _Login(token="idled-out")
+    with pytest.raises(HttpAuthError, match="was sent, outcome unknown"):
         client.post_form("/iss/specific/vlan_pvidsetting.html", {"PORT_NO": "2;"})
     assert posts == ["/iss/specific/vlan_pvidsetting.html"]
     client.close()
@@ -789,9 +787,8 @@ def test_async_post_form_reports_a_bounced_post() -> None:
             _GAMBIT_SPEC,
             transport=httpx.MockTransport(_dead_session_handler),
         )
-        client._logged_in = True
-        client._token = "idled-out"
-        with pytest.raises(HttpAuthError, match="NOT applied and NOT re-sent"):
+        client._login = _Login(token="idled-out")
+        with pytest.raises(HttpAuthError, match="was sent, outcome unknown"):
             await client.post_form("/iss/specific/vlan_pvidsetting.html", {})
         await client.aclose()
 
@@ -833,10 +830,9 @@ def test_a_page_that_only_mentions_the_redirect_is_not_a_bounced_write() -> None
         _GAMBIT_SPEC,
         transport=httpx.MockTransport(lambda request: httpx.Response(200, html=page)),
     )
-    client._logged_in = True
-    client._token = "live"
+    client._login = _Login(token="live")
     assert client.post_form("/iss/specific/vlan_pvidsetting.html", {}) == page
-    client._logged_in = False
+    client._login = None
     client.close()
 
 
@@ -1011,7 +1007,7 @@ def test_a_bounced_write_is_not_resent_and_the_next_call_logs_in(
     async def body(call) -> None:  # type: ignore[no-untyped-def]
         assert await call(method, "/page", *args) == "served"
         switch.live = ""
-        with pytest.raises(HttpAuthError, match="NOT applied and NOT re-sent"):
+        with pytest.raises(HttpAuthError, match="was sent, outcome unknown"):
             await call(method, "/page", *args)
         assert (switch.writes, switch.logins) == (2, 1)
         assert await call(method, "/page", *args) == "served"
@@ -1055,3 +1051,59 @@ def test_a_dead_sessions_cookie_does_not_pass_for_a_new_login(cls) -> None:
             await call("get_page", "/page")
 
     _with_client(cls, switch, body)
+
+
+_LOGIN_PAGES = {
+    "gs110emx_login.html": ["gs110emx"],
+    "gs110emx_fw1028_login_sessions_full.html": ["gs110emx"],
+    "gs110emx_fw1028_session_lost.html": ["gs110emx"],
+    "gsm7252ps_login.html": ["gsm7252ps", "gsm7228ps", "m4300-24x", "m4300-16x"],
+    "gs305ep_login.html": ["gs305ep", "gs105pe"],
+}
+
+
+def test_every_captured_login_page_is_recognised_and_no_other_page_is() -> None:
+    """A healthy reply taken for the login page would turn a write that worked
+    into an error, so every captured page is tried against every model."""
+    for name, models in _LOGIN_PAGES.items():
+        reply = httpx.Response(200, text=(_FIX / name).read_text())
+        for model in models:
+            assert _is_login_page(HTTP_SPECS[model], reply), (name, model)
+    healthy = [p for p in _FIX.iterdir() if p.name not in _LOGIN_PAGES]
+    assert len(healthy) > 60
+    for page in healthy:
+        reply = httpx.Response(200, text=page.read_text(errors="replace"))
+        for spec in HTTP_SPECS.values():
+            assert not _is_login_page(spec, reply), (page.name, spec.model_key)
+
+
+@_BOTH
+@pytest.mark.parametrize(
+    ("error", "said"),
+    [
+        (httpx.RemoteProtocolError("dropped"), "was sent, outcome unknown"),
+        (httpx.ReadTimeout("too slow"), "was sent, outcome unknown"),
+        (httpx.ConnectError("refused"), "was not sent"),
+    ],
+)
+def test_a_post_without_a_reply_says_whether_it_was_sent(cls, error, said) -> None:
+    """A reboot drops the link itself, so "failed" would be a guess."""
+    switch = _DroppingSwitch("gs305ep")
+    posts: list[str] = []
+
+    def failing(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/device_reboot.cgi":
+            posts.append(request.url.path)
+            raise error
+        return switch(request)
+
+    async def run() -> None:
+        client = cls("sw", "pw", switch.spec, transport=httpx.MockTransport(failing))
+        with pytest.raises(HttpError, match=said):
+            await _maybe_await(client.post_form("/device_reboot.cgi", {}))
+        await _maybe_await(
+            client.aclose() if cls is AsyncHttpClient else client.close()
+        )
+
+    asyncio.run(run())
+    assert len(posts) == 1

@@ -161,7 +161,8 @@ class VirtualHttpFace:
         # Token-session (GS110EMX) logins currently held. A login takes a
         # slot, a logout gives it back, and with none left the login is
         # refused -- see ``_token_login``. ``_token`` is whichever of them
-        # the request being rendered carries.
+        # the request being rendered carries. A cookie-session model's session
+        # ids are held here too, with no limit: none was ever measured.
         self._sessions: list[str] = []
         self._logins = 0
         # Fixed per-session path the GoAhead XML_API login redirect advertises
@@ -198,9 +199,35 @@ class VirtualHttpFace:
                 self.send_header("Content-Type", "text/html")
                 self.send_header("Content-Length", str(len(data)))
                 if cookie:
-                    self.send_header("Set-Cookie", f"{face._cookie}; path=/")
+                    self.send_header("Set-Cookie", f"{face._new_cookie()}; path=/")
                 self.end_headers()
                 self.wfile.write(data)
+
+            def _cookie_ok(self) -> bool:
+                """Whether a cookie-session model holds this request's session;
+                if not, answer as the switch does.
+
+                The M4300-16X was seen redirecting such a read to its login page.
+                ASSUMED, never captured: that the M4300-24X does too, that the
+                GSM7252PS and GSM7228PS answer with the login page itself, that
+                the GS305EP and GS105PE answer with a "Redirect to Login" page,
+                and that every model answers a POST as it does a GET."""
+                if face.spec.session_token_field is not None:
+                    return True
+                sent = self.headers.get("Cookie", "").split("; ")
+                with face._lock:
+                    if any(c in sent for c in face._sessions):
+                        return True
+                if face.spec.scheme is LoginScheme.CHEETAH_V1:
+                    self.send_response(302)
+                    self.send_header("Location", face.spec.login_path)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                elif face.spec.scheme is LoginScheme.CHEETAH_FORM:
+                    self._send(web.render_cheetah_login(face.spec))
+                else:
+                    self._send(web.render_redirect_to_login())
+                return False
 
             def _referer_ok(self, *, is_post: bool = False) -> bool:
                 """Mirror real hardware's CSRF guard: a model with
@@ -316,11 +343,15 @@ class VirtualHttpFace:
                 if path == face.spec.login_path:
                     if face.spec.session_token_field is not None:
                         self._send(web_gs110emx.render_login(face.rand))
+                    elif face.spec.password_field == "pwd":
+                        self._send(web.render_cheetah_login(face.spec))
                     else:
                         self._send(web.render_login(face.rand))
                     return
                 if path not in face._known_paths:
                     self._send("<html><body>Not Found</body></html>", 404)
+                    return
+                if not self._cookie_ok():
                     return
                 if face.spec.session_token_field is not None:
                     query = parse_qs(self.path.partition("?")[2])
@@ -331,6 +362,8 @@ class VirtualHttpFace:
                     if not face._token_live(token):
                         self._send(web_gs110emx.render_session_lost())
                         return
+                if path == face.spec.logout_path:
+                    face._cookie_logout(self.headers.get("Cookie", ""))
                 with face._lock:
                     if (fp := face._render_fastpath_vlan_page(path, {})) is not None:
                         page = fp
@@ -369,6 +402,8 @@ class VirtualHttpFace:
                 if path == face.spec.cert_upload_path and content_type.startswith(
                     "multipart/form-data"
                 ):
+                    if not self._cookie_ok():
+                        return
                     status, page = face._handle_cert_upload(content_type, raw)
                     self._send(page, status)
                     return
@@ -383,6 +418,8 @@ class VirtualHttpFace:
                     return
                 if path not in face._known_paths:
                     self._send("<html><body>Not Found</body></html>", 404)
+                    return
+                if not self._cookie_ok():
                     return
                 if face.spec.session_token_field is not None and not face._token_live(
                     form.get(face.spec.session_token_field, "")
@@ -720,6 +757,20 @@ class VirtualHttpFace:
             "<html><body>SSL PEM Server Certificate file download through HTTP "
             "is completed successfully.</body></html>"
         )
+
+    def _new_cookie(self) -> str:
+        """Start a cookie session; the first keeps the historical fixed id."""
+        with self._lock:
+            self._logins += 1
+            cookie = self._cookie + (f"-{self._logins}" if self._logins > 1 else "")
+            self._sessions.append(cookie)
+        return cookie
+
+    def _cookie_logout(self, sent: str) -> None:
+        """End the session a logout names. ASSUMED: ``/logout.cgi`` (GS305EP,
+        GS105PE) has never been tried on a switch."""
+        with self._lock:
+            self._sessions = [c for c in self._sessions if c not in sent.split("; ")]
 
     def _token_login(self, password_ok: bool) -> str:
         """The reply to a token-session login POST.

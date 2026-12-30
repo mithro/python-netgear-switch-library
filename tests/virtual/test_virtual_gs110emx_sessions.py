@@ -83,10 +83,10 @@ def test_every_session_gets_its_own_token(emx: VirtualSwitch) -> None:
     try:
         first.login()
         second.login()
-        assert first._token != second._token
+        assert first._login.token != second._login.token
         # ...and each one's pages carry ITS token back.
-        assert f'value="{first._token}"' in first.get_page(_SYSINFO)
-        assert f'value="{second._token}"' in second.get_page(_SYSINFO)
+        assert f'value="{first._login.token}"' in first.get_page(_SYSINFO)
+        assert f'value="{second._login.token}"' in second.get_page(_SYSINFO)
     finally:
         first.close()
         second.close()
@@ -119,7 +119,7 @@ def test_closing_a_syncswitch_frees_its_slot(emx: VirtualSwitch) -> None:
 def test_a_logged_out_token_gets_the_real_redirect_page(emx: VirtualSwitch) -> None:
     client = _client(emx)
     client.login()
-    token = client._token
+    token = client._login.token
     raw = client._client
     lost = (_FIX / "gs110emx_fw1028_session_lost.html").read_text()
     # The logout itself is answered with the redirect page...
@@ -144,7 +144,7 @@ def test_a_dead_session_is_reported_as_one(emx: VirtualSwitch) -> None:
         HttpReader(client, _MODEL).get_mgmt_ip()
     client.login()
     emx._http_face._sessions.clear()
-    with pytest.raises(HttpAuthError, match="NOT applied and NOT re-sent"):
+    with pytest.raises(HttpAuthError, match="was sent, outcome unknown"):
         client.post_form("/iss/specific/vlan_pvidsetting.html", {"PORT_NO": "2;"})
     client.close()
 

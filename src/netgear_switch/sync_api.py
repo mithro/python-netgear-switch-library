@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from ._dispatch import (
@@ -261,6 +262,8 @@ class SyncSwitch:
         # touches one the caller injected and therefore owns. SNMP and NSDP
         # hold no connection and need no teardown.
         self._built_http_client: HttpClient | None = None
+        # Two threads' first calls must not each build (and log in) their own.
+        self._http_client_lock = threading.Lock()
         self._built_cli_sessions: list[CliSession] = []
         self._reader_cache: dict[Backend, _AnyReader] = {}
         self._writer_cache: dict[Backend, _AnyWriter] = {}
@@ -286,10 +289,11 @@ class SyncSwitch:
         the error that led there. A session that fails to close is logged, with
         the host and model, and the others are still closed."""
         sessions: list[HttpClient | CliSession] = [*self._built_cli_sessions]
-        if self._built_http_client is not None:
-            sessions.append(self._built_http_client)
+        with self._http_client_lock:
+            http, self._built_http_client = self._built_http_client, None
+        if http is not None:
+            sessions.append(http)
         self._built_cli_sessions = []
-        self._built_http_client = None
         # A cached CLI reader/writer holds its session, and would quietly reopen
         # it where the next close() could not find it.
         self._reader_cache.clear()
@@ -349,11 +353,12 @@ class SyncSwitch:
     def _http_session(self) -> HttpSession:
         if self._http_client is not None:
             return self._http_client
-        if self._built_http_client is None:
-            self._built_http_client = build_sync_http_client(
-                self.host, self._resolve_http_password(), self.model
-            )
-        return self._built_http_client
+        with self._http_client_lock:
+            if self._built_http_client is None:
+                self._built_http_client = build_sync_http_client(
+                    self.host, self._resolve_http_password(), self.model
+                )
+            return self._built_http_client
 
     def _resolve_http_password(self) -> str | None:
         if not isinstance(self._resolved_http_password, _Unset):
