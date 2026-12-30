@@ -562,9 +562,9 @@ from its own moment, so they differ a little.
 | S3300 (10.1.5.11) | HTTP, two reads | 127300, 128100 | 390000 |
 | S3300 (10.1.5.11) | SNMP | 125800 | it answers 0 |
 
-The CLI read ran as `show poe` alone. The check of its units against
-`show poe port info all` was added afterwards and has not run on a switch.
+That CLI read ran as `show poe` alone. The check of its units against
+`show poe port info all` was added afterwards, and the CLI reader was run again with
+it on both switches at about 16:35: 39300 of 384000 on the GSM7252PS over SSH, and
+128700 of 390000 on the S3300 over telnet, there with PR #38's telnet client.
 
-Not run: the CLI reader on the S3300. Its telnet needs PR #38 on this Python version.
-The reader is tested with that switch's captured `show poe`. No stack has been read on
-any backend.
+No stack has been read on any backend.
