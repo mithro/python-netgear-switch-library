@@ -1,23 +1,29 @@
-"""HTTP create_vlan/delete_vlan on gsm7252ps, against the EMULATOR ONLY.
+"""HTTP create_vlan/delete_vlan on gsm7252ps, against the emulator.
 
-No live write has been run, so the facades refuse both operations; these tests
-drive ``HttpWriter``/``AsyncHttpWriter`` directly.
+Both were also run on 10.1.5.23 on 2026-12-30;
+``test_http_fastpath_vlan_evidence.py`` compares the emulator with that run. How a
+switch refuses, a blank name, deleting a VLAN with member ports and two changes at
+once were not part of it: what is tested about those here is the emulator's answer.
 """
 
 from __future__ import annotations
 
 import asyncio
 import dataclasses
+import json
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import httpx
 import pytest
 
 from netgear_switch.aio_api import AsyncSwitch
 from netgear_switch.capabilities import Support, support
+from netgear_switch.cli.main import main
 from netgear_switch.errors import (
     HttpError,
     HttpUnexpectedPageError,
+    ProtectedPortError,
     UnsupportedCapabilityError,
     WriteVerificationError,
 )
@@ -29,6 +35,7 @@ from netgear_switch.transport.http.client import AsyncHttpClient, HttpClient
 from netgear_switch.virtual import web_gsm7252ps_vlan
 from netgear_switch.virtual.faces.http import VirtualHttpFace
 from netgear_switch.virtual.seed import seed_gsm7252ps
+from netgear_switch.virtual.state import VlanSim
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -38,6 +45,7 @@ if TYPE_CHECKING:
 KEY = "gsm7252ps"
 PATH = "/vlanConfiguration.html"
 VLAN = 4007
+PROTECTED = 7
 _FIX = Path(__file__).parent / "fixtures" / "http"
 
 
@@ -408,10 +416,14 @@ class _NoTraffic:
 
 
 @pytest.mark.parametrize("op", ["create_vlan", "delete_vlan"])
-def test_facades_refuse_until_a_live_run(op: str) -> None:
+def test_the_facades_still_gate_an_unverified_page(
+    op: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The mechanism, for the next model whose write has not been run live."""
+    spec = dataclasses.replace(endpoints._SPECS[KEY], vlan_rows_verified=False)
+    monkeypatch.setitem(endpoints._SPECS, KEY, spec)
     verdict = support(KEY, Backend.HTTP, op)
     assert verdict.support is Support.UNVERIFIED
-    assert "no live write has been run" in verdict.reason
     args = (VLAN, "x") if op == "create_vlan" else (VLAN,)
     client = _NoTraffic()
     sync = SyncSwitch(get_model(KEY), host="192.0.2.1", http_client=client)  # type: ignore[arg-type]
@@ -422,17 +434,142 @@ def test_facades_refuse_until_a_live_run(op: str) -> None:
         asyncio.run(getattr(aio, op)(*args, backend=Backend.HTTP))
 
 
-def test_facade_dispatches_once_verified(
-    live: _Live, monkeypatch: pytest.MonkeyPatch
+def _facade(
+    live: _Live, op: str, *args: object, use_async: bool, **kwargs: object
 ) -> None:
-    monkeypatch.setitem(
-        endpoints._SPECS,
-        KEY,
-        dataclasses.replace(live.spec, vlan_rows_verified=True),
-    )
-    assert support(KEY, Backend.HTTP, "create_vlan").supported
-    switch = SyncSwitch(get_model(KEY), host="192.0.2.1", http_client=live.client)
-    switch.create_vlan(VLAN, "x", backend=Backend.HTTP)
+    """One call through the public API, over HTTP only."""
+    options = {
+        "http_password": "password",
+        "protected_ports": frozenset({PROTECTED}),
+        "backend": Backend.HTTP,
+    }
+    if not use_async:
+        switch = SyncSwitch(live.model, live.host, **options)  # type: ignore[arg-type]
+        getattr(switch, op)(*args, **kwargs)
+        return
+    aio = AsyncSwitch(live.model, live.host, **options)  # type: ignore[arg-type]
+    asyncio.run(getattr(aio, op)(*args, **kwargs))
+
+
+def _posts(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, str]]:
+    """The forms sent to the VLAN Configuration page from now on."""
+    respond = web_gsm7252ps_vlan.respond
+    sent: list[dict[str, str]] = []
+
+    def record(state: object, path: str, form: dict[str, str]) -> str:
+        if form:
+            sent.append(dict(form))
+        return respond(state, path, form)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(web_gsm7252ps_vlan, "respond", record)
+    return sent
+
+
+@_BOTH_APIS
+def test_the_facades_create_and_delete(
+    live: _Live, use_async: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for op in ("create_vlan", "delete_vlan"):
+        assert support(KEY, Backend.HTTP, op).supported
+    sent = _posts(monkeypatch)
+    before = live.names()
+    _facade(live, "create_vlan", VLAN, "x", use_async=use_async)
+    assert live.names() == {**before, VLAN: "x"}
+    _facade(live, "delete_vlan", VLAN, use_async=use_async)
+    assert live.names() == before
+    assert len(sent) == 2
+
+
+@_BOTH_APIS
+def test_the_protected_port_guard_runs_before_a_delete(
+    live: _Live, use_async: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent = _posts(monkeypatch)
+    live.state.vlans[VLAN] = VlanSim(name="x", member={PROTECTED})
+    with pytest.raises(ProtectedPortError, match=rf"\[{PROTECTED}\]"):
+        _facade(live, "delete_vlan", VLAN, use_async=use_async)
+    assert sent == []
     assert VLAN in live.state.vlans
-    switch.delete_vlan(VLAN, backend=Backend.HTTP)
+    _facade(live, "delete_vlan", VLAN, use_async=use_async, force=True)
+    assert len(sent) == 1
     assert VLAN not in live.state.vlans
+
+
+@pytest.fixture
+def inventory(live: _Live, tmp_path: Path) -> str:
+    path = tmp_path / "switches.toml"
+    path.write_text(
+        f'[switches.sw]\nhost = "{live.host}"\nmodel = "{KEY}"\n'
+        f"protected_ports = [{PROTECTED}]\n"
+        'snmp.community = "public"\nhttp.password = "password"\n'
+    )
+    path.chmod(0o600)  # required, as it holds a password
+    return str(path)
+
+
+def test_the_command_line_creates_and_deletes(
+    live: _Live, inventory: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def ngsw(*args: str) -> tuple[int, str]:
+        where = ["--config", inventory, "--switch", "sw", "--backend", "http"]
+        code = main([*where, "vlan", *args, "--yes"])
+        shown = capsys.readouterr()
+        return code, shown.out + shown.err
+
+    before = live.names()
+    code, output = ngsw("create", str(VLAN), "x")
+    assert (code, live.names()) == (0, {**before, VLAN: "x"}), output
+    live.state.vlans[VLAN].member.add(PROTECTED)
+    code, output = ngsw("delete", str(VLAN))
+    assert code != 0
+    assert "protected port" in output
+    assert VLAN in live.state.vlans
+    code, output = ngsw("delete", str(VLAN), "--force")
+    assert (code, live.names()) == (0, before), output
+
+
+def test_the_mcp_tools_create_and_delete(live: _Live, inventory: str) -> None:
+    server = pytest.importorskip("netgear_switch.mcp.server")
+    pytest.importorskip("mcp")
+    srv = server.build_server(env={"NGSW_MCP_ALLOW_WRITES": "1"})
+
+    def call(tool: str, **args: object) -> dict[str, object]:
+        where = {"switch": "sw", "config": inventory, "backend": "http"}
+        result = asyncio.run(srv.call_tool(tool, {**where, **args}))
+        content = result[0] if isinstance(result, tuple) else result
+        content = getattr(content, "content", content)
+        answer = json.loads(content[0].text)
+        assert isinstance(answer, dict)
+        return answer
+
+    before = live.names()
+    assert call("create_vlan", vlan=VLAN, name="x")["ok"] is True
+    assert live.names() == {**before, VLAN: "x"}
+    live.state.vlans[VLAN].member.add(PROTECTED)
+    assert "protected port" in str(call("delete_vlan", vlan=VLAN)["error"])
+    assert VLAN in live.state.vlans
+    assert call("delete_vlan", vlan=VLAN, force=True)["ok"] is True
+    assert live.names() == before
+
+
+@_BOTH_APIS
+def test_the_vlan_page_may_take_longer_than_other_pages(
+    live: _Live, use_async: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The live run took up to 17.3 s for the three requests of one write."""
+    waits: list[tuple[str, float]] = []
+    for client in (httpx.Client, httpx.AsyncClient):
+        real = client.send
+
+        def spy(
+            self: object, request: httpx.Request, _real: object = real, **kw: object
+        ) -> object:
+            waits.append((request.url.path, request.extensions["timeout"]["read"]))
+            return _real(self, request, **kw)  # type: ignore[operator]
+
+        monkeypatch.setattr(client, "send", spy)
+    _facade(live, "create_vlan", VLAN, "x", use_async=use_async)
+    login = [(path, wait) for path, wait in waits if not path.startswith(PATH)]
+    assert login
+    assert {wait for _, wait in login} == {15.0}
+    assert waits[len(login) :] == [(PATH, 60.0), (f"{PATH}/a1", 60.0), (PATH, 60.0)]

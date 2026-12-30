@@ -42,8 +42,8 @@ verification (see ``_raise_on_fastpath_err_flag``) and the switch's own message
 is what the caller gets.
 
 VLAN create and delete on those models use a different page, whose request is
-established only for gsm7252ps. That write has NEVER been run on a real switch,
-so the facades refuse it (see ``unverified_vlan_write``).
+established only for gsm7252ps, and was run on a real one on 2026-12-30 (see
+``HttpWriter._xui_create_vlan`` for what that run did not cover).
 """
 
 from __future__ import annotations
@@ -1403,15 +1403,13 @@ class HttpWriter:
     def _xui_create_vlan(self, path: str, vlan: int, name: str) -> None:
         """Create a VLAN with the VLAN Configuration page's ADD button.
 
-        NEVER RUN ON A REAL SWITCH. Built from the gsm7252ps page and scripts
-        (10.1.5.22) and driven only against the emulator, so the facades refuse
-        to dispatch it until ``HttpModelSpec.vlan_rows_verified`` is set. The
-        first live run should use a throwaway VLAN id.
+        LIVE-VERIFIED 2026-12-30 on gsm7252ps 10.1.5.23, firmware 10.0.0.53:
+        VLAN 4001 was created and then deleted, once by each writer. SNMP showed
+        no other VLAN, PVID or port setting change. The new VLAN is ``Static`` and
+        has no member port, and it must read back as ``Static`` here.
 
-        A blank name is sent blank. What the firmware then stores is unknown, so
-        it must read back blank or this raises. The new VLAN must also read back
-        as type ``Static``: every VLAN but the default is, on the captured page,
-        but the type of one made this way has not been measured.
+        Not measured: how the switch reports a refusal, and a blank name. That is
+        sent blank, and must read back blank or this raises.
         """
         page = self._xui_vlan_page(path)
         before = _xui_vlan_state(page)
@@ -1431,7 +1429,8 @@ class HttpWriter:
     def _xui_delete_vlan(self, path: str, vlan: int) -> None:
         """Delete a VLAN with the VLAN Configuration page's DELETE button.
 
-        NEVER RUN ON A REAL SWITCH; see ``_xui_create_vlan``. Only ``Static``
+        LIVE-VERIFIED with the create; see ``_xui_create_vlan``. That VLAN had no
+        member ports; deleting one that has some is not measured. Only ``Static``
         VLANs: the request differs for the other types.
 
         NOT ATOMIC. The request names a row of the table by index, and also

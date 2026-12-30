@@ -611,9 +611,7 @@ What the scripts show, on gsm7252ps (10.1.5.22):
 | DELETE | `v_4_1_1`, `v_4_2_1`, the row's checkbox, `_1`, `_2`, `_3`, `_4=Delete`, `v_6_1_2=DELETE`, `v_6_1_4=APPLY` |
 
 Both are implemented for gsm7252ps, in `HttpWriter` and `AsyncHttpWriter`.
-**Neither has been run on a real switch**, so the facades refuse them as
-UNVERIFIED until `HttpModelSpec.vlan_rows_verified` is set. How the switch
-answers these forms is unmeasured, and so is the emulator's answer.
+Both have been run on a real switch; see "The live run" below.
 
 **A delete can race with another change.** The form names a row by its index in the
 table (`1.<row>.<count>.`) and also carries the VLAN id. If the table changes
@@ -656,6 +654,27 @@ are not captured from this switch:
 * That the other files' load and error hooks change no field.
 * That the page behaves the same inside the switch's frames, where its script can
   copy the buttons into the outer document. The runs loaded it on its own.
+
+**The live run (2026-12-30, 15:36 to 15:40 +10:30).** On 10.1.5.23 (GSM7252PS,
+firmware 10.0.0.53, 102 VLANs), `HttpWriter` and then `AsyncHttpWriter` each ran
+`create_vlan(4001, "ngsw-test")` and `delete_vlan(4001)` once, driven directly. The
+forms, and the reply with most rows left out, are in
+`gsm7252ps_vlan_live_write.json`.
+
+* The switch answers both with the full page, HTTP 200, `err_flag` 0 and an empty
+  `err_msg`. The reply to the delete was identical to the page before the create.
+* The new VLAN is the last row, 102 of 0 to 102, with type `Static`. Its id was the
+  highest, so this does not show whether the table is sorted.
+* In SNMP it has no egress or forbidden port, and every port and LAG in the untagged
+  set. Nothing else changed: other VLANs, PVIDs, port admin state, descriptions and
+  PoE. After the delete everything equalled the start. Nothing was saved.
+* The writes took 11.2 s and 17.3 s (sync), 17.8 s and 8.5 s (async), each with a
+  read of the page before and after; the first of each pair also logged in. The
+  requests were not timed one by one, so one could have come close to the client's
+  15 s limit. This page now gets 60 s.
+
+Not measured: a refusal by the switch, a blank name, deleting a VLAN that has
+member ports, and the concurrent change described above.
 
 **gsm7228ps (10.1.5.11) sends a different form and stays refused.** Its
 `_xe_vlanConfiguration.js` is captured, and it differs:

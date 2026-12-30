@@ -47,10 +47,16 @@ which is what makes the wire-conformance test meaningful.
 form needs a list-navigation field (``v_1_1_1``) that the writer was not
 sending; with it, PoE writes apply cleanly. See :doc:`../protocols/http`.
 
-**Creating and deleting VLANs over HTTP is written but untested on hardware.**
-The page's own Reset Configuration control erases every VLAN, so the writer
-never sends that field. Until a live run proves the write, the library refuses
-it; SNMP and the CLI both work. See :doc:`support`.
+**VLANs can be created and deleted over HTTP.** Run on 2026-12-30 on 10.1.5.23
+(firmware 10.0.0.53): VLAN 4001 was created and deleted twice, and SNMP showed no
+other VLAN, PVID or port setting change. With 102 VLANs one write took 8 to 18
+seconds. The page's own Reset Configuration control erases every VLAN, so the
+writer never sends that field.
+
+Four things have not been measured: how the switch reports a refusal, what it does
+with a blank name, deleting a VLAN that has member ports, and a delete while
+someone else changes the VLAN table. That last one could remove the wrong VLAN; the
+library then raises an error, but cannot bring the VLAN back.
 
 Protocols
 ---------

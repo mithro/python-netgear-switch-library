@@ -971,9 +971,11 @@ _GSM7252PS = HttpModelSpec(
     # section, and for VLAN 1: hiddenTagged="1/0/6",
     # hiddenUnTagged="1/0/8,...,1/0/52,0/3/1..0/3/64", a 116-slot hiddenMem
     # (52 ports + 64 LAGs) and the older ``grey_[btu].gif`` port grid.
-    # Captured 2026-08-02 as gsm7252ps_vlan_configuration_live.html. The form
-    # written to it has never been sent to a real switch.
+    # Captured 2026-08-02 as gsm7252ps_vlan_configuration_live.html. A create and
+    # a delete were run on 10.1.5.23 (firmware 10.0.0.53) on 2026-12-30, with the
+    # sync and the async writer: gsm7252ps_vlan_live_write.json.
     vlan_rows_path="/vlanConfiguration.html",
+    vlan_rows_verified=True,
     vlan_membership_path=_FASTPATH_VLAN_MEMBERSHIP,
     vlan_membership_post_path=_FASTPATH_VLAN_MEMBERSHIP_RW,
     pvid_path="/portPvidConfiguration.html",

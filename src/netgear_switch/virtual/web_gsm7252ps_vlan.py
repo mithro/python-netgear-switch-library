@@ -7,11 +7,15 @@ captured 2026-08-02), and the fields each button submits from
 pressed in a browser. Nothing here comes from the library's form builders, so the
 two can disagree.
 
-What a real switch ANSWERS to these forms has never been measured. Where the
-answer is not known this page is strict: a form that is not exactly what the
-page's own buttons submit changes nothing. Real firmware may be more lenient.
-The refusal texts for a bad id or name are the page's own messages; the others
-are marked below.
+What a real switch answers was measured on 2026-12-30, on 10.1.5.23 (firmware
+10.0.0.53): a create and a delete, each accepted, and answered with this same
+page as the change left it. ``gsm7252ps_vlan_live_write.json`` holds them. The
+rows and the VLAN a create makes follow that run.
+
+No refusal has been measured. There this page is strict: a form that is not
+exactly what the page's own buttons submit changes nothing. Real firmware may be
+more lenient. The refusal texts for a bad id or name are the page's own messages;
+the others are marked below.
 """
 
 from __future__ import annotations
@@ -31,6 +35,10 @@ if TYPE_CHECKING:
 #: carried the reset field and no new VLAN: 12 bytes, and nothing was created.
 #: Given here to every form the page itself could not have submitted.
 NOT_THIS_PAGE = "/index.html "
+
+#: ``dot1qVlanStaticUntaggedPorts`` of the VLAN the live run created: the 52 ports
+#: and lag 1..lag 64 all set, although the VLAN had no member port.
+_UNTAGGED_WHEN_CREATED = frozenset((*range(1, 53), *range(418, 482)))
 
 # Fields every button submits: the redirection block, the settings table, and the
 # APPLY input, which the page enables as it loads (xa_1_1_1, "Disable").
@@ -58,6 +66,32 @@ def _input(xid: str, name: str, value: str, *, disabled: bool = False) -> str:
         f"<INPUT xid={xid} TYPE=hidden NAME={name}{off} "
         f'VALUE="{escape(value, quote=True)}">'
     )
+
+
+def _row(index: int, count: int, vid: int, name: str) -> str:
+    """One table row, character for character as the switch writes it."""
+    prefix = f"1.{index}.{count}"
+    p = f'p="{prefix}0"'
+    css = f"def alt{index % 2}"
+    kind = _kind(vid)
+    html = (
+        f"<TR {p} id=2_1>\n<!-- gecb.VTableRow start -->\n"
+        f'<td id="2_1_null" {p} class="{css} geRight">\n'
+        f'<INPUT id="2_1_null" type="checkbox" name="{prefix}.gecb302" xgc ></td>\n'
+        "<!-- gecb.VTableRow end -->\n"
+    )
+    for xid, value, first, disabled in (
+        ("2_1_1", str(vid), " firstCol", False),
+        ("2_1_2", name, "", False),
+        ("2_1_3", kind, "", False),
+        ("2_1_6", "Disable", "", True),
+    ):
+        cell = _input(xid, f"{prefix}.v_{xid}", value, disabled=disabled)
+        html += f'<TD class="{css}{first}" {p} id={xid}>{cell}{escape(value)}</TD>\n'
+    for xid, value, disabled in (("2_1_5", kind, True), ("2_1_4", "Add", False)):
+        cell = _input(xid, f"{prefix}.v_{xid}", value, disabled=disabled)
+        html += f'<TD style="display:none" class="{css}" {p} id={xid}>{cell}</TD>\n'
+    return html + "</TR>\n\n\n\n"
 
 
 def _setting(xid: str, label: str, value: str) -> str:
@@ -90,23 +124,10 @@ def render(state: VirtualSwitchState, path: str, *, err_msg: str = "") -> str:
         body += f"<TD id=g_{xid}>{cell}</TD>\n"
     body += "</TR>\n"
     count = len(state.vlans)
+    # In order of id. ASSUMED for a new VLAN whose id is not the highest: the one
+    # the live run created was, so it does not tell sorting from appending.
     for index, (vid, vlan) in enumerate(sorted(state.vlans.items())):
-        prefix = f"1.{index}.{count}"
-        body += (
-            f'<TR p="{prefix}0" id=2_1>\n<td><INPUT id="2_1_null" type="checkbox" '
-            f'name="{prefix}.gecb302" xgc ></td>\n'
-        )
-        for xid, value, disabled in (
-            ("2_1_1", str(vid), False),
-            ("2_1_2", vlan.name, False),
-            ("2_1_3", _kind(vid), False),
-            ("2_1_6", "Disable", True),
-            ("2_1_5", _kind(vid), True),
-            ("2_1_4", "Add", False),
-        ):
-            cell = _input(xid, f"{prefix}.v_{xid}", value, disabled=disabled)
-            body += f"<TD id={xid}>{cell}</TD>\n"
-        body += "</TR>\n"
+        body += _row(index, count, vid, vlan.name)
     return page(
         path,
         body,
@@ -171,7 +192,7 @@ def _add(state: VirtualSwitchState, path: str, form: Mapping[str, str]) -> str:
         return render(
             state, path, err_msg=f"Error! Failed to Set 'VLAN ID' with '{vid}'"
         )
-    state.vlans[int(vid)] = VlanSim(name=name)
+    state.vlans[int(vid)] = VlanSim(name=name, untagged=set(_UNTAGGED_WHEN_CREATED))
     return render(state, path)
 
 
@@ -211,6 +232,7 @@ def _delete(state: VirtualSwitchState, path: str, form: Mapping[str, str]) -> st
                 state, path, err_msg="Error! Failed to Set 'VLAN ID' with '1'"
             )
         doomed.append(vid)
+    # ASSUMED for a VLAN with member ports: the one the live run deleted had none.
     for vid in doomed:
         del state.vlans[vid]
     return render(state, path)

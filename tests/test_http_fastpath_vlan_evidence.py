@@ -3,13 +3,18 @@
 ``gsm7252ps_vlan_submitted_forms.json`` is what the GSM7252PS page sent when its
 buttons were pressed in a browser (``tests/browser_vlan_forms.py``, run on
 2026-12-30). The writer and the emulator are each compared with it. The page is a
-capture from 10.1.5.22 of 2026-08-02. No form here has been sent to a switch.
+capture from 10.1.5.22 of 2026-08-02.
+
+``gsm7252ps_vlan_live_write.json`` is the live run of 2026-12-30: the two forms
+10.1.5.23 (firmware 10.0.0.53) accepted, and what it answered.
 """
 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -25,6 +30,7 @@ from netgear_switch.protocols.http import forms, parse
 from netgear_switch.registry import Backend, get_model
 from netgear_switch.virtual import web_gsm7252ps_vlan
 from netgear_switch.virtual.seed import seed_gsm7252ps
+from netgear_switch.virtual.state import VirtualSwitchState, VlanSim
 
 _FIX = Path(__file__).parent / "fixtures" / "http"
 
@@ -35,6 +41,8 @@ def _read(name: str) -> str:
 
 _PAGE = _read("gsm7252ps_vlan_configuration_live.html")
 _RUNS = json.loads(_read("gsm7252ps_vlan_submitted_forms.json"))["runs"]
+_LIVE = json.loads(_read("gsm7252ps_vlan_live_write.json"))
+_ROW = re.compile(r"<TR p=.*?</TR>\s*", re.S)
 # Runs that differ only in how the button was drawn.
 _ADDS = ("add", "add_text_button")
 _DELETES = ("delete", "delete_text_button")
@@ -198,3 +206,74 @@ def test_writers_and_table_give_the_same_refusal(key: str) -> None:
         with pytest.raises(UnsupportedCapabilityError) as aio_error:
             asyncio.run(getattr(aio, op)(*args))
         assert str(sync_error.value) == str(aio_error.value) == verdict.reason
+
+
+def _live_switch() -> VirtualSwitchState:
+    """The emulator, with the 102 VLANs 10.1.5.23 had before the live run."""
+    state = seed_gsm7252ps()
+    state.vlans = {vid: VlanSim(name=name) for vid, name in _LIVE["vlans_before"]}
+    return state
+
+
+def test_emulated_rows_are_the_switches_own() -> None:
+    page = web_gsm7252ps_vlan.render(seed_gsm7252ps(), "/vlanConfiguration.html")
+    assert _ROW.findall(page) == _ROW.findall(_PAGE)
+    assert len(_ROW.findall(page)) == 14
+
+
+def test_the_live_run_sent_the_forms_the_page_sends() -> None:
+    """Only the VLAN and its row differ from what the browser sent."""
+
+    def shape(form: dict[str, str]) -> dict[str, str]:
+        own = {"4007", "throwaway", "141", "t-sm", "4001", "ngsw-test"}
+        return {
+            re.sub(r"^1\.\d+\.\d+\.", "row.", name): "own" if value in own else value
+            for name, value in form.items()
+        }
+
+    for run, op in (("add", "create"), ("delete", "delete")):
+        assert _LIVE["path"] == _RUNS[run]["sent"][0]["action"]
+        assert all(shape(sent) == shape(_LIVE[op]["form"]) for sent in _sent(run))
+
+
+def test_emulator_answers_the_live_create_and_delete_as_the_switch_did() -> None:
+    state = _live_switch()
+    path = "/vlanConfiguration.html"
+    before = web_gsm7252ps_vlan.render(state, path)
+    real = _LIVE["create"]["reply"]
+    assert parse.parse_fastpath_err(real) is None
+
+    answer = web_gsm7252ps_vlan.respond(state, path, _LIVE["create"]["form"])
+    rows = _ROW.findall(answer)
+    assert len(rows) == 103
+    assert rows[101:] == _ROW.findall(real)  # the fixture keeps the last two rows
+    assert 'NAME=1.102.103.v_2_1_1 VALUE="4001"' in rows[-1]
+    shown, live = parse.parse_xui_list_page(answer), parse.parse_xui_list_page(real)
+    assert dataclasses.replace(shown, rows=shown.rows[101:]) == live
+    # Outside the rows the switch answered with the page it serves to a GET.
+    assert _ROW.sub("", real) == _ROW.sub("", _PAGE)
+
+    answer = web_gsm7252ps_vlan.respond(state, path, _LIVE["delete"]["form"])
+    assert answer == before
+
+
+def test_a_created_vlan_has_no_members_but_every_untagged_bit() -> None:
+    """``dot1qVlanStaticTable`` for VLAN 4001 on 10.1.5.23, firmware 10.0.0.53."""
+    state = _live_switch()
+    web_gsm7252ps_vlan.respond(
+        state, "/vlanConfiguration.html", _LIVE["create"]["form"]
+    )
+    table = "1.3.6.1.2.1.17.7.1.4.3.1"
+    oids = state.oid_map()
+    none = "00" * 79
+    untagged = "FF" * 6 + "F0" + "00" * 45 + "7F" + "FF" * 7 + "80" + "00" * 18
+    assert len(untagged) == len(none)
+
+    def column(number: int) -> str:
+        return _as_bytes(oids[f"{table}.{number}.4001"][1]).hex().upper()
+
+    assert [column(2), column(4)] == [none, untagged]
+
+
+def _as_bytes(value: object) -> bytes:
+    return value if isinstance(value, bytes) else str(value).encode("latin-1")

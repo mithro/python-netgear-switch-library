@@ -37,6 +37,21 @@ if TYPE_CHECKING:
 
 _TIMEOUT = 15.0
 
+# How long the VLAN Configuration page (``vlan_rows_path``) may stay silent.
+# On gsm7252ps 10.1.5.23 (102 VLANs) one delete took 17.3 s for its three
+# requests, so at least one took 5.8 s or more. They were not timed one by one, so
+# one may have come close to 15 s, and a switch with more VLANs has a longer page.
+# Giving up early is costly here: after a write, nobody knows if it was applied.
+_VLAN_ROWS_TIMEOUT = httpx.Timeout(_TIMEOUT, read=60.0)
+
+
+def _timeout_for(spec: HttpModelSpec, path: str) -> httpx.Timeout:
+    """The timeout for one GET or form POST (pure; shared sync+async)."""
+    rows = spec.vlan_rows_path
+    if rows is not None and path in (rows, f"{rows}/a1"):
+        return _VLAN_ROWS_TIMEOUT
+    return httpx.Timeout(_TIMEOUT)
+
 
 # M4300 Cheetah login form CSRF field: ``<input ... name="CSRFToken"
 # value="...">`` (attribute case/quoting varies by firmware). Match the token
@@ -400,9 +415,11 @@ class HttpClient:
             self.login()
         url = self._read_url(path)
         params = _token_params(self._spec, self._token)
+        timeout = _timeout_for(self._spec, path)
         try:
             resp = _retry_on_dropped_connection(
-                lambda: self._client.get(url, params=params), f"GET {path}"
+                lambda: self._client.get(url, params=params, timeout=timeout),
+                f"GET {path}",
             )
         except httpx.HTTPError as exc:
             raise HttpError(f"GET {path} transport error: {exc}") from exc
@@ -439,7 +456,9 @@ class HttpClient:
             # connection does NOT prove the switch ignored the request; a
             # reboot POST is answered by dropping the link, so retrying would
             # re-issue the write against a switch that already applied it.
-            resp = self._client.post(path, data=body)
+            resp = self._client.post(
+                path, data=body, timeout=_timeout_for(self._spec, path)
+            )
         except httpx.HTTPError as exc:
             raise HttpError(f"POST {path} transport error: {exc}") from exc
         _validate_response(resp, context=f"POST {path}")
@@ -581,9 +600,11 @@ class AsyncHttpClient:
             await self.login()
         url = self._read_url(path)
         params = _token_params(self._spec, self._token)
+        timeout = _timeout_for(self._spec, path)
         try:
             resp = await _aretry_on_dropped_connection(
-                lambda: self._client.get(url, params=params), f"GET {path}"
+                lambda: self._client.get(url, params=params, timeout=timeout),
+                f"GET {path}",
             )
         except httpx.HTTPError as exc:
             raise HttpError(f"GET {path} transport error: {exc}") from exc
@@ -596,7 +617,9 @@ class AsyncHttpClient:
         body = {**data, **_token_form_field(self._spec, self._token)}
         try:
             # NEVER retried -- see the sync twin: POST also carries writes.
-            resp = await self._client.post(path, data=body)
+            resp = await self._client.post(
+                path, data=body, timeout=_timeout_for(self._spec, path)
+            )
         except httpx.HTTPError as exc:
             raise HttpError(f"POST {path} transport error: {exc}") from exc
         _validate_response(resp, context=f"POST {path}")

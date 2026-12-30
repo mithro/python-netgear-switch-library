@@ -424,7 +424,7 @@ def xui_row_add_form(
 # browser with the switch's own scripts; ``tests/test_http_fastpath_vlan_evidence.py``
 # compares them with that record. A browser also repeats four fields, from the
 # visible control beside each hidden input, and adds the click position. Neither
-# is sent here. Never sent to a real switch.
+# is sent here, and 10.1.5.23 (firmware 10.0.0.53) accepted both forms without.
 _VLAN_ID = "2_1_1"
 _VLAN_NAME = "2_1_2"
 _VLAN_TYPE = "2_1_3"
