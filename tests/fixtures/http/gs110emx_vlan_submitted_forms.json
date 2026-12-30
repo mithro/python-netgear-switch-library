@@ -1,0 +1,13 @@
+{
+ "note": "Written by tests/browser_gs110emx_vlan_forms.py; not a capture from a switch.",
+ "page": "gs110emx_cf8021q.html",
+ "runs": {
+  "add": {"run": {"type": "4007", "press": ["btn_Add"]}, "said": [], "sent": [{"method": "post", "action": "/iss/specific/Cf8021q.html", "fields": [["Gambit", "GAMBITTOKEN"], ["status", "Enable"], ["ADD_VLANID", "4007"], ["selectedVLANs", ""], ["ACTION", "Add"]]}], "problems": []},
+  "delete": {"run": {"tick": ["121"], "press": ["btn_Delete", "btn_OK"]}, "said": ["This will remove the selected VLAN(s)."], "sent": [{"method": "post", "action": "/iss/specific/Cf8021q.html", "fields": [["Gambit", "GAMBITTOKEN"], ["status", "Enable"], ["ADD_VLANID", ""], ["checkbox", ""], ["selectedVLANs", "121;"], ["ACTION", "Delete"]]}], "problems": []},
+  "delete_not_confirmed": {"run": {"tick": ["121"], "press": ["btn_Delete", "closeBtn"]}, "said": ["This will remove the selected VLAN(s)."], "sent": [], "problems": []},
+  "delete_two": {"run": {"tick": ["99", "121"], "press": ["btn_Delete", "btn_OK"]}, "said": ["This will remove the selected VLAN(s)."], "sent": [{"method": "post", "action": "/iss/specific/Cf8021q.html", "fields": [["Gambit", "GAMBITTOKEN"], ["status", "Enable"], ["ADD_VLANID", ""], ["checkbox", ""], ["checkbox", ""], ["selectedVLANs", "99;121;"], ["ACTION", "Delete"]]}], "problems": []},
+  "delete_default": {"run": {"tick": ["1"], "press": ["btn_Delete", "btn_OK"]}, "said": ["This will remove the selected VLAN(s)."], "sent": [{"method": "post", "action": "/iss/specific/Cf8021q.html", "fields": [["Gambit", "GAMBITTOKEN"], ["status", "Enable"], ["ADD_VLANID", ""], ["checkbox", ""], ["selectedVLANs", "1;"], ["ACTION", "Delete"]]}], "problems": []},
+  "turn_off": {"run": {"radio": "Disable", "press": ["btn_OK", "btn_Apply"]}, "said": ["Warning:Changing Advanced 802.1Q Based VLAN to Disable will erase all current VLAN settings. "], "sent": [{"method": "post", "action": "/iss/specific/Cf8021q.html", "fields": [["Gambit", "GAMBITTOKEN"], ["status", "Disable"], ["ADD_VLANID", ""], ["selectedVLANs", ""], ["ACTION", ""]]}], "problems": []},
+  "turn_on": {"run": {"shown": "Disable", "radio": "Enable", "press": ["btn_OK", "btn_Apply"]}, "said": ["Warning:Changing Advanced 802.1Q Based VLAN to Enable will erase all current VLAN settings. "], "sent": [{"method": "post", "action": "/iss/specific/Cf8021q.html", "fields": [["Gambit", "GAMBITTOKEN"], ["status", "Enable"], ["ADD_VLANID", ""], ["selectedVLANs", ""], ["ACTION", ""]]}], "problems": []}
+ }
+}
