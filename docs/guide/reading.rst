@@ -44,7 +44,8 @@ The operations
      - The forwarding table: MAC, port, VLAN.
    * - :py:obj:`~netgear_switch.sync_api.SyncSwitch.get_poe`
      - ``list[PoEStatus]``
-     - Admin state, detection state (:py:obj:`~netgear_switch.models.PoEDetect`) and delivered milliwatts.
+     - Admin state, detection state (:py:obj:`~netgear_switch.models.PoEDetect`), delivered milliwatts, and
+       the port's configuration. See `PoE configuration`_.
    * - :py:obj:`~netgear_switch.sync_api.SyncSwitch.get_sensors`
      - ``list[Sensor]``
      - Fan, PSU and temperature readings with their units.
@@ -176,11 +177,76 @@ A field a backend genuinely cannot read stays ``None``:
 * ``PoEStatus.power_mw`` is ``None`` on a switch with no vendor power column
   (the GS728TPP serves everything from standard MIBs and has no such column) —
   not ``0``.
+* The configuration fields of ``PoEStatus`` depend on the backend. See
+  `PoE configuration`_.
 * ``MgmtIpConfig.base_mac`` is ``None`` where the model's web UI has no page
   carrying it.
 
 An operation that cannot be answered at all *raises*; it does not return an
 empty list. An empty list means the switch really reported nothing.
+
+PoE configuration
+-----------------
+
+:py:obj:`~netgear_switch.sync_api.SyncSwitch.get_poe` also reports how each port is configured. The web UI is
+the backend to ask: the CLI table carries only two of the fields, and over SNMP
+none has been captured yet. Power is always in milliwatts, whichever unit the
+switch prints.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 24 34 21 21
+
+   * - Field
+     - Meaning
+     - Web UI
+     - CLI
+   * - ``power_mode``
+     - 802.3af, legacy, pre-802.3at, 802.3at or UPOE
+       (:py:obj:`~netgear_switch.models.PoEPowerMode`)
+     - GSM7252PS, S3300, M4300-16X
+     - none
+   * - ``priority``
+     - Low, medium, high or critical
+       (:py:obj:`~netgear_switch.models.PoEPriority`)
+     - GSM7252PS, S3300, M4300-16X, GS728TPP
+     - none
+   * - ``limit_type``
+     - Whether the limit comes from the device's class or from the user
+       (:py:obj:`~netgear_switch.models.PoELimitType`)
+     - GSM7252PS, S3300, M4300-16X
+     - none
+   * - ``power_limit_mw``
+     - The configured limit
+     - GSM7252PS, S3300, M4300-16X, GS728TPP
+     - none
+   * - ``max_power_mw``
+     - The most the port can deliver
+     - GSM7252PS, S3300, M4300-16X
+     - GSM7252PS, S3300, M4300-16X
+   * - ``detection_type``
+     - How the port looks for a device
+       (:py:obj:`~netgear_switch.models.PoEDetectionType`)
+     - GSM7252PS, S3300, M4300-16X
+     - none
+   * - ``pd_class``
+     - Class of the attached device
+       (:py:obj:`~netgear_switch.models.PoEClass`)
+     - GSM7252PS, S3300, M4300-16X, GS728TPP
+     - GSM7252PS, S3300, M4300-16X
+
+The GS305EP has no captured page with any of these, so all are ``None`` there.
+
+* ``None`` means this backend's answer does not carry the field.
+* A plain ``str`` is the switch's own word where no capture shows its meaning.
+  The GSM7252PS and S3300 web pages say ``"Disable"`` for some ports' mode; only
+  the M4300 page explains that word, as 802.3af, so only there does it become
+  ``PoEPowerMode.DOT3AF``.
+* Read ``pd_class`` only on a port that is ``delivering``. An idle port reads
+  ``PoEClass.UNKNOWN`` on the GSM7252PS, S3300 and M4300-16X, but class 0 on the
+  GS728TPP.
+
+These fields are read-only: the library has no operation to change them.
 
 Two special reads
 -----------------

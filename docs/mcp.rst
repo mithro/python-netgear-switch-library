@@ -98,7 +98,8 @@ Registered unconditionally.
    * - ``get_sensors``
      - Fan, temperature and PSU sensors.
    * - ``get_poe``
-     - Per-port PoE status and delivered power.
+     - Per-port PoE status, delivered power, and configuration where the backend
+       carries it.
    * - ``get_mgmt_ip``
      - Management IP configuration and base MAC.
    * - ``get_event_log``
