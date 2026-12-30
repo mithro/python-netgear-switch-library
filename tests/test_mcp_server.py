@@ -34,6 +34,7 @@ _READ_TOOLS = {
     "get_lldp",
     "get_sensors",
     "get_poe",
+    "get_poe_budget",
     "get_mgmt_ip",
     "identify",
     "list_switches",

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from ._poe_budget import require_poe_budget
 from ._poe_ports import require_every_poe_port
 from .errors import UnsupportedCapabilityError
 from .models import DetectedModel
@@ -24,6 +25,7 @@ if TYPE_CHECKING:
         LLDPNeighbor,
         MacEntry,
         MgmtIpConfig,
+        PoEBudget,
         PoEPriority,
         PoEStatus,
         PortStats,
@@ -129,6 +131,13 @@ def _require_every_poe_port(
     """All four models here answered exactly ports 1 to ``poe_port_count``
     (gs728tpp 24, gsm7252ps 48, gsm7228ps 48, m4300-16x 16; 2026-12-30)."""
     return require_every_poe_port(model, poe, oids.PETH_PSE_PORT_TABLE, SnmpError)
+
+
+def _poe_budget_unit_mw(model: SwitchModel) -> int:
+    require_poe_budget(model, Backend.SNMP)
+    unit = model.snmp_poe_budget_unit_mw
+    assert unit is not None  # require_poe_budget refuses a model without one
+    return unit
 
 
 class SnmpReader:
@@ -251,6 +260,12 @@ class SnmpReader:
             class_on_every_port=not oids.has_vendor_oids(self.model),
         )
         return _require_every_poe_port(self.model, poe)
+
+    def get_poe_budget(self) -> list[PoEBudget]:
+        """The PoE power budget of each PSE group, from pethMainPseTable."""
+        unit_mw = _poe_budget_unit_mw(self.model)
+        rows = self.client.walk(oids.PETH_MAIN_PSE_TABLE)
+        return parse.parse_poe_budget(rows, unit_mw=unit_mw)
 
     def get_sensors(self) -> list[Sensor]:
         w = self.client.walk
@@ -522,6 +537,14 @@ class AsyncSnmpReader:
             class_on_every_port=not oids.has_vendor_oids(self.model),
         )
         return _require_every_poe_port(self.model, poe)
+
+    async def get_poe_budget(self) -> list[PoEBudget]:
+        """See ``SnmpReader.get_poe_budget``."""
+        unit_mw = _poe_budget_unit_mw(self.model)
+        rows = await self.client.walk(
+            oids.PETH_MAIN_PSE_TABLE, max_repetitions=_ASYNC_POE_MAX_REPETITIONS
+        )
+        return parse.parse_poe_budget(rows, unit_mw=unit_mw)
 
     async def get_sensors(self) -> list[Sensor]:
         w = self.client.walk

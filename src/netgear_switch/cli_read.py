@@ -21,11 +21,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from ._poe_budget import poe_budget_refusal
 from ._poe_ports import require_every_poe_port
 from .errors import CliCommandError, UnsupportedCapabilityError
 from .protocols.cli import parse
 from .protocols.cli.commands import cli_spec
-from .registry import MODELS
+from .registry import MODELS, Backend
 
 if TYPE_CHECKING:
     from .models import (
@@ -34,6 +35,7 @@ if TYPE_CHECKING:
         LLDPNeighbor,
         MacEntry,
         MgmtIpConfig,
+        PoEBudget,
         PoEStatus,
         PortStats,
         PortStatus,
@@ -106,6 +108,10 @@ class CliReader:
             repr(self._spec.poe_cmd),
             CliCommandError,
         )
+
+    def get_poe_budget(self) -> list[PoEBudget]:
+        """Not implemented: no capture shows it. See ``_poe_budget``."""
+        raise poe_budget_refusal(self.model, Backend.SSH)
 
     def get_sensors(self) -> list[Sensor]:
         return parse.parse_environment(self.session.run(self._spec.environment_cmd))

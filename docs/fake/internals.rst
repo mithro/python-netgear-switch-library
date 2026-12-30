@@ -23,7 +23,8 @@ One state, several faces
    snmp.py  nsdp.py  http.py   cli.py
 
 `netgear_switch.virtual.state.VirtualSwitchState` holds everything a switch
-knows: ports (``PortSim``), VLANs (``VlanSim``), PVIDs, PoE (``PoeSim``),
+knows: ports (``PortSim``), VLANs (``VlanSim``), PVIDs, PoE (``PoeSim``), the
+PoE power budget (``MainPseSim``),
 sensors, the ENTITY-MIB inventory, the MAC table, bridge-port mappings, LLDP
 neighbours, management configuration, identity strings, and the NSDP-specific
 fields — authentication version, rotating salt, QoS engine, port mirroring, IGMP

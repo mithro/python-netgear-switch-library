@@ -32,17 +32,20 @@ from __future__ import annotations
 import dataclasses
 from typing import TYPE_CHECKING
 
+from ._poe_budget import poe_budget_refusal
 from ._poe_ports import require_every_poe_port
 from .errors import HttpUnexpectedPageError, UnsupportedCapabilityError
 from .models import MgmtIpConfig, VLANInfo, VlanMode
 from .protocols.http import forms, parse
 from .protocols.http.endpoints import dialect_has_csrf_hash, http_spec
+from .registry import Backend
 
 if TYPE_CHECKING:
     from .models import (
         EventLog,
         LLDPNeighbor,
         MacEntry,
+        PoEBudget,
         PoEStatus,
         PortStats,
         PortStatus,
@@ -581,6 +584,10 @@ class HttpReader:
         path = _require_path(self.model.key, self._spec.poe_status_path, "PoE status")
         return _parse_poe(self.model, self._spec, self.session.get_page(path))
 
+    def get_poe_budget(self) -> list[PoEBudget]:
+        """Not implemented: no capture shows it. See ``_poe_budget``."""
+        raise poe_budget_refusal(self.model, Backend.HTTP)
+
     def get_pvids(self) -> list[tuple[int, int]]:
         path = _require_path(self.model.key, self._spec.pvid_path, "port PVIDs")
         return _parse_pvids(self._spec, self.session.get_page(path))
@@ -799,6 +806,10 @@ class AsyncHttpReader:
     async def get_poe(self) -> list[PoEStatus]:
         path = _require_path(self.model.key, self._spec.poe_status_path, "PoE status")
         return _parse_poe(self.model, self._spec, await self.session.get_page(path))
+
+    async def get_poe_budget(self) -> list[PoEBudget]:
+        """Not implemented: no capture shows it. See ``_poe_budget``."""
+        raise poe_budget_refusal(self.model, Backend.HTTP)
 
     async def get_pvids(self) -> list[tuple[int, int]]:
         path = _require_path(self.model.key, self._spec.pvid_path, "port PVIDs")

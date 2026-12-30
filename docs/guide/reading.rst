@@ -46,6 +46,10 @@ The operations
      - ``list[PoEStatus]``
      - Admin state, detection state (:py:obj:`~netgear_switch.models.PoEDetect`), delivered milliwatts, and
        the port's configuration. See `PoE configuration`_.
+   * - :py:obj:`~netgear_switch.sync_api.SyncSwitch.get_poe_budget`
+     - ``list[PoEBudget]``
+     - How much PoE power the switch can supply and is supplying. SNMP only so far.
+       See `PoE power budget`_.
    * - :py:obj:`~netgear_switch.sync_api.SyncSwitch.get_sensors`
      - ``list[Sensor]``
      - Fan, PSU and temperature readings with their units.
@@ -260,6 +264,69 @@ for priority and class (measured on 10.2.5.10, 2026-12-30: 44 seconds with the s
 client, 43 with the async one). Its web UI answers in one request.
 
 These fields are read-only: the library has no operation to change them.
+
+PoE power budget
+----------------
+
+:py:obj:`~netgear_switch.sync_api.SyncSwitch.get_poe_budget` returns one
+:py:obj:`~netgear_switch.models.PoEBudget` for each PSE group, a power source with
+its ports. Every switch measured has one group. Power is always in milliwatts.
+
+The numbers come from the standard ``pethMainPseTable`` over SNMP. The standard says
+watts, but switches differ, so the unit is measured for each model, by comparing the
+consumption with the sum of the ports' power. Read on 2026-12-30:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 18 14 22 20
+
+   * - Switch
+     - Available
+     - In use
+     - Sum of the ports (mW)
+     - Unit
+   * - GSM7252PS (10.1.5.22)
+     - 384000
+     - 152300
+     - 150900
+     - mW
+   * - GSM7252PS (10.1.5.23)
+     - 384000
+     - 37300
+     - 38000
+     - mW
+   * - S3300 (10.1.5.11)
+     - 0
+     - 130600
+     - 128400
+     - mW
+   * - M4300-16X (10.1.5.20)
+     - 199
+     - 14
+     - 14200
+     - W
+   * - GS728TPP (10.2.5.10)
+     - 384
+     - 10
+     - not available over SNMP
+     - W, **not confirmed**
+
+* ``nominal_mw`` is ``None`` on the S3300, which reports 0.
+* On the M4300-16X and GS728TPP, ``consumed_mw`` is a whole number of watts.
+* The GS728TPP's unit is an inference. It reported 10 while three ports were
+  delivering power, which is too little to be milliwatts.
+* ``oper_status`` was ``ON`` on all five. No switch whose supply is off or faulty has
+  been read.
+
+The other backends refuse, because no capture shows the budget there. This is what
+has to be captured, not a limit of the switches:
+
+* CLI (GSM7252PS, S3300, M4300-16X): the output of ``show poe``.
+* Web UI, GSM7252PS and S3300: ``poeConfiguration.html``, which their PoE port page
+  links to. The M4300-16X probably has the same page.
+* Web UI, GS728TPP: the page beside PoE Port Configuration, and the query it makes.
+* Web UI, GS305EP: its real PoE pages. The one in the test fixtures is made up.
+* NSDP, GS305EP: a tag sweep of that switch. No known tag carries the budget.
 
 Two special reads
 -----------------

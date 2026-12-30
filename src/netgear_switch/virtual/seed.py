@@ -29,6 +29,7 @@ from .state import (
     EventLogSim,
     LldpSim,
     MacSim,
+    MainPseSim,
     MgmtSim,
     PoeSim,
     PortSim,
@@ -1284,6 +1285,9 @@ def seed_gsm7252ps() -> VirtualSwitchState:
         vlans=vlans,
         pvids=pvids,
         poe=poe,
+        # Read on 2026-12-30: tests/fixtures/snmp/gsm7252ps_poe.txt. The ports' powers
+        # above are from another day, so they do not add up to this consumption.
+        main_pse={1: MainPseSim(90, power=384000, oper_status=1, consumption=150700)},
         # Real fixed Q-BRIDGE PortList width, measured LIVE (read-only) on this
         # switch @10.1.5.22: dot1qVlanStaticEgressPorts is 79 bytes wide.
         vlan_portlist_width=79,
@@ -1928,6 +1932,13 @@ def seed_gsm7228ps() -> VirtualSwitchState:
         # and still wider than its 52 physical ports need (LAG pseudo-ports).
         vlan_portlist_width=45,
         poe=poe,
+        # Read on 2026-12-30: tests/fixtures/snmp/gsm7228ps_poe.txt. The ports' powers
+        # above are from another day, so they do not add up to this consumption.
+        main_pse={
+            1: MainPseSim(
+                95, power=0, oper_status=1, consumption=128300, firmware="1.8.0.5"
+            )
+        },
         # MEASURED off the real VLAN-Membership capture (2026-07-30,
         # tests/fixtures/http/gsm7228ps_vlanPortCfg_vlan5.html): 78 hiddenMem
         # slots = 52 ports + 26 LAGs, LAG ifNames 0/3/N, the NEWER
@@ -2833,6 +2844,18 @@ def seed_m4300_16x() -> VirtualSwitchState:
             escape=True,
         ),
         poe=poe,  # VERIFIED: real capture -- all 16 ports PoE-capable.
+        # Read on 2026-12-30: tests/fixtures/snmp/m4300_16x_poe.txt. The ports' powers
+        # above are from another day, so they do not add up to this consumption.
+        main_pse={
+            1: MainPseSim(
+                90, power=199, oper_status=1, consumption=14, firmware="4.1.0.12"
+            ),
+            # Stack members that are not there still have these two columns.
+            **{
+                group: MainPseSim(90, firmware="POE Request Timeout")
+                for group in range(2, 9)
+            },
+        },
         sensors=sensors,
         macs=macs,
         lldp=lldp,
@@ -3113,6 +3136,9 @@ def seed_gs728tpp() -> VirtualSwitchState:
         vlans=vlans,
         pvids=pvids,
         poe=poe,
+        # Read on 2026-12-30: tests/fixtures/snmp/gs728tpp_poe.txt. The ports' powers
+        # above are from another day, so they do not add up to this consumption.
+        main_pse={1: MainPseSim(95, power=384, oper_status=1, consumption=10)},
         macs=macs,
         lldp=lldp,
         http_sensors=http_sensors,

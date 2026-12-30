@@ -27,6 +27,9 @@ last 256 events (link up/down, PoE, spanning tree), newest first -- not only
 where it sends its syslog. SNMP, GSM7252PS and S3300; see the
 [reading guide](https://python-netgear-switch-library.readthedocs.io/en/latest/guide/reading.html).
 
+`get_poe_budget` / `ngsw poe-budget` say how much PoE power a switch can supply and
+how much it is supplying (SNMP).
+
 Status: **early development.** See `docs/superpowers/specs/` for the design and
 `docs/superpowers/plans/` for the implementation plans.
 

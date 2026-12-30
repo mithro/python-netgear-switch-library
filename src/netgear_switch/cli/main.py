@@ -510,6 +510,13 @@ def _cmd_upload_certificate_scp(
     )
 
 
+def _cmd_poe_budget(
+    args: argparse.Namespace, ctx: CliContext, get_switch: Callable[[], SyncSwitch]
+) -> int:
+    fmt.emit(ctx, get_switch().get_poe_budget(), fmt.poe_budget_table)
+    return EXIT_OK
+
+
 def _cmd_poe(
     args: argparse.Namespace, ctx: CliContext, get_switch: Callable[[], SyncSwitch]
 ) -> int:
@@ -757,6 +764,11 @@ def build_parser() -> argparse.ArgumentParser:
     read_cmd("lldp", _cmd_lldp, "show LLDP neighbours")
     read_cmd("macs", _cmd_macs, "show the MAC/FDB table")
     read_cmd("sensors", _cmd_sensors, "show sensors")
+    read_cmd(
+        "poe-budget",
+        _cmd_poe_budget,
+        "show how much PoE power the switch can supply and is supplying",
+    )
     read_cmd("users", _cmd_users, "show local login accounts")
     read_cmd("services", _cmd_services, "show which management services are enabled")
     events = sub.add_parser(

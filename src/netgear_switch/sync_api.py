@@ -18,6 +18,7 @@ from ._dispatch import (
     require_mac_table,
     resolve_backend,
 )
+from ._poe_budget import require_poe_budget
 from .cli_read import CliReader
 from .cli_write import CliWriter, deploy_certificate_scp
 from .errors import CredentialError, ProtectedPortError, UnsupportedCapabilityError
@@ -154,6 +155,7 @@ if TYPE_CHECKING:
         LLDPNeighbor,
         MacEntry,
         MgmtIpConfig,
+        PoEBudget,
         PoEStatus,
         PortSpeed,
         PortStats,
@@ -548,6 +550,26 @@ class SyncSwitch:
 
     def get_poe(self, *, backend: Backend | None = None) -> list[PoEStatus]:
         return self._read(lambda r: r.get_poe(), backend)
+
+    def get_poe_budget(self, *, backend: Backend | None = None) -> list[PoEBudget]:
+        """How much PoE power the switch can supply and is supplying, per PSE group.
+
+        Read over SNMP. The web UI, the CLI and NSDP refuse, because no capture
+        shows it there yet; the error names the page or command that is needed.
+
+        ``nominal_mw`` is ``None`` where the switch does not say (the S3300). The
+        M4300-16X and GS728TPP count in whole watts, and that unit is not confirmed
+        on the GS728TPP.
+        """
+        requested = backend or self.backend
+        chosen = self.resolve_backend(requested)
+        try:
+            # Before the reader is built, so that a backend which would first ask
+            # for a credential (HTTP's password) never does.
+            require_poe_budget(self.model, chosen)
+        except UnsupportedCapabilityError as exc:
+            raise self._cannot_serve(chosen, requested, exc) from exc
+        return self._read(lambda r: r.get_poe_budget(), backend)
 
     def get_sensors(self, *, backend: Backend | None = None) -> list[Sensor]:
         return self._read(lambda r: r.get_sensors(), backend)

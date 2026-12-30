@@ -247,6 +247,37 @@ class PoEStatus:
         return self.detect is PoEDetect.DELIVERING
 
 
+class PoESupplyStatus(enum.Enum):
+    """``pethMainPseOperStatus``: the state of a group's power supply (RFC 3621).
+
+    Only ``ON`` has been seen on a real switch.
+    """
+
+    ON = "on"
+    OFF = "off"
+    FAULTY = "faulty"
+
+
+@dataclass(frozen=True)
+class PoEBudget:
+    """How much PoE power one PSE group can supply, and how much it is supplying.
+
+    A PSE group is one power source with its ports: one per switch on every model
+    measured. A field is ``None`` when this backend, or the switch, does not say.
+    """
+
+    group: int
+    #: The most the group can supply. ``None`` where the switch reports 0, as the
+    #: S3300 does.
+    nominal_mw: int | None
+    #: What the switch says it is supplying now. A switch that counts in watts (see
+    #: ``SwitchModel.snmp_poe_budget_unit_mw``) gives whole watts here.
+    consumed_mw: int | None
+    oper_status: PoESupplyStatus | None
+    #: The share of the budget, in percent, above which the switch raises an alarm.
+    threshold_percent: int | None
+
+
 def poe_cycle_complete(before: PoEStatus | None, now: PoEStatus | None) -> bool:
     """Has a power-cycled port finished coming back?
 

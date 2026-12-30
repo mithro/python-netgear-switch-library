@@ -121,6 +121,11 @@ class SwitchModel:
     # the GSM7252PS, but firmware differs between SKUs of one family
     # (CLAUDE.md principle 3), so they stay False until one is captured.
     snmp_event_log: bool = False
+    # Milliwatts in one unit of pethMainPsePower and pethMainPseConsumptionPower.
+    # RFC 3621 says watts, but switches differ, so this is set only from a
+    # measurement: the consumption against the sum of the per-port power readings.
+    # None means not measured, and get_poe_budget refuses.
+    snmp_poe_budget_unit_mw: int | None = None
     # Seconds the async SNMP client waits for one answer; None is its default (2).
     # The sync client always waits 10.
     snmp_async_timeout: float | None = None
@@ -145,6 +150,7 @@ def _model(
     snmp_vlan_split_membership_writes: bool = False,
     snmp_can_create_vlan: bool = True,
     snmp_event_log: bool = False,
+    snmp_poe_budget_unit_mw: int | None = None,
     snmp_async_timeout: float | None = None,
 ) -> SwitchModel:
     return SwitchModel(
@@ -160,6 +166,7 @@ def _model(
         snmp_vlan_split_membership_writes=snmp_vlan_split_membership_writes,
         snmp_can_create_vlan=snmp_can_create_vlan,
         snmp_event_log=snmp_event_log,
+        snmp_poe_budget_unit_mw=snmp_poe_budget_unit_mw,
         snmp_async_timeout=snmp_async_timeout,
     )
 
@@ -212,6 +219,9 @@ _MODELS: dict[str, SwitchModel] = {
             # port mode. The switchport columns, by contrast, applied cleanly on
             # BOTH SKUs in every mode.
             snmp_vlan_write="fastpath_switchport",
+            # Watts: 14 against 14200 mW on the ports (10.1.5.20, firmware
+            # 12.0.19.15, 2026-12-30), and 199 available.
+            snmp_poe_budget_unit_mw=1000,
         ),
         # HTTP added 2026-07-23: the XE FASTPATH web UI (login live-validated
         # on 10.1.5.22; read pages grounded in tests/fixtures/http/
@@ -229,6 +239,10 @@ _MODELS: dict[str, SwitchModel] = {
             _FM,
             # Capture of 12 Dec 2026: the full 256-entry event table.
             snmp_event_log=True,
+            # Milliwatts, on two switches with firmware 10.0.0.53 (2026-12-30):
+            # 152300 against 150900 on the ports (10.1.5.22), and 37300 against
+            # 38000 (10.1.5.23).
+            snmp_poe_budget_unit_mw=1,
         ),
         _model(
             "gsm7228ps",
@@ -267,6 +281,9 @@ _MODELS: dict[str, SwitchModel] = {
             snmp_vlan_split_membership_writes=True,
             # Capture of 12 Dec 2026: the full 256-entry event table.
             snmp_event_log=True,
+            # Milliwatts: 130600 against 128400 on the ports (10.1.5.11, firmware
+            # 6.6.4.26, 2026-12-30). It reports 0 available.
+            snmp_poe_budget_unit_mw=1,
         ),
         _model(
             "gs110emx",
@@ -394,6 +411,12 @@ _MODELS: dict[str, SwitchModel] = {
             # 10.2.5.10 (2026-12-30). 10 s is the sync client's
             # value. With it the async get_poe read all 24 ports there (same day).
             snmp_async_timeout=10.0,
+            # Watts, UNCONFIRMED: this switch has no per-port power over SNMP to
+            # compare with. It read 384 available and 10 in use while ports 1, 2 and
+            # 21 delivered (10.2.5.10, firmware 6.0.1.30, 2026-12-30). In milliwatts
+            # that would be 0.01 W for three powered devices. To confirm: compare
+            # with the sum of the ports' power on its web page.
+            snmp_poe_budget_unit_mw=1000,
         ),
         _model(
             "gs105pe",

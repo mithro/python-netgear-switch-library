@@ -79,6 +79,13 @@
   {
     "model_key": "gs105pe",
     "backend": "http",
+    "operation": "get_poe_budget",
+    "support": "unsupported",
+    "reason_nonempty": true
+  },
+  {
+    "model_key": "gs105pe",
+    "backend": "http",
     "operation": "get_ports",
     "support": "supported",
     "reason_nonempty": false
@@ -310,6 +317,13 @@
   {
     "model_key": "gs105pe",
     "backend": "nsdp",
+    "operation": "get_poe_budget",
+    "support": "unsupported",
+    "reason_nonempty": true
+  },
+  {
+    "model_key": "gs105pe",
+    "backend": "nsdp",
     "operation": "get_ports",
     "support": "supported",
     "reason_nonempty": false
@@ -541,6 +555,13 @@
   {
     "model_key": "gs110emx",
     "backend": "http",
+    "operation": "get_poe_budget",
+    "support": "unsupported",
+    "reason_nonempty": true
+  },
+  {
+    "model_key": "gs110emx",
+    "backend": "http",
     "operation": "get_ports",
     "support": "supported",
     "reason_nonempty": false
@@ -772,6 +793,13 @@
   {
     "model_key": "gs110emx",
     "backend": "nsdp",
+    "operation": "get_poe_budget",
+    "support": "unsupported",
+    "reason_nonempty": true
+  },
+  {
+    "model_key": "gs110emx",
+    "backend": "nsdp",
     "operation": "get_ports",
     "support": "supported",
     "reason_nonempty": false
@@ -1003,6 +1031,13 @@
   {
     "model_key": "gs305ep",
     "backend": "http",
+    "operation": "get_poe_budget",
+    "support": "unverified",
+    "reason_nonempty": true
+  },
+  {
+    "model_key": "gs305ep",
+    "backend": "http",
     "operation": "get_ports",
     "support": "supported",
     "reason_nonempty": false
@@ -1234,6 +1269,13 @@
   {
     "model_key": "gs305ep",
     "backend": "nsdp",
+    "operation": "get_poe_budget",
+    "support": "unverified",
+    "reason_nonempty": true
+  },
+  {
+    "model_key": "gs305ep",
+    "backend": "nsdp",
     "operation": "get_ports",
     "support": "supported",
     "reason_nonempty": false
@@ -1465,6 +1507,13 @@
   {
     "model_key": "gs728tpp",
     "backend": "http",
+    "operation": "get_poe_budget",
+    "support": "unverified",
+    "reason_nonempty": true
+  },
+  {
+    "model_key": "gs728tpp",
+    "backend": "http",
     "operation": "get_ports",
     "support": "supported",
     "reason_nonempty": false
@@ -1696,6 +1745,13 @@
   {
     "model_key": "gs728tpp",
     "backend": "snmp",
+    "operation": "get_poe_budget",
+    "support": "supported",
+    "reason_nonempty": false
+  },
+  {
+    "model_key": "gs728tpp",
+    "backend": "snmp",
     "operation": "get_ports",
     "support": "supported",
     "reason_nonempty": false
@@ -1927,6 +1983,13 @@
   {
     "model_key": "gsm7228ps",
     "backend": "http",
+    "operation": "get_poe_budget",
+    "support": "unverified",
+    "reason_nonempty": true
+  },
+  {
+    "model_key": "gsm7228ps",
+    "backend": "http",
     "operation": "get_ports",
     "support": "supported",
     "reason_nonempty": false
@@ -2158,6 +2221,13 @@
   {
     "model_key": "gsm7228ps",
     "backend": "snmp",
+    "operation": "get_poe_budget",
+    "support": "supported",
+    "reason_nonempty": false
+  },
+  {
+    "model_key": "gsm7228ps",
+    "backend": "snmp",
     "operation": "get_ports",
     "support": "supported",
     "reason_nonempty": false
@@ -2389,6 +2459,13 @@
   {
     "model_key": "gsm7228ps",
     "backend": "telnet",
+    "operation": "get_poe_budget",
+    "support": "unverified",
+    "reason_nonempty": true
+  },
+  {
+    "model_key": "gsm7228ps",
+    "backend": "telnet",
     "operation": "get_ports",
     "support": "supported",
     "reason_nonempty": false
@@ -2620,6 +2697,13 @@
   {
     "model_key": "gsm7252ps",
     "backend": "http",
+    "operation": "get_poe_budget",
+    "support": "unverified",
+    "reason_nonempty": true
+  },
+  {
+    "model_key": "gsm7252ps",
+    "backend": "http",
     "operation": "get_ports",
     "support": "supported",
     "reason_nonempty": false
@@ -2851,6 +2935,13 @@
   {
     "model_key": "gsm7252ps",
     "backend": "snmp",
+    "operation": "get_poe_budget",
+    "support": "supported",
+    "reason_nonempty": false
+  },
+  {
+    "model_key": "gsm7252ps",
+    "backend": "snmp",
     "operation": "get_ports",
     "support": "supported",
     "reason_nonempty": false
@@ -3082,6 +3173,13 @@
   {
     "model_key": "gsm7252ps",
     "backend": "ssh",
+    "operation": "get_poe_budget",
+    "support": "unverified",
+    "reason_nonempty": true
+  },
+  {
+    "model_key": "gsm7252ps",
+    "backend": "ssh",
     "operation": "get_ports",
     "support": "supported",
     "reason_nonempty": false
@@ -3309,6 +3407,13 @@
     "operation": "get_poe",
     "support": "supported",
     "reason_nonempty": false
+  },
+  {
+    "model_key": "gsm7252ps",
+    "backend": "telnet",
+    "operation": "get_poe_budget",
+    "support": "unverified",
+    "reason_nonempty": true
   },
   {
     "model_key": "gsm7252ps",
@@ -3540,6 +3645,13 @@
     "operation": "get_poe",
     "support": "supported",
     "reason_nonempty": false
+  },
+  {
+    "model_key": "m4300-16x",
+    "backend": "http",
+    "operation": "get_poe_budget",
+    "support": "unverified",
+    "reason_nonempty": true
   },
   {
     "model_key": "m4300-16x",
@@ -3775,6 +3887,13 @@
   {
     "model_key": "m4300-16x",
     "backend": "snmp",
+    "operation": "get_poe_budget",
+    "support": "supported",
+    "reason_nonempty": false
+  },
+  {
+    "model_key": "m4300-16x",
+    "backend": "snmp",
     "operation": "get_ports",
     "support": "supported",
     "reason_nonempty": false
@@ -4006,6 +4125,13 @@
   {
     "model_key": "m4300-16x",
     "backend": "ssh",
+    "operation": "get_poe_budget",
+    "support": "unverified",
+    "reason_nonempty": true
+  },
+  {
+    "model_key": "m4300-16x",
+    "backend": "ssh",
     "operation": "get_ports",
     "support": "supported",
     "reason_nonempty": false
@@ -4237,6 +4363,13 @@
   {
     "model_key": "m4300-16x",
     "backend": "telnet",
+    "operation": "get_poe_budget",
+    "support": "unverified",
+    "reason_nonempty": true
+  },
+  {
+    "model_key": "m4300-16x",
+    "backend": "telnet",
     "operation": "get_ports",
     "support": "supported",
     "reason_nonempty": false
@@ -4462,6 +4595,13 @@
     "model_key": "m4300-24x",
     "backend": "http",
     "operation": "get_poe",
+    "support": "unsupported",
+    "reason_nonempty": true
+  },
+  {
+    "model_key": "m4300-24x",
+    "backend": "http",
+    "operation": "get_poe_budget",
     "support": "unsupported",
     "reason_nonempty": true
   },
@@ -4699,6 +4839,13 @@
   {
     "model_key": "m4300-24x",
     "backend": "snmp",
+    "operation": "get_poe_budget",
+    "support": "unsupported",
+    "reason_nonempty": true
+  },
+  {
+    "model_key": "m4300-24x",
+    "backend": "snmp",
     "operation": "get_ports",
     "support": "supported",
     "reason_nonempty": false
@@ -4930,6 +5077,13 @@
   {
     "model_key": "m4300-24x",
     "backend": "ssh",
+    "operation": "get_poe_budget",
+    "support": "unsupported",
+    "reason_nonempty": true
+  },
+  {
+    "model_key": "m4300-24x",
+    "backend": "ssh",
     "operation": "get_ports",
     "support": "supported",
     "reason_nonempty": false
@@ -5161,6 +5315,13 @@
   {
     "model_key": "m4300-24x",
     "backend": "telnet",
+    "operation": "get_poe_budget",
+    "support": "unsupported",
+    "reason_nonempty": true
+  },
+  {
+    "model_key": "m4300-24x",
+    "backend": "telnet",
     "operation": "get_ports",
     "support": "supported",
     "reason_nonempty": false
@@ -5349,243 +5510,250 @@
   },
   {
     "model_key": "m7300",
-    "backend": "snmp",
-    "operation": "get_event_log",
-    "support": "unverified",
-    "reason_nonempty": true
-  },
-  {
-    "model_key": "m7300",
-    "backend": "snmp",
-    "operation": "get_hostname",
-    "support": "supported",
-    "reason_nonempty": false
-  },
-  {
-    "model_key": "m7300",
-    "backend": "snmp",
-    "operation": "get_lldp",
-    "support": "supported",
-    "reason_nonempty": false
-  },
-  {
-    "model_key": "m7300",
-    "backend": "snmp",
-    "operation": "get_macs",
-    "support": "supported",
-    "reason_nonempty": false
-  },
-  {
-    "model_key": "m7300",
-    "backend": "snmp",
-    "operation": "get_mgmt_ip",
-    "support": "supported",
-    "reason_nonempty": false
-  },
-  {
-    "model_key": "m7300",
-    "backend": "snmp",
-    "operation": "get_poe",
-    "support": "unsupported",
-    "reason_nonempty": true
-  },
-  {
-    "model_key": "m7300",
-    "backend": "snmp",
-    "operation": "get_ports",
-    "support": "supported",
-    "reason_nonempty": false
-  },
-  {
-    "model_key": "m7300",
-    "backend": "snmp",
-    "operation": "get_pvids",
-    "support": "supported",
-    "reason_nonempty": false
-  },
-  {
-    "model_key": "m7300",
-    "backend": "snmp",
-    "operation": "get_sensors",
-    "support": "supported",
-    "reason_nonempty": false
-  },
-  {
-    "model_key": "m7300",
-    "backend": "snmp",
-    "operation": "get_services",
-    "support": "unsupported",
-    "reason_nonempty": true
-  },
-  {
-    "model_key": "m7300",
-    "backend": "snmp",
-    "operation": "get_stats",
-    "support": "supported",
-    "reason_nonempty": false
-  },
-  {
-    "model_key": "m7300",
-    "backend": "snmp",
-    "operation": "get_syslog",
-    "support": "supported",
-    "reason_nonempty": false
-  },
-  {
-    "model_key": "m7300",
-    "backend": "snmp",
-    "operation": "get_users",
-    "support": "unsupported",
-    "reason_nonempty": true
-  },
-  {
-    "model_key": "m7300",
-    "backend": "snmp",
-    "operation": "get_vlans",
-    "support": "supported",
-    "reason_nonempty": false
-  },
-  {
-    "model_key": "m7300",
-    "backend": "snmp",
-    "operation": "nsdp_device",
-    "support": "unsupported",
-    "reason_nonempty": true
-  },
-  {
-    "model_key": "m7300",
-    "backend": "snmp",
-    "operation": "remove_syslog_collector",
-    "support": "supported",
-    "reason_nonempty": false
-  },
-  {
-    "model_key": "m7300",
-    "backend": "snmp",
-    "operation": "set_flow_control",
-    "support": "unsupported",
-    "reason_nonempty": true
-  },
-  {
-    "model_key": "m7300",
-    "backend": "snmp",
-    "operation": "set_hostname",
-    "support": "supported",
-    "reason_nonempty": false
-  },
-  {
-    "model_key": "m7300",
-    "backend": "snmp",
-    "operation": "set_mgmt_ip",
-    "support": "supported",
-    "reason_nonempty": false
-  },
-  {
-    "model_key": "m7300",
-    "backend": "snmp",
-    "operation": "set_poe",
-    "support": "unsupported",
-    "reason_nonempty": true
-  },
-  {
-    "model_key": "m7300",
-    "backend": "snmp",
-    "operation": "set_port_description",
-    "support": "supported",
-    "reason_nonempty": false
-  },
-  {
-    "model_key": "m7300",
-    "backend": "snmp",
-    "operation": "set_port_enabled",
-    "support": "supported",
-    "reason_nonempty": false
-  },
-  {
-    "model_key": "m7300",
-    "backend": "snmp",
-    "operation": "set_port_speed",
-    "support": "unsupported",
-    "reason_nonempty": true
-  },
-  {
-    "model_key": "m7300",
-    "backend": "snmp",
-    "operation": "set_pvid",
-    "support": "supported",
-    "reason_nonempty": false
-  },
-  {
-    "model_key": "m7300",
-    "backend": "snmp",
-    "operation": "set_syslog_enabled",
-    "support": "supported",
-    "reason_nonempty": false
-  },
-  {
-    "model_key": "m7300",
-    "backend": "snmp",
-    "operation": "set_vlan_membership",
-    "support": "supported",
-    "reason_nonempty": false
-  },
-  {
-    "model_key": "m7300",
-    "backend": "snmp",
-    "operation": "upload_certificate",
-    "support": "unsupported",
-    "reason_nonempty": true
-  },
-  {
-    "model_key": "m7300",
-    "backend": "snmp",
-    "operation": "upload_certificate_scp",
-    "support": "unsupported",
-    "reason_nonempty": true
-  },
-  {
-    "model_key": "xs748t",
-    "backend": "snmp",
-    "operation": "add_syslog_collector",
-    "support": "unsupported",
-    "reason_nonempty": true
-  },
-  {
-    "model_key": "xs748t",
-    "backend": "snmp",
-    "operation": "clear_poe_fault",
-    "support": "unsupported",
-    "reason_nonempty": true
-  },
-  {
-    "model_key": "xs748t",
-    "backend": "snmp",
-    "operation": "create_vlan",
-    "support": "supported",
-    "reason_nonempty": false
-  },
-  {
-    "model_key": "xs748t",
-    "backend": "snmp",
-    "operation": "cycle_poe",
-    "support": "unsupported",
-    "reason_nonempty": true
-  },
-  {
-    "model_key": "xs748t",
-    "backend": "snmp",
-    "operation": "delete_vlan",
-    "support": "supported",
-    "reason_nonempty": false
-  },
-  {
-    "model_key": "xs748t",
     "backend": "snmp",
     "operation": "get_event_log",
     "support": "unverified",
     "reason_nonempty": true
   },
   {
+    "model_key": "m7300",
+    "backend": "snmp",
+    "operation": "get_hostname",
+    "support": "supported",
+    "reason_nonempty": false
+  },
+  {
+    "model_key": "m7300",
+    "backend": "snmp",
+    "operation": "get_lldp",
+    "support": "supported",
+    "reason_nonempty": false
+  },
+  {
+    "model_key": "m7300",
+    "backend": "snmp",
+    "operation": "get_macs",
+    "support": "supported",
+    "reason_nonempty": false
+  },
+  {
+    "model_key": "m7300",
+    "backend": "snmp",
+    "operation": "get_mgmt_ip",
+    "support": "supported",
+    "reason_nonempty": false
+  },
+  {
+    "model_key": "m7300",
+    "backend": "snmp",
+    "operation": "get_poe",
+    "support": "unsupported",
+    "reason_nonempty": true
+  },
+  {
+    "model_key": "m7300",
+    "backend": "snmp",
+    "operation": "get_poe_budget",
+    "support": "unsupported",
+    "reason_nonempty": true
+  },
+  {
+    "model_key": "m7300",
+    "backend": "snmp",
+    "operation": "get_ports",
+    "support": "supported",
+    "reason_nonempty": false
+  },
+  {
+    "model_key": "m7300",
+    "backend": "snmp",
+    "operation": "get_pvids",
+    "support": "supported",
+    "reason_nonempty": false
+  },
+  {
+    "model_key": "m7300",
+    "backend": "snmp",
+    "operation": "get_sensors",
+    "support": "supported",
+    "reason_nonempty": false
+  },
+  {
+    "model_key": "m7300",
+    "backend": "snmp",
+    "operation": "get_services",
+    "support": "unsupported",
+    "reason_nonempty": true
+  },
+  {
+    "model_key": "m7300",
+    "backend": "snmp",
+    "operation": "get_stats",
+    "support": "supported",
+    "reason_nonempty": false
+  },
+  {
+    "model_key": "m7300",
+    "backend": "snmp",
+    "operation": "get_syslog",
+    "support": "supported",
+    "reason_nonempty": false
+  },
+  {
+    "model_key": "m7300",
+    "backend": "snmp",
+    "operation": "get_users",
+    "support": "unsupported",
+    "reason_nonempty": true
+  },
+  {
+    "model_key": "m7300",
+    "backend": "snmp",
+    "operation": "get_vlans",
+    "support": "supported",
+    "reason_nonempty": false
+  },
+  {
+    "model_key": "m7300",
+    "backend": "snmp",
+    "operation": "nsdp_device",
+    "support": "unsupported",
+    "reason_nonempty": true
+  },
+  {
+    "model_key": "m7300",
+    "backend": "snmp",
+    "operation": "remove_syslog_collector",
+    "support": "supported",
+    "reason_nonempty": false
+  },
+  {
+    "model_key": "m7300",
+    "backend": "snmp",
+    "operation": "set_flow_control",
+    "support": "unsupported",
+    "reason_nonempty": true
+  },
+  {
+    "model_key": "m7300",
+    "backend": "snmp",
+    "operation": "set_hostname",
+    "support": "supported",
+    "reason_nonempty": false
+  },
+  {
+    "model_key": "m7300",
+    "backend": "snmp",
+    "operation": "set_mgmt_ip",
+    "support": "supported",
+    "reason_nonempty": false
+  },
+  {
+    "model_key": "m7300",
+    "backend": "snmp",
+    "operation": "set_poe",
+    "support": "unsupported",
+    "reason_nonempty": true
+  },
+  {
+    "model_key": "m7300",
+    "backend": "snmp",
+    "operation": "set_port_description",
+    "support": "supported",
+    "reason_nonempty": false
+  },
+  {
+    "model_key": "m7300",
+    "backend": "snmp",
+    "operation": "set_port_enabled",
+    "support": "supported",
+    "reason_nonempty": false
+  },
+  {
+    "model_key": "m7300",
+    "backend": "snmp",
+    "operation": "set_port_speed",
+    "support": "unsupported",
+    "reason_nonempty": true
+  },
+  {
+    "model_key": "m7300",
+    "backend": "snmp",
+    "operation": "set_pvid",
+    "support": "supported",
+    "reason_nonempty": false
+  },
+  {
+    "model_key": "m7300",
+    "backend": "snmp",
+    "operation": "set_syslog_enabled",
+    "support": "supported",
+    "reason_nonempty": false
+  },
+  {
+    "model_key": "m7300",
+    "backend": "snmp",
+    "operation": "set_vlan_membership",
+    "support": "supported",
+    "reason_nonempty": false
+  },
+  {
+    "model_key": "m7300",
+    "backend": "snmp",
+    "operation": "upload_certificate",
+    "support": "unsupported",
+    "reason_nonempty": true
+  },
+  {
+    "model_key": "m7300",
+    "backend": "snmp",
+    "operation": "upload_certificate_scp",
+    "support": "unsupported",
+    "reason_nonempty": true
+  },
+  {
+    "model_key": "xs748t",
+    "backend": "snmp",
+    "operation": "add_syslog_collector",
+    "support": "unsupported",
+    "reason_nonempty": true
+  },
+  {
+    "model_key": "xs748t",
+    "backend": "snmp",
+    "operation": "clear_poe_fault",
+    "support": "unsupported",
+    "reason_nonempty": true
+  },
+  {
+    "model_key": "xs748t",
+    "backend": "snmp",
+    "operation": "create_vlan",
+    "support": "supported",
+    "reason_nonempty": false
+  },
+  {
+    "model_key": "xs748t",
+    "backend": "snmp",
+    "operation": "cycle_poe",
+    "support": "unsupported",
+    "reason_nonempty": true
+  },
+  {
+    "model_key": "xs748t",
+    "backend": "snmp",
+    "operation": "delete_vlan",
+    "support": "supported",
+    "reason_nonempty": false
+  },
+  {
+    "model_key": "xs748t",
+    "backend": "snmp",
+    "operation": "get_event_log",
+    "support": "unverified",
+    "reason_nonempty": true
+  },
+  {
     "model_key": "xs748t",
     "backend": "snmp",
     "operation": "get_hostname",
@@ -5617,6 +5785,13 @@
     "model_key": "xs748t",
     "backend": "snmp",
     "operation": "get_poe",
+    "support": "unsupported",
+    "reason_nonempty": true
+  },
+  {
+    "model_key": "xs748t",
+    "backend": "snmp",
+    "operation": "get_poe_budget",
     "support": "unsupported",
     "reason_nonempty": true
   },

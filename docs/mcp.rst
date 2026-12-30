@@ -100,6 +100,9 @@ Registered unconditionally.
    * - ``get_poe``
      - Per-port PoE status, delivered power, and configuration where the backend
        carries it.
+   * - ``get_poe_budget``
+     - How much PoE power the switch can supply and is supplying, per PSE group.
+       SNMP only. See :doc:`guide/reading`.
    * - ``get_mgmt_ip``
      - Management IP configuration and base MAC.
    * - ``get_event_log``

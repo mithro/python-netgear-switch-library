@@ -324,6 +324,14 @@ def build_server(  # type: ignore[no-untyped-def]
         "Per-port PoE status, delivered power, and configuration (mode, priority, "
         "limit, detection, class) where this backend carries it.",
     )
+    _register_read(
+        "get_poe_budget",
+        "get_poe_budget",
+        "How much PoE power the switch can supply (nominal_mw) and is supplying "
+        "(consumed_mw), its power supply status and its alarm threshold in percent, "
+        "per PSE group. SNMP only; other backends say what is missing. nominal_mw is "
+        "null where the switch does not say.",
+    )
     _register_read("get_mgmt_ip", "get_mgmt_ip", "Management IP config and base MAC.")
     _register_read("get_hostname", "get_hostname", "The switch's configured host name.")
     _register_read(

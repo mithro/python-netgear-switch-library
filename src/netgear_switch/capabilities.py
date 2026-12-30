@@ -122,6 +122,11 @@ READ_OPERATIONS: tuple[Operation, ...] = (
     Operation("get_lldp", OperationKind.READ, "LLDP neighbour table"),
     Operation("get_macs", OperationKind.READ, "MAC/FDB forwarding table"),
     Operation("get_poe", OperationKind.READ, "Per-port PoE status and power draw"),
+    Operation(
+        "get_poe_budget",
+        OperationKind.READ,
+        "PoE power the switch can supply and is supplying",
+    ),
     Operation("get_sensors", OperationKind.READ, "Fan/PSU/temperature sensors"),
     Operation("get_mgmt_ip", OperationKind.READ, "Management IP configuration"),
     Operation("get_hostname", OperationKind.READ, "The switch's host name"),
@@ -427,6 +432,17 @@ def _no_pse(model: SwitchModel) -> tuple[Support, str]:
         Support.UNSUPPORTED,
         f"{model.display_name} has no PSE ports, so it has no PoE to report or set",
     )
+
+
+def _poe_budget_support(model: SwitchModel, backend: Backend) -> tuple[Support, str]:
+    # The readers' own refusals. Every gap is a missing capture, so none of them is
+    # UNSUPPORTED.
+    from ._poe_budget import poe_budget_gap
+
+    if model.poe_port_count == 0:
+        return _no_pse(model)
+    gap = poe_budget_gap(model, backend)
+    return (Support.SUPPORTED, "") if gap is None else (Support.UNVERIFIED, gap)
 
 
 def _snmp_support(model: SwitchModel, op: Operation) -> tuple[Support, str]:
@@ -740,7 +756,9 @@ def support(
             f"{o.name} is served only over {allowed}",
         )
 
-    if backend is Backend.SNMP:
+    if o.name == "get_poe_budget":
+        verdict, reason = _poe_budget_support(m, backend)
+    elif backend is Backend.SNMP:
         verdict, reason = _snmp_support(m, o)
     elif backend is Backend.NSDP:
         verdict, reason = _nsdp_support(m, o)

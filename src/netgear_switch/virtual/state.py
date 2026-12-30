@@ -468,6 +468,23 @@ class PoeSim:
 
 
 @dataclass
+class MainPseSim:
+    """One row of pethMainPseTable, in the numbers the switch itself answers.
+
+    ``None`` is a column with no row. The unit of the two powers differs between
+    switches, and is not converted here. Nothing changes these when a port's PoE is
+    written: how a switch's reading follows such a write is not measured.
+    """
+
+    threshold: int
+    power: int | None = None
+    oper_status: int | None = None
+    consumption: int | None = None
+    #: Column 6, a Netgear addition to the standard table.
+    firmware: str | None = None
+
+
+@dataclass
 class SensorSim:
     """One box sensor reading (fan RPM / PSU watts / temperature).
 
@@ -561,6 +578,8 @@ class VirtualSwitchState:
     vlans: dict[int, VlanSim] = field(default_factory=dict)
     pvids: dict[int, int] = field(default_factory=dict)
     poe: dict[int, PoeSim] = field(default_factory=dict)
+    #: PSE group -> its power budget row.
+    main_pse: dict[int, MainPseSim] = field(default_factory=dict)
     # SNMP box sensors (the vendor box_fan/box_psu_power/box_temp columns
     # projected by oid_map()). This is the SNMP FACE's sensor set.
     sensors: list[SensorSim] = field(default_factory=list)
@@ -1148,6 +1167,20 @@ class VirtualSwitchState:
                     "Gauge32",
                     str(psim.shown_power_mw),
                 )
+
+        for group, pse in self.main_pse.items():
+            for column, snmp_type, cell in (
+                (2, "Gauge32", pse.power),
+                (3, "INTEGER", pse.oper_status),
+                (4, "Gauge32", pse.consumption),
+                (5, "INTEGER", pse.threshold),
+                (6, "OCTETSTR", pse.firmware),
+            ):
+                if cell is not None:
+                    m[f"{oids.PETH_MAIN_PSE_TABLE}.{column}.{group}"] = (
+                        snmp_type,
+                        str(cell),
+                    )
 
         # Vendor box sensors (fan RPM / PSU watts / temperature) -- only for a
         # model with a vendor subtree. Empty ``sensors`` on a no-vendor model.
