@@ -63,11 +63,12 @@ class ConsoleCliTransport(CliSession):
             ser = serial.Serial(
                 self._device, baudrate=self._baudrate, timeout=self._timeout
             )
+            # Held at once, so close() below also ends one that fails to log in.
+            self._serial = ser
             self._login(ser)
         except Exception as exc:
             self.close()
             raise CliTransportError(f"console open/login failed: {exc}") from exc
-        self._serial = ser
         self._driver = ShellDriver(
             ser.write,
             ser.read,

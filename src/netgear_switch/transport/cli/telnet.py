@@ -64,11 +64,12 @@ class TelnetCliTransport(CliSession):
             ) from exc
         try:
             conn = telnetlib.Telnet(self._host, self._port, timeout=self._timeout)
+            # Held at once, so close() below also ends one that fails to log in.
+            self._conn = conn
             self._login(conn)
         except Exception as exc:
             self.close()
             raise CliTransportError(f"telnet connect/login failed: {exc}") from exc
-        self._conn = conn
         self._driver = ShellDriver(
             lambda data: conn.write(data),
             lambda n: conn.read_eager() or conn.read_some(),

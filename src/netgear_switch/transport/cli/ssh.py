@@ -96,6 +96,8 @@ class SshCliTransport(CliSession):
             ) from exc
         try:
             transport = paramiko.Transport((self._host, self._port))
+            # Held at once, so close() below also ends one that fails to log in.
+            self._transport = transport
             self._prefer_legacy_algorithms(transport)
             transport.start_client(timeout=self._timeout)
             transport.auth_password(self._username, self._password)
@@ -106,7 +108,6 @@ class SshCliTransport(CliSession):
         except Exception as exc:
             self.close()
             raise CliTransportError(f"SSH connect/auth failed: {exc}") from exc
-        self._transport = transport
         self._channel = channel
         self._driver = ShellDriver(
             channel.sendall,
