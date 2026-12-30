@@ -213,10 +213,15 @@ def post_form(path, data):
 
 client.post_form = post_form
 writer = HttpWriter(client, model)
+try:
+    ...  # the steps below
+finally:
+    client.close()  # logs out: the switch holds only about five sessions
 ```
 
-An empty reply gives an empty file. A `.sent.txt` with no reply beside it means the post
-failed, and the exception says how. A reply holds the session's `Gambit` token: replace
+An empty reply gives an empty file. A `.sent.txt` with no reply beside it means that the
+outcome is **unknown**: the switch may have applied it. The exception says what went
+wrong; the test is over, so read everything, then go to step 6. A reply holds the session's `Gambit` token: replace
 it before a reply is committed.
 
 ### Steps

@@ -10,8 +10,10 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import re
+import time
 from typing import TYPE_CHECKING
 
+import httpx
 import pytest
 
 from netgear_switch import http_write
@@ -751,3 +753,37 @@ def test_facade_dispatches_once_verified(
     with pytest.raises(ProtectedPortError):  # VLAN 121 holds every port
         switch.delete_vlan(121, backend=Backend.HTTP)
     assert 121 in live.state.vlans
+
+
+@_BOTH_APIS
+@_WRITES
+def test_a_write_that_times_out_was_sent_with_an_unknown_outcome(
+    live: _Live,
+    monkeypatch: pytest.MonkeyPatch,
+    op: str,
+    args: tuple[object, ...],
+    use_async: bool,
+) -> None:
+    """The switch has done it, but its answer comes too late to be seen."""
+    posts: list[str] = []
+
+    def late(real: Handler) -> Handler:
+        def handle(state: VirtualSwitchState, token: str, form: dict[str, str]) -> str:
+            answer = real(state, token, form)
+            if form:
+                posts.append(op)
+                time.sleep(1.5)
+            return answer
+
+        return handle
+
+    _wrap(monkeypatch, late)
+    monkeypatch.setattr(
+        "netgear_switch.transport.http.client._VLAN_ROWS_TIMEOUT",
+        httpx.Timeout(15.0, read=0.5),
+    )
+    before = set(live.state.vlans)
+    with pytest.raises(HttpError, match=f"POST {PATH} was sent, outcome unknown"):
+        live.run(op, *args, use_async=use_async)
+    assert posts == [op]  # never sent twice
+    assert set(live.state.vlans) == before ^ {args[0]}

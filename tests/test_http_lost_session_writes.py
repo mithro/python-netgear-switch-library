@@ -90,6 +90,8 @@ def test_a_write_the_switch_bounced_is_an_error(
 _VERIFIED_CASES = [
     ("set_vlan_membership", (90, 2, VlanMode.EXCLUDED), 2),  # a GET, then a select
     ("set_pvid", (2, 90), 1),
+    ("create_vlan", (4001, ""), 1),
+    ("delete_vlan", (90,), 1),
 ]
 
 
@@ -138,7 +140,8 @@ def test_a_gs110emx_write_that_loses_its_session_says_it_was_sent(
             return get_page(path)
 
         def post(path: str, data: dict[str, str]):  # type: ignore[no-untyped-def]
-            on_request(apply="hiddenMem" in data or path == spec.pvid_path)
+            pages = (spec.pvid_path, spec.vlan_rows_path)
+            on_request(apply="hiddenMem" in data or path in pages)
             return post_form(path, data)
 
         client.get_page, client.post_form = get, post
@@ -153,13 +156,14 @@ def test_a_gs110emx_write_that_loses_its_session_says_it_was_sent(
             assert changed is (lost_after > 0)
             if lost_after:
                 assert isinstance(caught.value, WriteVerificationError)
-                assert "was sent as" in str(caught.value)
-                assert "whether it took effect is unknown" in str(caught.value)
+                assert "was sent" in str(caught.value)
+                assert "took effect is unknown" in str(caught.value)
                 assert isinstance(caught.value.__cause__, HttpAuthError)
             else:
                 assert isinstance(caught.value, HttpAuthError)
                 assert "was sent, outcome unknown" in str(caught.value)
             armed = False
+            switch.state.vlans, switch.state.pvids = before
             await settle(write(*args))  # logs in again
         finally:
             await settle(client.aclose() if is_async else client.close())
