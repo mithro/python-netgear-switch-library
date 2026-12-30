@@ -89,6 +89,17 @@ Adding a switch model
 See :doc:`fake/internals`, which covers registration, protocol specs, capturing
 a real device, writing a seed, and when a verification flag may be flipped.
 
+Keeping the Go library in step
+------------------------------
+
+``parity/capabilities.json`` is the capability matrix as plain data, and
+`go-netgear-switch-library <https://github.com/mithro/go-netgear-switch-library>`_
+compares its own matrix with it. ``tests/test_parity.py`` fails when the file is
+out of date. After changing what a model or backend supports, regenerate it and
+make the same change in the Go library::
+
+    uv run python -m netgear_switch.parity > parity/capabilities.json
+
 The rules
 ---------
 
