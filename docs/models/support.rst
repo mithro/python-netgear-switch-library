@@ -108,8 +108,8 @@ restating them. A refusal falls into one of three kinds:
 **Not implemented: a capture is missing.**
     The web UI offers it, but nothing captured from the switch settles what the
     request has to be, and this library does not guess one. HTTP ``set_pvid`` on the
-    GSM7252PS, S3300 and M4300-16X is refused for this reason, and the refusal names
-    the page or script that is needed.
+    M4300-16X is refused for this reason, and the refusal names the page and the
+    scripts that are needed.
 
 Verification status
 -------------------
@@ -123,8 +123,8 @@ These flags gate dispatch, and each appears in these tables as ``?``:
 
 ``HttpModelSpec.pvid_rows_verified``
     The same for ``set_pvid`` through a FASTPATH web UI. It is ``False`` on the
-    M4300-24X: the write is built from the switch's own page and scripts, and has
-    only run against the emulator.
+    GSM7252PS, S3300 and M4300-24X: the write is built from each switch's own page
+    and scripts, and has only run against the emulator.
 
 ``CliModelSpec.reads_verified`` / ``writes_verified``
     The same for the FASTPATH CLI. ``writes_verified`` requires

@@ -562,16 +562,37 @@ What the captures say about the request (`portPvidConfiguration.html`):
 
 | Model | Verdict | Why |
 |---|---|---|
-| m4300-24x | Built, UNVERIFIED | The page (10.1.5.13, 12.0.13.8) carries its column metadata inline. Its scripts, run in a browser, send one row with `v_1_2_4` = the PVID, `v_1_2_40` = `0`, everything else as shown, and `v_3_1_2`. `tests/browser_pvid_form.py` records it in `m4300_24x_pvid_submitted_form.json` |
-| gsm7252ps, gsm7228ps | Not established | The metadata is in `/scripts/_xe_portPvidConfiguration.js`, which is not captured. It says which columns APPLY sends; the GSM7252PS PoE page refused an apply with one too many |
+| gsm7252ps | Built, UNVERIFIED | Page and scripts from 10.1.5.22, but the PVID script from 10.1.5.23. Both run 10.0.0.53, and page and script name the same columns |
+| gsm7228ps | Built, UNVERIFIED | Page and scripts from 10.1.5.11 (6.6.4.26) |
+| m4300-24x | Built, UNVERIFIED | Page and scripts from 10.1.5.13 (12.0.13.8) |
 | m4300-16x | Not established | Neither its page nor its scripts are captured. It runs another firmware |
 
-Not known on the M4300-24X, for the live run to settle:
+`tests/browser_pvid_form.py` runs each page with the switch's own scripts, ticks a port,
+types a PVID and presses APPLY. `fastpath_pvid_submitted_forms.json` holds what is sent:
+the ticked row as the page showed it, but for `v_1_2_4` = the PVID, and `v_3_1_2`. The
+differences:
+
+- The GSM7252PS row has no `v_1_2_40`. The S3300 serves it as `0`; the M4300-24X serves
+  it empty and its scripts make it `0`.
+- The S3300 and M4300-24X rows hold the port's VLAN lists, `v_1_2_41` and `v_1_2_42`.
+  Where one says "Exceeded data limit to display", the scripts send neither.
+- The GSM7252PS row has a Current PVID, `v_1_2_9`, which is sent back unchanged. On 10.1.5.22 it is 0 on ports 50 and 51, which are in a LAG.
+
+NETGEAR's scripts are not in this repository. Of the two that were missing,
+`/scripts/_xe_portPvidConfiguration.js`, the SHA-256 is
+`6dbeff8fc4d8a6b6c992ccdf225c8516288bb2e86669427b1650f95b2a473355` (10.1.5.23) and
+`3587273f104bdbcb61cf275d39e319436c0ecd54ccab4a26b4bd4c5ff31c81c8` (10.1.5.11).
+
+Not known, for a live run on each model to settle:
 
 - What the page answers, both when it accepts and when it refuses. The emulator's
   answers are assumed.
-- What it does for a port in access mode, where the CLI's `vlan pvid` is accepted and
-  does nothing. The emulator does the same.
+- What it does for a port in access mode. Over the CLI, `vlan pvid` is accepted there
+  and does nothing on the M4300 and the S3300, so on those a PVID and the access VLAN
+  are tied together. The emulator's page does the same, and `set_pvid` then raises
+  `WriteVerificationError`. The GSM7252PS has no switchport modes: its CLI rejects
+  `switchport mode`, and 10.1.5.23 has no switchport table (4526.10.1.2.8.37) over SNMP.
 - The scripts that are not captured (`xui_types`, `xui_error`, `_xeobj_validate`,
-  `_xeobj_buttonStyles`, `xui_enhancements` and others) are assumed to change no field.
-  jQuery 3.5.1 stood in for 1.12.4.
+  `_xeobj_buttonStyles` and others) are assumed to change no field. For `_xeobj_jsvars`
+  on the GSM models the M4300-24X's stood in; on the M4300-24X jQuery 3.5.1 did for
+  1.12.4.
