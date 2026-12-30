@@ -1147,8 +1147,11 @@ class HttpWriter:
             path, forms.gs110emx_membership_apply_form(vlan=vlan, hidden_mem=hidden)
         )
         _check_gs110emx_membership_apply(applied, vlan, port, mode, page)
-        after_html = self._read_gs110emx_membership(path, vlan)
-        after = parse.parse_membership(after_html, self.model.port_count, page=page)
+        try:
+            after_html = self._read_gs110emx_membership(path, vlan)
+            after = parse.parse_membership(after_html, self.model.port_count, page=page)
+        except HttpError as exc:
+            raise _sent_but_unverified(vlan, port, mode, before, exc) from exc
         if after.get(port) is not mode:
             raise WriteVerificationError(
                 f"VLAN {vlan} port {port} did not read back as {mode.value} on {page}",
@@ -2212,8 +2215,11 @@ class AsyncHttpWriter:
             path, forms.gs110emx_membership_apply_form(vlan=vlan, hidden_mem=hidden)
         )
         _check_gs110emx_membership_apply(applied, vlan, port, mode, page)
-        after_html = await self._read_gs110emx_membership(path, vlan)
-        after = parse.parse_membership(after_html, self.model.port_count, page=page)
+        try:
+            after_html = await self._read_gs110emx_membership(path, vlan)
+            after = parse.parse_membership(after_html, self.model.port_count, page=page)
+        except HttpError as exc:
+            raise _sent_but_unverified(vlan, port, mode, before, exc) from exc
         if after.get(port) is not mode:
             raise WriteVerificationError(
                 f"VLAN {vlan} port {port} did not read back as {mode.value} on {page}",

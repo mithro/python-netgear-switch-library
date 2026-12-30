@@ -282,3 +282,56 @@ def test_async_apply_the_switch_ignores_fails_verification(
 
     asyncio.run(go())
     assert _snapshot(sw) == before
+
+
+def test_failed_read_back_says_the_apply_was_sent(
+    emx: tuple[VirtualSwitch, _Recording], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The Apply works but the page cannot be read afterwards: the caller must
+    hear that the write went out, not only that a read failed."""
+    sw, session = emx
+    real_get = session.get_page
+
+    def get_page(path: str) -> str:
+        if any("hiddenMem" in data for _, data in session.posts):
+            raise HttpError("session lost")
+        return real_get(path)
+
+    monkeypatch.setattr(session, "get_page", get_page)
+    with pytest.raises(
+        WriteVerificationError, match=r"was sent as.*session lost"
+    ) as exc:
+        HttpWriter(session, _MODEL).set_vlan_membership(90, 2, VlanMode.EXCLUDED)
+    assert (exc.value.before, exc.value.after) == (VlanMode.TAGGED, None)
+    assert 2 not in sw.state.vlans[90].member
+
+
+def test_async_failed_read_back_says_the_apply_was_sent(
+    emx: tuple[VirtualSwitch, _Recording], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sw, _ = emx
+
+    async def go() -> None:
+        client = AsyncHttpClient(f"127.0.0.1:{sw.http_port}", "password", _SPEC)
+        try:
+            await client.login()
+            real_get = client.get_page
+
+            async def get_page(path: str) -> str:
+                if 2 not in sw.state.vlans[90].member:
+                    raise HttpError("session lost")
+                return await real_get(path)
+
+            monkeypatch.setattr(client, "get_page", get_page)
+            with pytest.raises(
+                WriteVerificationError, match=r"was sent as.*session lost"
+            ) as exc:
+                await AsyncHttpWriter(client, _MODEL).set_vlan_membership(
+                    90, 2, VlanMode.EXCLUDED
+                )
+            assert (exc.value.before, exc.value.after) == (VlanMode.TAGGED, None)
+        finally:
+            await client.aclose()
+
+    asyncio.run(go())
+    assert 2 not in sw.state.vlans[90].member
