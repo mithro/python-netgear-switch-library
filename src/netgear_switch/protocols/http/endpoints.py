@@ -37,8 +37,9 @@ flows are grounded in captured prior art or still
   got 404s and WRONGLY concluded "NSDP-only" -- the real URLs
   (``port_settings``/``vlan_pvidsetting``/``Cf8021q``/``vlanMembership``) live
   only as JS string literals and were found live 2026-07-21. ``poe_*`` stay
-  ``None`` (this model genuinely has no PoE, confirmed 404), as do
-  ``reboot_path``/``logout_path`` (never captured, not guessed).
+  ``None`` (this model genuinely has no PoE, confirmed 404).
+  ``reboot_path`` and ``logout_path`` were found live 2026-07-31, among the
+  firmware's own page literals; the logout page really ends the session.
   CAVEAT on ``reads_verified=True``: only VLAN 1's membership page was
   captured, so the per-VLAN ``vlanIdSel`` select is live-confirmed but
   fixture-proven for VLAN 1 only.
@@ -517,7 +518,8 @@ _GS305EP = HttpModelSpec(
 # vlan_pvidsetting.html, VLAN list=Cf8021q.html (Advanced 802.1Q), VLAN
 # membership=vlanMembership.html (same `hiddenMem`/VLAN_ID scheme as gs305ep).
 # poe_*_path stay None -- gs110emx genuinely has NO PoE (confirmed 404).
-# reboot_path/logout_path were never captured and stay None rather than guessed.
+# reboot_path=sys_reload.html and logout_path=logout.html came from the same page
+# literals (2026-07-31); fetching the logout page ends the session.
 #
 # reads_verified=True covers ports/stats/PVIDs/VLANs/mgmt-IP. Caveat: within
 # sysInfo.html, only the STATIC-IP case was directly observed; parse_sysinfo's
