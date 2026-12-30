@@ -24,6 +24,22 @@ What works, over which protocol
 
 .. ngsw-model-support:: gsm7228ps
 
+.. warning::
+
+   **Every login to this switch's web UI saves its running configuration.** So an
+   HTTP *read* through this library makes every unsaved change on the switch
+   permanent, whoever made it, and a reboot no longer undoes it. Measured on
+   10.1.5.11, firmware 6.6.4.26, on 30 December 2026: four web logins, four saves,
+   each in the same second. Telnet logins and SNMP reads did not save, so read over
+   SNMP (the default) or the CLI if there may be unsaved changes. Uploading a
+   certificate always logs in over the web. Not known: whether an SNMP write or
+   APPLY in the web UI saves, and whether other models do this.
+
+   Logging in again after a lost session (an idle timeout, for example) is such a
+   login too, so it should save the configuration once more. The request that finds
+   the session lost raises; the next one logs in again. That follows from the
+   measurement above; it was not measured by itself.
+
 Measured behaviour
 ------------------
 
@@ -54,6 +70,14 @@ the two-PDU sequence on for this model alone.
 ``private`` community; it publishes ``pib`` and ``public``, both read-write. An
 agent silently *drops* an unauthorised request, so a wrong write community looks
 exactly like an unreachable host — reads had worked the whole time.
+
+**Creating and deleting a VLAN over HTTP is written but has never been run on a
+real switch**, so the facade refuses it; use SNMP or the CLI. The requests are
+those the switch's own page sent in a browser. Creating one sends the page's Reset
+Configuration control, set to ``Disable``; the writer sends nothing if the page
+shows that control as anything else, because set it erases every VLAN. A VLAN needs
+a name here: for a blank one the page fills in, say, ``VLAN4007``, and the writer
+raises instead.
 
 **Certificate upload is an HTTP multipart form**, not SCP — the opposite of its
 FASTPATH cousins. :py:meth:`~netgear_switch.sync_api.SyncSwitch.upload_certificate`

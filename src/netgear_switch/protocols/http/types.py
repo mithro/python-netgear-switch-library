@@ -74,6 +74,25 @@ class FastpathMembership:
 
 
 @dataclass(frozen=True)
+class Gs110emxVlanPage:
+    """One render of the GS110EMX's VLAN Configuration page (``Cf8021q.html``).
+
+    ``status`` is which of the page's two radio buttons, ``Enable`` or
+    ``Disable``, its script selects on load: whether Advanced 802.1Q VLANs are on.
+    Changing it either way erases every VLAN, by the page's own warning.
+
+    ``vlans`` maps each VLAN id to its "Port Members" cell, as shown. That cell
+    does not tell tagged ports from untagged ones. ``fields`` is the name of every
+    control on the page.
+    """
+
+    action: str
+    status: str
+    vlans: Mapping[int, str]
+    fields: frozenset[str]
+
+
+@dataclass(frozen=True)
 class XuiRow:
     """One repeating row of a FASTPATH "XE"/Cheetah XUI list page.
 
@@ -162,10 +181,36 @@ class XuiListPage:
     #: ``rows``: a one-row apply must never mention it, and the existing
     #: ``xui_row_apply_form`` deliberately does not.
     template: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
+    #: The names of the navigation block's fields that are rendered ``DISABLED``.
+    #: A browser does not send them unless a button's own code enables them, so
+    #: they are not in ``nav``.
+    nav_disabled: tuple[str, ...] = ()
 
     def row_for(self, column: str, value: str) -> XuiRow | None:
         """The row whose ``column`` renders ``value`` (e.g. the ifName cell)."""
         return next((r for r in self.rows if r.field(column) == value), None)
+
+
+@dataclass(frozen=True)
+class XuiVlanLayout:
+    """How one model's VLAN Configuration page differs in what its buttons send.
+
+    Every field below was recorded from that model's own page and scripts, in a
+    browser. See the comment above ``forms.xui_vlan_add_form``.
+    """
+
+    #: Page-level settings, sent back unchanged by both buttons.
+    settings: tuple[str, ...] = ()
+    #: Whether ADD also sends the "Reset Configuration" control, which must then
+    #: say ``"Disable"``. If so, a page that shows anything else is refused.
+    add_sends_reset: bool = False
+    #: Template cells that ADD sends as rendered, which must be ``"Disable"``.
+    add_disabled_options: tuple[str, ...] = ()
+    #: The field in which DELETE repeats the VLAN id, if it does. The page renders
+    #: it ``DISABLED`` and the button enables it.
+    delete_id_field: str | None = None
+    #: Whether the page sends a blank name. If not, its script fills one in.
+    sends_blank_name: bool = True
 
 
 @dataclass(frozen=True)

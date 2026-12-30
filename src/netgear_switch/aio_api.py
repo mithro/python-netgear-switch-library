@@ -14,8 +14,10 @@ from ._dispatch import (
     http_reads_supported,
     require_http_backend,
     require_mac_table,
+    require_verified_vlan_write,
     resolve_backend,
 )
+from ._poe_budget import require_poe_budget
 from .errors import CredentialError, ProtectedPortError, UnsupportedCapabilityError
 from .http_read import AsyncHttpReader
 from .http_write import AsyncHttpWriter, _reject_known_unimplemented_cert_upload
@@ -95,6 +97,7 @@ if TYPE_CHECKING:
         LLDPNeighbor,
         MacEntry,
         MgmtIpConfig,
+        PoEBudget,
         PoEStatus,
         PortSpeed,
         PortStats,
@@ -124,7 +127,10 @@ async def async_detect_model(
 
 
 class AsyncSwitch:
-    """Asynchronous, model-driven read/write facade over one switch."""
+    """Asynchronous, model-driven read/write facade over one switch.
+
+    See ``SyncSwitch`` for what an HTTP login does on gsm7228ps.
+    """
 
     def __init__(
         self,
@@ -467,6 +473,18 @@ class AsyncSwitch:
     async def get_poe(self, *, backend: Backend | None = None) -> list[PoEStatus]:
         return await self._read(lambda r: r.get_poe(), backend)
 
+    async def get_poe_budget(
+        self, *, backend: Backend | None = None
+    ) -> list[PoEBudget]:
+        """Async twin of ``SyncSwitch.get_poe_budget`` -- see there."""
+        requested = backend or self.backend
+        chosen = self.resolve_backend(requested)
+        try:
+            require_poe_budget(self.model, chosen)
+        except UnsupportedCapabilityError as exc:
+            raise self._cannot_serve(chosen, requested, exc) from exc
+        return await self._read(lambda r: r.get_poe_budget(), backend)
+
     async def get_sensors(self, *, backend: Backend | None = None) -> list[Sensor]:
         return await self._read(lambda r: r.get_sensors(), backend)
 
@@ -713,6 +731,7 @@ class AsyncSwitch:
         force: bool = False,
         backend: Backend | None = None,
     ) -> None:
+        self._require_verified_vlan_write("create_vlan", backend)
         await self._write(lambda w: w.create_vlan(vlan, name, force=force), backend)
 
     async def delete_vlan(
@@ -722,8 +741,17 @@ class AsyncSwitch:
         # neither the HTTP nor the NSDP writer guards protected member ports for
         # a VLAN delete, so the facade does it for every backend, reading over
         # the SAME backend the delete will use.
+        self._require_verified_vlan_write("delete_vlan", backend)
         await self._guard_vlan_delete_members(vlan, force=force, backend=backend)
         await self._write(lambda w: w.delete_vlan(vlan, force=force), backend)
+
+    def _require_verified_vlan_write(self, op: str, backend: Backend | None) -> None:
+        requested = backend or self.backend
+        chosen = self.resolve_backend(requested)
+        try:
+            require_verified_vlan_write(self.model, chosen, op)
+        except UnsupportedCapabilityError as exc:
+            raise self._cannot_serve(chosen, requested, exc) from exc
 
     async def _guard_vlan_delete_members(
         self, vlan: int, *, force: bool, backend: Backend | None

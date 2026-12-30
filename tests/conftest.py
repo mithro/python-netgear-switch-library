@@ -5,12 +5,13 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import httpx
 import pytest
 
 from netgear_switch.virtual.server import VirtualSwitch
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
 
 
 @pytest.fixture
@@ -82,3 +83,27 @@ def virtual_m4300_16x() -> Iterator[VirtualSwitch]:
         yield sw
     finally:
         sw.stop()
+
+
+@pytest.fixture
+def count_posts(monkeypatch: pytest.MonkeyPatch) -> Callable[..., list[str]]:
+    """``count_posts(page)`` lists every POST to ``page`` that a web client sends, as
+    it is sent. The emulator sees one only after it has finished the one before.
+    ``first`` is called just before each."""
+
+    def count(page: str, first: Callable[[], object] | None = None) -> list[str]:
+        posts: list[str] = []
+        for client in (httpx.Client, httpx.AsyncClient):
+            real = client.send
+
+            def send(self, request, *args, real=real, **kw):  # type: ignore[no-untyped-def]
+                if request.method == "POST" and request.url.path == page:
+                    if first is not None:
+                        first()
+                    posts.append(page)
+                return real(self, request, *args, **kw)
+
+            monkeypatch.setattr(client, "send", send)
+        return posts
+
+    return count

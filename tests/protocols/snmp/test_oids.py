@@ -70,7 +70,10 @@ def test_unimplemented_roots_skips_vendor_poe_power_when_no_vendor_base():
         backends=frozenset(),
         snmp_vendor_base=None,
     )
-    assert oids.unimplemented_roots(stub) == [oids.PETH_PSE_PORT_TABLE]
+    assert oids.unimplemented_roots(stub) == [
+        oids.PETH_PSE_PORT_TABLE,
+        oids.PETH_MAIN_PSE_TABLE,
+    ]
 
 
 def test_is_oid_implemented_true_for_poe_model_poe_oid():

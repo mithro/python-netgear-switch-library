@@ -548,3 +548,228 @@ addition next to `_xui_poe_admin`, the `_CSRF_HTTP_WRITES` entry comes out of
 `capabilities.py`, and the xfail in `test_write_outcomes.py` should flip to
 passing — at which point HTTP VLAN creation works on all four FASTPATH models
 and the support table can say so truthfully.
+
+### CORRECTION (2026-12-30): what the captures do and do not prove
+
+Re-read from the committed files only; no switch was contacted. Three statements
+above are wrong or unsupported:
+
+* **"The action cell takes `4` / `6`."** The page and its script use the LABELS.
+  `xa_6_1_2` (DELETE) writes `"Delete"` into `2_1_4|g_2_1_4`, `xa_6_1_4` (APPLY)
+  writes `"Active"`, and `xa_6_1_1` (ADD) writes nothing, leaving `"Add"`.
+* **"ADD is client-side."** Its metadata says it submits: `xt_6_1_1 = "8"`
+  (`xui_operation_submit`) and `xbt_6_1_1 = "buttonSubmit"`, the same as DELETE
+  and APPLY. The 12-byte reply (`/index.html `) to the hand-made ADD post proves
+  nothing about ADD. As described, that post carried the nav block, which holds
+  `v_1_1_1`, a field ADD disables, and it is not recorded as carrying a template
+  row. Why the switch answered that way is unknown.
+* **"The row index is the single remaining unknown."** A new row has no index.
+  The page renders a template row, `v_g_2_1_1` (id), `v_g_2_1_2` (name),
+  `v_g_2_1_3` (type) and `v_g_2_1_4` (status, already `"Add"`).
+
+Established for gsm7252ps, pinned by `tests/test_http_fastpath_vlan_evidence.py`:
+
+| Item | Value |
+|---|---|
+| Page, form action | `/vlanConfiguration.html`, `/vlanConfiguration.html/a1` |
+| Data row | `1.<row>.<count>.v_2_1_1`..`_4`, checkbox `1.<row>.<count>.gecb302` |
+| Sent disabled | `2_1_5` (type) and `2_1_6` (make static), in rows and template |
+| Buttons | ADD `v_6_1_1`, DELETE `v_6_1_2`, CANCEL `v_6_1_3`, APPLY `v_6_1_4` and `v_6_1_5` |
+| ADD, DELETE, `v_6_1_4` must not send | section 1, `v_1_1_1`: the switch-wide **Reset Configuration** control. `XuiListPage.nav` includes it, so the existing row builders would echo it |
+| Error report | `err_flag` / `err_msg`, as on the other XUI pages |
+
+The scripts fetched later the same day settle the rest for gsm7252ps, as the
+next section records.
+
+
+### The submit code, and the gsm7252ps forms (2026-12-30)
+
+The static scripts were fetched with plain GETs, no login. They are NETGEAR's, so
+they are not in this repository. `tests/fixtures/http/fastpath_vlan_scripts.json`
+lists each one: host, URL path, date, size and SHA-256. The lines that decide a
+point are quoted here.
+
+What the scripts show, on gsm7252ps (10.1.5.22):
+
+* **A create is ADD, not APPLY.** With no row selected,
+  `vlan_validate_name_and_type_apply` (NetGearAppJS.js) disables the name cell:
+  `if(vlan_types.length == 0) { ... name_field.disabled=true;`. ADD has no
+  handler.
+* **Blank template cells are not sent**, unless marked `evalBlank`. The name is
+  marked; VLAN Type is not. So a create sends the id, the name and the status
+  `"Add"`.
+* **Unselected rows are not sent**, and the template row is not sent once a row
+  is selected.
+* **The DELETE handler changes nothing for a `Static` row.** It keeps the type
+  cell disabled. For `Default`, `Auto-Video` and `Dynamic` rows it also disables
+  the name, so those would need a different form.
+
+| Button | Fields, besides `submit_flag=8` and the redirection block |
+|---|---|
+| ADD | `v_4_1_1`, `v_4_2_1`, `v_g_2_1_1`, `v_g_2_1_2`, `v_g_2_1_4=Add`, `v_6_1_1=ADD`, `v_6_1_4=APPLY` |
+| DELETE | `v_4_1_1`, `v_4_2_1`, the row's checkbox, `_1`, `_2`, `_3`, `_4=Delete`, `v_6_1_2=DELETE`, `v_6_1_4=APPLY` |
+
+Both are implemented for gsm7252ps, in `HttpWriter` and `AsyncHttpWriter`.
+Both have been run on a real switch; see "The live run" below.
+
+**A delete can race with another change.** The form names a row by its index in the
+table (`1.<row>.<count>.`) and also carries the VLAN id. If the table changes
+between the read and the write, which of the two the firmware obeys is unknown, so
+it might delete another VLAN. The writer reads the page immediately before it
+writes, with no request in between. That shortens the window but cannot close it.
+The read-back compares every VLAN's id, name and type, and the page's settings, so
+it reports such a loss, but cannot undo it.
+
+**The forms were produced by the page itself, in a browser.**
+`tests/browser_vlan_forms.py` loads the captured page with the switch's own
+scripts, unchanged, in headless Chromium with no network, and presses the
+buttons. What it sent is in `gsm7252ps_vlan_submitted_forms.json`. The writer
+sends the same names and values. What the runs show:
+
+* **A deleted row's id cell is sent.** `noEdit` disables only the template row's
+  visible box (`xuiDisableDataValue (noEdit_Nodes[index],false)`), not the hidden
+  input the row copies its disabled state from.
+* **`v_6_1_4=APPLY` goes along with both buttons.** As the page loads, it runs the
+  reset control's `"Disable"` action, whose enable list is `6_1_4`:
+  `xa_1_1_1 = [..., "Disable","","both","6_1_4","6_1_5","6_1_5","6_1_4","",[]]`.
+  That enables the hidden input, and nothing disables it again.
+* **Four fields are sent twice**, with equal values: `v_4_1_1`, `v_4_2_1`, and the
+  typed id and name. The page draws a visible control under the name of the hidden
+  input. The writer sends each once.
+* **The form is sent twice, too.** The page's code calls `form.submit()`, and the
+  image button then submits the form again by itself, adding the click position as
+  `x` and `y`. A browser drops the first in favour of the second. The writer sends
+  one form, without `x` and `y`.
+
+Still assumed. `_xeobj_buttonStyles.js`, `_xeobj_validate.js`, `_xeobj_jsvars.js`,
+`xui_types.js`, `xui_error.js`, `xui_debug.js`, `range_type.js` and `browser.js`
+are not captured from this switch:
+
+* That buttons are drawn as images. With text buttons, tried as well, the fields
+  are the same, without `x` and `y`.
+* That validation accepts the id and the name. It can only stop a submit.
+* That `xui_operation_submit` is 8, as captured from the M4300-24X. The page's own
+  `xt_6_1_1 = "8"` agrees.
+* That the other files' load and error hooks change no field.
+* That the page behaves the same inside the switch's frames, where its script can
+  copy the buttons into the outer document. The runs loaded it on its own.
+
+**The live run (2026-12-30, 15:36 to 15:40 +10:30).** On 10.1.5.23 (GSM7252PS,
+firmware 10.0.0.53, 102 VLANs), `HttpWriter` and then `AsyncHttpWriter` each ran
+`create_vlan(4001, "ngsw-test")` and `delete_vlan(4001)` once, driven directly. The
+forms, and the reply with most rows left out, are in
+`gsm7252ps_vlan_live_write.json`.
+
+* The switch answers both with the full page, HTTP 200, `err_flag` 0 and an empty
+  `err_msg`. The reply to the delete was identical to the page before the create.
+* The new VLAN is the last row, 102 of 0 to 102, with type `Static`. Its id was the
+  highest, so this does not show whether the table is sorted.
+* In SNMP it has no egress or forbidden port, and every port and LAG in the untagged
+  set. The rest of what was compared did not change: other VLANs, PVIDs, port admin
+  state, descriptions and PoE admin state. After the delete all of it equalled the start.
+  No save was issued. Whether this firmware saves by itself at a web login is not
+  known: its buffered log has no entry for the time of the run, and it has no
+  `show startup-config`.
+* The writes took 11.2 s and 17.3 s (sync), 17.8 s and 8.5 s (async), each with a
+  read of the page before and after; the first of each pair also logged in. The
+  requests were not timed one by one, so one could have come close to the client's
+  15 s limit. This page now gets 60 s.
+
+Not measured: a refusal by the switch, a blank name, deleting a VLAN that has
+member ports, and the concurrent change described above.
+
+**gsm7228ps (10.1.5.11) sends a different form, now built, and stays refused.**
+**NO form has been sent to a real S3300**: the verdict is UNVERIFIED
+(`vlan_rows_verified` is False) until a live run. The page and the scripts it loads
+were captured on 2026-12-30, when the switch had 53 VLANs. The page was then opened
+in a browser from a local web server and its buttons pressed
+(`tests/browser_vlan_forms_gsm7228ps.py`; results in
+`gsm7228ps_vlan_submitted_forms.json`). The outer frame and nine of the scripts the
+page loads were never captured, so stand-ins took their place, and
+`_xeobj_jsvars.js` is the M4300-24X's. That the real ones change no field is
+ASSUMED.
+
+Besides the fields gsm7252ps sends, without its two allocation settings:
+
+* ADD sends `v_g_2_1_6=Disable` ("Make Static") and `v_1_1_1=Disable`. **That
+  second one is the Reset Configuration control, which erases every VLAN when set.**
+  "Disable" is its "no": it is a checkbox with the values `["Enable","Disable"]`,
+  `xui_submit.js` sends the first if ticked and the second if not, and only
+  "Enable" asks "Are you sure you want to reset all the VLAN Configuration?". With
+  the box ticked, the browser sent `Enable`, and `v_6_1_5` in place of `v_6_1_4`.
+* DELETE sends `v_2_2_1`, "Last VLAN To Delete": the id of the VLAN, or of the last
+  one ticked. It does not send `v_1_1_1`.
+* A blank name is sent as `VLAN4007` (id 7: `VLAN0007`). The writer refuses a blank
+  name and names that default, so the caller always knows the name.
+
+The writer sends nothing if the page shows the reset control as anything but
+"Disable", for DELETE too, and never sends `v_6_1_5`. The emulator erases every VLAN
+if either rule is broken. Still ASSUMED: every reply of the switch, and that a new
+VLAN has no member ports.
+
+**gsm7228ps: every web login saves the running configuration.** Measured on
+10.1.5.11, firmware 6.6.4.26, on 2026-12-30, from `show logging buffered` and
+`show startup-config`:
+
+| Login (UTC) | How | Configuration saved? |
+|---|---|---|
+| 05:10:41, 05:22:04, 05:51:38, 05:51:42 | web, all to read only | yes, at once |
+| 05:22:32, 06:02:14, 06:09:23, 06:09:57 | telnet | no |
+
+Each web login is followed at once by "UNITMGR[emWeb] ... Configuration propagation
+successful for config type 0". Afterwards the header of the saved configuration
+said "Current SNTP Synchronized Time: Dec 30 05:51:42 2026 UTC".
+
+SNMP reads did not save: `pethMainPseTable` was walked over SNMP v2c at about 05:52,
+after the last web login, and at 06:10 that header still said 05:51:42. SNMP writes
+are not measured.
+
+So on this model even an HTTP read makes unsaved changes permanent, and so does
+`upload_certificate`, which always logs in over the web. It also weakens a reload as the way back from a bad write: after the next
+web login, the saved configuration holds the bad write too. Not known: whether a web
+APPLY saves as well, and whether other models do this. There will be no live HTTP
+run on this switch unless its owner agrees.
+
+The same line, dated Aug 3 02:21:02, was once read as an operator's change to the
+syslog settings. INFERRED now: a web login made it. Not explained: it was the only
+one in the buffer. Older ones may have been overwritten, but that capture was not
+kept, so this cannot be checked.
+
+**M4300: still refused.** `/v1/scripts/_xe_vlanConfiguration.js` is a 404 on the
+-24X (10.1.5.13), whose pages carry their own cell metadata. Its handlers are
+captured and branch on `js_USMWEB_IF_CHEETAH_SMART`, which its
+`_xeobj_jsvars.js` (since captured) does not define. The -16X
+(10.1.5.20:49152) answered 403 and 404 without a login.
+
+Still needed, all read-only GETs with a login:
+
+| Model | Capture |
+|---|---|
+| m4300-24x | its VLAN Configuration page (URL assumed: `/v1/vlanConfiguration.html`) |
+| m4300-16x | the same page, plus its `NetGearAppJS.js` and `NetGearGlobalJS.js` |
+
+**An untested lead for the syslog collector add.** The body the M4300-24X refused on
+2026-08-05 used APPLY with status `"Active"` and carried every blank template
+cell. This submit code, read on gsm7252ps, suggests ADD, status `"Add"`, and no
+blank cells. **Nobody has tried it**, on a switch or in the emulator, and the
+syslog code is unchanged.
+
+## PoE power budget — readers run live, 2026-12-30
+
+`get_poe_budget` on the switches, at about 16:22 +10:30. Values in mW; each reading is
+from its own moment, so they differ a little.
+
+| Switch | Backend | In use | Available |
+|---|---|---|---|
+| GSM7252PS (10.1.5.23) | HTTP, two reads | 37800, 38000 | 384000 |
+| GSM7252PS (10.1.5.23) | CLI | 38300 | 384000 |
+| GSM7252PS (10.1.5.23) | SNMP | 38300 | 384000 |
+| S3300 (10.1.5.11) | HTTP, two reads | 127300, 128100 | 390000 |
+| S3300 (10.1.5.11) | SNMP | 125800 | it answers 0 |
+
+That CLI read ran as `show poe` alone. The check of its units against
+`show poe port info all` was added afterwards, and the CLI reader was run again with
+it on both switches at about 16:32: 39300 of 384000 on the GSM7252PS over SSH, and
+128700 of 390000 on the S3300 over telnet, there with PR #38's telnet client.
+
+No stack has been read on any backend.

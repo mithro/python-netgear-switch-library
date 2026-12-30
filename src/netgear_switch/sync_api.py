@@ -19,8 +19,10 @@ from ._dispatch import (
     http_reads_supported,
     require_http_backend,
     require_mac_table,
+    require_verified_vlan_write,
     resolve_backend,
 )
+from ._poe_budget import require_poe_budget
 from .cli_read import CliReader
 from .cli_write import CliWriter, deploy_certificate_scp
 from .errors import CredentialError, ProtectedPortError, UnsupportedCapabilityError
@@ -162,6 +164,7 @@ if TYPE_CHECKING:
         LLDPNeighbor,
         MacEntry,
         MgmtIpConfig,
+        PoEBudget,
         PoEStatus,
         PortSpeed,
         PortStats,
@@ -203,7 +206,14 @@ def detect_model(
 
 
 class SyncSwitch:
-    """Synchronous, model-driven read/write facade over one switch."""
+    """Synchronous, model-driven read/write facade over one switch.
+
+    On gsm7228ps, any operation over ``Backend.HTTP``, reads included, makes the
+    switch save its running configuration, so unsaved changes become permanent: its
+    web login does that. So does ``upload_certificate``, which logs in over the web
+    whatever ``backend`` is. SNMP reads (SNMP is the default there) and telnet logins
+    do not. SNMP writes have not been checked.
+    """
 
     def __init__(
         self,
@@ -587,6 +597,27 @@ class SyncSwitch:
     def get_poe(self, *, backend: Backend | None = None) -> list[PoEStatus]:
         return self._read(lambda r: r.get_poe(), backend)
 
+    def get_poe_budget(self, *, backend: Backend | None = None) -> list[PoEBudget]:
+        """How much PoE power the switch can supply and is supplying, per PSE group.
+
+        Over SNMP on every PoE model that has it, and over the CLI and the web UI on
+        the GSM7252PS and S3300. The others refuse, because no capture shows it there
+        yet; the error names the page or command that is needed.
+
+        The unit of the GS728TPP's two powers is inferred, and its budget has
+        ``power_unit_confirmed`` ``False``. The S3300 gives its ``nominal_mw`` over
+        the CLI and the web UI only.
+        """
+        requested = backend or self.backend
+        chosen = self.resolve_backend(requested)
+        try:
+            # Before the reader is built, so that a backend which would first ask
+            # for a credential (HTTP's password) never does.
+            require_poe_budget(self.model, chosen)
+        except UnsupportedCapabilityError as exc:
+            raise self._cannot_serve(chosen, requested, exc) from exc
+        return self._read(lambda r: r.get_poe_budget(), backend)
+
     def get_sensors(self, *, backend: Backend | None = None) -> list[Sensor]:
         return self._read(lambda r: r.get_sensors(), backend)
 
@@ -893,6 +924,7 @@ class SyncSwitch:
         force: bool = False,
         backend: Backend | None = None,
     ) -> None:
+        self._require_verified_vlan_write("create_vlan", backend)
         self._write(lambda w: w.create_vlan(vlan, name, force=force), backend)
 
     def delete_vlan(
@@ -907,8 +939,17 @@ class SyncSwitch:
         # here, mirroring SnmpWriter.delete_vlan's own protected-port check, so
         # EVERY backend gets the same safety rail regardless of which one serves
         # the delete. The guard reads over the SAME backend as the delete.
+        self._require_verified_vlan_write("delete_vlan", backend)
         self._guard_vlan_delete_members(vlan, force=force, backend=backend)
         self._write(lambda w: w.delete_vlan(vlan, force=force), backend)
+
+    def _require_verified_vlan_write(self, op: str, backend: Backend | None) -> None:
+        requested = backend or self.backend
+        chosen = self.resolve_backend(requested)
+        try:
+            require_verified_vlan_write(self.model, chosen, op)
+        except UnsupportedCapabilityError as exc:
+            raise self._cannot_serve(chosen, requested, exc) from exc
 
     def _guard_vlan_delete_members(
         self, vlan: int, *, force: bool, backend: Backend | None

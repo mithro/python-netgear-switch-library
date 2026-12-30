@@ -29,7 +29,9 @@ from .state import (
     EventLogSim,
     LldpSim,
     MacSim,
+    MainPseSim,
     MgmtSim,
+    PoeBudgetPageSim,
     PoeSim,
     PortSim,
     SensorSim,
@@ -1284,6 +1286,37 @@ def seed_gsm7252ps() -> VirtualSwitchState:
         vlans=vlans,
         pvids=pvids,
         poe=poe,
+        # Read on 2026-12-30 from another GSM7252PS, 10.1.5.23, over all three
+        # backends: tests/fixtures/snmp/gsm7252ps_s2_main_pse.txt,
+        # cli/gsm7252ps_show_poe.txt and http/gsm7252ps_poeConfiguration.html. The
+        # ports above are 10.1.5.22's, so their power does not add up to this.
+        main_pse={1: MainPseSim(90, power=384000, oper_status=1, consumption=37600)},
+        poe_budget_page=PoeBudgetPageSim(
+            cli=(
+                ("Firmware Version", "4.0.0.3"),
+                ("PSE Main Operational Status", "ON"),
+                ("Total Power (Main AC)", "384 W"),
+                ("Power Source", "Main AC"),
+                ("Threshold Power", "345600 mW"),
+                ("Total Power Consumed", "37700 mW"),
+                ("Usage Threshold", "90"),
+                ("Power Management Mode", "Dynamic"),
+                ("Traps", "Enable"),
+            ),
+            web={
+                "1_1_1": "1",
+                "2_2_1": "4.0.0.3",
+                "2_3_2": "On",
+                "2_4_3": "384",
+                "2_12_3": "0",
+                "2_11_2": "Main AC",
+                "2_5_3": "345600",
+                "2_6_4": "37700",
+                "2_7_1": "90",
+                "2_8_1": "Dynamic w/Pri",
+                "2_10_1": "Enable",
+            },
+        ),
         # Real fixed Q-BRIDGE PortList width, measured LIVE (read-only) on this
         # switch @10.1.5.22: dot1qVlanStaticEgressPorts is 79 bytes wide.
         vlan_portlist_width=79,
@@ -1931,6 +1964,42 @@ def seed_gsm7228ps() -> VirtualSwitchState:
         # and still wider than its 52 physical ports need (LAG pseudo-ports).
         vlan_portlist_width=45,
         poe=poe,
+        # Read on 2026-12-30: tests/fixtures/snmp/gsm7228ps_poe.txt. The ports' powers
+        # above are from another day, so they do not add up to this consumption.
+        main_pse={
+            1: MainPseSim(
+                95, power=0, oper_status=1, consumption=128300, firmware="1.8.0.5"
+            )
+        },
+        # tests/fixtures/cli/gsm7228ps_show_poe.txt and
+        # http/gsm7228ps_poeConfiguration.html, the same day.
+        poe_budget_page=PoeBudgetPageSim(
+            cli=(
+                ("Firmware Version", "1.8.0.5"),
+                ("PSE Main Operational Status", "ON"),
+                ("Total Power (Main AC)", "390.0 Watts"),
+                ("Power Source", "Main AC"),
+                ("Threshold Power", "370.5 Watts"),
+                ("Total Power Consumed", "128.2 Watts"),
+                ("Usage Threshold", "95"),
+                ("Power Management Mode", "Dynamic"),
+                ("Traps", "Enable"),
+            ),
+            web={
+                "1_2_1": "1",
+                "1_2_21": "1",
+                "1_2_5": "1.8.0.5",
+                "1_2_6": "On",
+                "1_2_7": "390.0",
+                "1_2_10": "Main AC",
+                "1_2_12": "370.5",
+                "1_2_13": "126.2",
+                "1_2_14": "95",
+                "1_2_15": "Dynamic w/Pri",
+                "1_2_17": "Enable",
+                "1_2_18": "1",
+            },
+        ),
         # MEASURED off the real VLAN-Membership capture (2026-07-30,
         # tests/fixtures/http/gsm7228ps_vlanPortCfg_vlan5.html): 78 hiddenMem
         # slots = 52 ports + 26 LAGs, LAG ifNames 0/3/N, the NEWER
@@ -1950,11 +2019,10 @@ def seed_gsm7228ps() -> VirtualSwitchState:
         #
         # DELIBERATELY KEPT even though the live switch has since moved on (a
         # re-read on 2026-08-03 over SNMP, HTTP and the CLI all returned
-        # enabled + one collector). The switch's own buffered log dates the
-        # change -- ``<14> Aug  3 02:21:02 ... %% Configuration propagation
-        # successful for config type 0``, the only such entry in the buffer --
-        # so this is an operator reconfiguring a production device between two
-        # reads, NOT the reader drifting from the hardware. This row is also
+        # enabled + one collector). All three agree, so the switch changed between
+        # the two reads, NOT the reader. Who changed it, and when, is not known: see
+        # the note on the log line in tests/virtual/test_syslog_fidelity.py.
+        # This row is also
         # the fleet's only "logging configured nowhere" case, so re-seeding it
         # to match the others would delete the coverage that a genuinely empty
         # host table reads as empty. See tests/virtual/test_syslog_fidelity.py.
@@ -2851,6 +2919,18 @@ def seed_m4300_16x() -> VirtualSwitchState:
             escape=True,
         ),
         poe=poe,  # VERIFIED: real capture -- all 16 ports PoE-capable.
+        # Read on 2026-12-30: tests/fixtures/snmp/m4300_16x_poe.txt. The ports' powers
+        # above are from another day, so they do not add up to this consumption.
+        main_pse={
+            1: MainPseSim(
+                90, power=199, oper_status=1, consumption=14, firmware="4.1.0.12"
+            ),
+            # Groups 2 to 8 have these two columns and no other.
+            **{
+                group: MainPseSim(90, firmware="POE Request Timeout")
+                for group in range(2, 9)
+            },
+        },
         sensors=sensors,
         macs=macs,
         lldp=lldp,
@@ -3131,6 +3211,9 @@ def seed_gs728tpp() -> VirtualSwitchState:
         vlans=vlans,
         pvids=pvids,
         poe=poe,
+        # Read on 2026-12-30: tests/fixtures/snmp/gs728tpp_poe.txt. The ports' powers
+        # above are from another day, so they do not add up to this consumption.
+        main_pse={1: MainPseSim(95, power=384, oper_status=1, consumption=10)},
         macs=macs,
         lldp=lldp,
         http_sensors=http_sensors,

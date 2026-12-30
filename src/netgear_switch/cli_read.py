@@ -21,11 +21,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from ._poe_budget import require_poe_budget
 from ._poe_ports import require_every_poe_port
 from .errors import CliCommandError, UnsupportedCapabilityError
 from .protocols.cli import parse
 from .protocols.cli.commands import cli_spec
-from .registry import MODELS
+from .registry import MODELS, Backend
 
 if TYPE_CHECKING:
     from .models import (
@@ -34,6 +35,7 @@ if TYPE_CHECKING:
         LLDPNeighbor,
         MacEntry,
         MgmtIpConfig,
+        PoEBudget,
         PoEStatus,
         PortStats,
         PortStatus,
@@ -106,6 +108,26 @@ class CliReader:
             repr(self._spec.poe_cmd),
             CliCommandError,
         )
+
+    def get_poe_budget(self) -> list[PoEBudget]:
+        """The PoE power budget, from ``show poe``.
+
+        No stack has been read, and ``show poe`` might print one of its units only. So
+        a unit that has ports in ``show poe port info all`` and no budget raises. That
+        the port list covers a whole stack is not measured either.
+        """
+        # The CLI's transports share one answer.
+        require_poe_budget(self.model, Backend.SSH)
+        assert self._spec.poe_budget_cmd is not None  # refused just above otherwise
+        command = self._spec.poe_budget_cmd
+        budgets = parse.parse_poe_budget(self.session.run(command))
+        units = parse.poe_port_units(self.session.run(self._spec.poe_cmd))
+        if missing := sorted(units - {b.group for b in budgets}):
+            raise CliCommandError(
+                f"{command!r} has no budget for units {missing}, whose ports are in "
+                f"{self._spec.poe_cmd!r}"
+            )
+        return budgets
 
     def get_sensors(self) -> list[Sensor]:
         return parse.parse_environment(self.session.run(self._spec.environment_cmd))

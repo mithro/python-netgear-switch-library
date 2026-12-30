@@ -20,6 +20,7 @@ if TYPE_CHECKING:
         LLDPNeighbor,
         MacEntry,
         MgmtIpConfig,
+        PoEBudget,
         PoEStatus,
         PortStats,
         PortStatus,
@@ -94,6 +95,29 @@ def _poe_cell(value: enum.Enum | str | int | None) -> str:
     if value is None:
         return "-"
     return str(value.value if isinstance(value, enum.Enum) else value)
+
+
+def poe_budget_table(entries: Sequence[PoEBudget]) -> str:
+    rows = [
+        [
+            str(e.group),
+            _poe_cell(e.oper_status),
+            _poe_cell(e.nominal_mw),
+            _poe_cell(e.consumed_mw),
+            _poe_cell(e.threshold_percent),
+        ]
+        for e in entries
+    ]
+    table = _table(
+        ("Group", "Status", "Nominal(mW)", "Consumed(mW)", "Threshold(%)"), rows
+    )
+    if all(e.power_unit_confirmed for e in entries):
+        return table
+    return (
+        f"{table}\n"
+        "UNCONFIRMED UNIT: this switch gives bare numbers. That they are watts is "
+        "inferred, not measured."
+    )
 
 
 def poe_table(entries: Sequence[PoEStatus]) -> str:
