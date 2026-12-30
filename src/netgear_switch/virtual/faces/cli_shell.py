@@ -188,7 +188,9 @@ def run_shell(
                 else:
                     answer = "Transfer failed!"
         elif command in ("write memory", "reload"):
-            if command == "reload" and face.state.unsaved_changes:
+            with lock:  # it copies the state, which another face may be changing
+                unsaved = command == "reload" and face.state.unsaved_changes
+            if unsaved:
                 write(_SAVE_QUESTION)
                 if (key := reader.key()) is None:
                     return

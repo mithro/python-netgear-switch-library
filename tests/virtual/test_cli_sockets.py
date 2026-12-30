@@ -41,10 +41,10 @@ from netgear_switch.transport.cli.ssh import SshCliTransport
 from netgear_switch.transport.cli.telnet import TelnetCliTransport, TelnetStream
 from netgear_switch.transport.http.client import HttpClient
 from netgear_switch.virtual.faces.cli import VirtualCliFace
-from netgear_switch.virtual.faces.cli_shell import ByteReader
+from netgear_switch.virtual.faces.cli_shell import ByteReader, run_shell
 from netgear_switch.virtual.faces.mibview import StateMibView
 from netgear_switch.virtual.server import VirtualSwitch
-from netgear_switch.virtual.state import CommitFailedError
+from netgear_switch.virtual.state import CommitFailedError, VirtualSwitchState
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -252,6 +252,37 @@ def test_reload_drops_the_session(switch: VirtualSwitch, backend: Backend) -> No
         assert "Host name" in session.run("show hosts")
     finally:
         session.close()
+
+
+def test_reload_looks_for_unsaved_changes_under_the_lock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The look copies the state. Without the lock, a write through another face in
+    the middle of the copy ends the session with a RuntimeError."""
+    sw = VirtualSwitch("m4300-16x")
+    lock = threading.Lock()
+    held: list[bool] = []
+
+    def unsaved_changes(_state: VirtualSwitchState) -> bool:
+        held.append(lock.locked())
+        return True
+
+    monkeypatch.setattr(
+        VirtualSwitchState, "unsaved_changes", property(unsaved_changes)
+    )
+    typed = iter([b"reload\r", b"n", b"n", b""])
+    sent = bytearray()
+    run_shell(
+        sw.cli_session(),
+        ByteReader(lambda: next(typed)),
+        sent.extend,
+        lock=lock,
+        on_change=lambda: None,
+    )
+    assert held == [True]
+    assert not lock.locked()
+    assert sent.count(b"(y/n)") == 2  # save? and reload?, both answered no
+    assert sw.state.reboots == 0
 
 
 def test_lldp_port_ids_that_are_mac_addresses(m4300: VirtualSwitch) -> None:

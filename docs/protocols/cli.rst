@@ -76,13 +76,17 @@ and then closed the connection. It never saves the configuration: a line that as
 to save is answered no. Yes is the answer to two exact questions only, "Are you sure
 you want to reload the stack? (y/n)", which a user of an M4300 reported, and "Are you
 sure you would like to reset the system? (y/n)", which is assumed. This project has
-captured neither. Any other question is quoted in an error and not answered. If a prompt comes back instead, it raises with the switch's answer. If
-nothing comes, it raises an error that says the outcome is unknown. Over a serial
-console that is always so: no connection closes there, and no recording shows what a
-switch prints when it reboots.
+captured neither. Any other question is quoted in an error and not answered. If a
+prompt comes back instead, it raises with the switch's answer. If nothing comes, it
+raises an error that says the outcome is unknown. Over a serial console that is
+always so: no connection closes there, and no recording shows what a switch prints
+when it reboots.
 
 The console login types the user name and password only where it is asked for them. If
-the line is waiting on some other question, it raises and quotes it.
+the line is waiting on some other question, it raises and quotes it. It has to press
+Enter once first, because a console shows nothing until a key is pressed. That Enter
+runs a command somebody left half typed there, and accepts the default answer of a
+question that has one, so leave the console at a prompt or logged out.
 
 ``timeout`` limits the whole login. For a command it limits each wait for more of the
 answer, since a long answer or a file copy may take longer in all.

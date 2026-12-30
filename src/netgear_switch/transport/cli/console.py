@@ -95,7 +95,9 @@ class ConsoleCliTransport(ShellTransport):
 
         The line may be in any state, a ``(y/n)`` question included, and a user name
         or password typed into that would answer it. Enter alone makes the switch
-        show where it is.
+        show where it is, and a silent line shows nothing without it. So that one
+        Enter cannot be avoided: it runs a command somebody left half typed, and
+        accepts the default of a question that has one.
         """
         ser.write(b"\r")
         found = self._wait_for(_PROMPT_RE, _USER_RE)
