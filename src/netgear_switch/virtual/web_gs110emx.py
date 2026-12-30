@@ -186,16 +186,20 @@ def apply_pvid(state: VirtualSwitchState, token: str, form: dict[str, str]) -> s
 
 
 def render_cf8021q(state: VirtualSwitchState, token: str) -> str:
-    """GET Cf8021q.html -- the VLAN list (with member ports) from state. The
-    reader only scrapes the VID column (``parse_gs110emx_vlan_ids``); the member
-    list is rendered for fidelity."""
+    """GET Cf8021q.html -- the VLAN list (with member ports) from state,
+    byte-identical to the real page (``gs110emx_cf8021q.html``) for the same
+    values."""
     rows = "".join(
         _t.CF8021Q_ROW.replace("__VID__", str(vid)).replace(
-            "__MEMBERS__", " ".join(str(p) for p in sorted(vsim.member)) + " "
+            "__MEMBERS__", " ".join(str(p) for p in sorted(vsim.member))
         )
         for vid, vsim in sorted(state.vlans.items())
     )
-    return _t.CF8021Q_PREFIX.replace("__GAMBIT__", token) + rows + _t.CF8021Q_SUFFIX
+    return (
+        _t.CF8021Q_PREFIX.replace("__GAMBIT__", token).replace("__STATUS__", "Enable")
+        + rows
+        + _t.CF8021Q_SUFFIX.replace("__ERRMSG__", "")
+    )
 
 
 # hiddenMem wire code -> the CSS class the page paints that port with.
