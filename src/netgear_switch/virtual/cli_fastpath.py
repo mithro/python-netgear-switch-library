@@ -372,12 +372,12 @@ def render_poe(state: VirtualSwitchState) -> str:
         rows.append(
             [
                 _iface(state, p),
-                "Yes" if p <= 8 else "No",
-                32000 if p <= 8 else 18000,
-                4 if psim.power_mw else "Unknown",
-                psim.power_mw,
+                {True: "Yes", False: "No", None: ""}[psim.high_power],
+                "" if psim.max_power_mw is None else psim.max_power_mw,
+                "Unknown" if psim.shown_class is None else psim.shown_class,
+                psim.shown_power_mw,
                 0,
-                54 if psim.power_mw else 0,
+                54 if psim.shown_power_mw else 0,
                 *([] if m4300 else [30]),
                 status,
                 "No Error",

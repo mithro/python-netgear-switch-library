@@ -20,12 +20,18 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from netgear_switch.protocols.http import endpoints
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
+
+#: The suite's gs305ep PoE page: all four ports, port 1 delivering 12800 mW.
+GS305EP_POE_PAGE = (
+    Path(__file__).parent / "fixtures" / "http" / "gs305ep_poestatus.html"
+).read_text()
 
 
 @contextlib.contextmanager

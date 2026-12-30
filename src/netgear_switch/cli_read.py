@@ -21,7 +21,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from .errors import UnsupportedCapabilityError
+from ._poe_ports import require_every_poe_port
+from .errors import CliCommandError, UnsupportedCapabilityError
 from .protocols.cli import parse
 from .protocols.cli.commands import cli_spec
 from .registry import MODELS
@@ -99,7 +100,12 @@ class CliReader:
     def get_poe(self) -> list[PoEStatus]:
         if self.model.poe_port_count == 0:
             raise _unsupported(self.model.key, "PoE (model has no PSE ports)")
-        return parse.parse_poe(self.session.run(self._spec.poe_cmd))
+        return require_every_poe_port(
+            self.model,
+            parse.parse_poe(self.session.run(self._spec.poe_cmd)),
+            repr(self._spec.poe_cmd),
+            CliCommandError,
+        )
 
     def get_sensors(self) -> list[Sensor]:
         return parse.parse_environment(self.session.run(self._spec.environment_cmd))

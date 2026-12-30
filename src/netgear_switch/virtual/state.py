@@ -425,6 +425,46 @@ class PoeSim:
     # passing by accident; SNMP's pethPsePortAdminEnable has no such lag and is
     # deliberately unaffected.
     cli_status_lag_reads: int = 0
+    # Configuration, in the words the switch's own page CARRIES (not the ones it
+    # displays, nor the library's): "Dot3AF", not "Class". ``None`` is "never
+    # captured", and a face that would print it prints an empty cell.
+    high_power: bool | None = None
+    max_power_mw: int | None = None
+    priority: str | None = None
+    power_mode: str | None = None
+    limit_type: str | None = None
+    limit_mw: int | None = None
+    detection_type: str | None = None
+    # pethPsePortPowerPriority as the agent answers it, measured apart from the
+    # web page's word: 4 on the FASTPATH switches, 3 on the GS728TPP, both "Low".
+    snmp_priority: int | None = None
+    # Class of the device on this port, whether or not it is powered now.
+    device_class: int | None = None
+
+    @property
+    def shown_power_mw(self) -> int:
+        """The power the switch reports now, 0 on a port whose PoE is turned off.
+
+        Measured over SNMP on a gsm7252ps (10.1.5.23, ports 12 and 16, 2026-12-30):
+        the row is there and holds 0. The other models and faces are taken to do the
+        same, since such a port gives no power. ``power_mw`` keeps what the attached
+        device draws, for when the port is turned on again.
+        """
+        return self.power_mw if self.admin else 0
+
+    @property
+    def shown_class(self) -> int | None:
+        """The class the switch reports now. Only a port delivering power has one.
+
+        Every idle row of the three FASTPATH captures reads "Unknown", and every
+        delivering row a class (tests/fixtures/{http,cli}). Over SNMP the same: 65
+        of 65 delivering ports had a class row, 2026-12-30. So a delivering port
+        whose device's class was never captured must answer something: class 0,
+        which is this fake's stand-in and not a measurement.
+        """
+        if self.detect != 3:
+            return None
+        return 0 if self.device_class is None else self.device_class
 
 
 @dataclass
@@ -1085,10 +1125,29 @@ class VirtualSwitchState:
                 "1" if psim.admin else "2",
             )
             m[f"{oids.PETH_PSE_PORT_TABLE}.6.1.{port}"] = ("INTEGER", str(psim.detect))
+            if psim.snmp_priority is not None:
+                m[f"{oids.PETH_PSE_PORT_PRIORITY}.1.{port}"] = (
+                    "INTEGER",
+                    str(psim.snmp_priority),
+                )
+            # A FASTPATH agent has no class row for a port with no classified
+            # device; the GS728TPP answers 1 (class 0) there instead. Both from
+            # tests/fixtures/snmp/*_poe.txt, 2026-12-30.
+            pd_class = psim.shown_class
+            if pd_class is None and v is None:
+                pd_class = 0
+            if pd_class is not None:
+                m[f"{oids.PETH_PSE_PORT_CLASS}.1.{port}"] = (
+                    "INTEGER",
+                    str(pd_class + 1),
+                )
             # Per-port delivered-power (mW) is a Netgear VENDOR column; a model
             # with no vendor subtree (gs728tpp) exposes no such column at all.
             if v is not None:
-                m[f"{v.poe_power_mw}.1.{port}"] = ("Gauge32", str(psim.power_mw))
+                m[f"{v.poe_power_mw}.1.{port}"] = (
+                    "Gauge32",
+                    str(psim.shown_power_mw),
+                )
 
         # Vendor box sensors (fan RPM / PSU watts / temperature) -- only for a
         # model with a vendor subtree. Empty ``sensors`` on a no-vendor model.

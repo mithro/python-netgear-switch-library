@@ -121,17 +121,24 @@ def render_vlans(state: VirtualSwitchState) -> str:
     return _wcd(f'<VLANList type="section">{rows}</VLANList>')
 
 
+# This page's own <ENUM> codes. An idle port reads class code 1 ("0"): the unit
+# has no "unknown" (tests/fixtures/http/gs728tpp_poe.xml).
+_POE_PRIORITY = {"High": "1", "Medium": "2", "Low": "3", None: ""}
+
+
 def render_poe(state: VirtualSwitchState) -> str:
     rows = "".join(
         f"<Interface><interfaceName>g{p}</interfaceName>"
         f"<interfaceType>1</interfaceType><interfaceID>{p}</interfaceID>"
         f"<adminEnable>{_ADMIN[sim.admin]}</adminEnable>"
         f"<detectionStatus>{sim.detect}</detectionStatus>"
-        "<poweredDevice></poweredDevice><powerPriority>3</powerPriority>"
-        "<powerClassification>1</powerClassification>"
+        "<poweredDevice></poweredDevice>"
+        f"<powerPriority>{_POE_PRIORITY[sim.priority]}</powerPriority>"
+        f"<powerClassification>{(sim.shown_class or 0) + 1}</powerClassification>"
         f"<outputVoltage>0</outputVoltage><outputCurrent>0</outputCurrent>"
-        f"<outputPower>{sim.power_mw}</outputPower>"
-        "<powerLimit>30000</powerLimit></Interface>"
+        f"<outputPower>{sim.shown_power_mw}</outputPower>"
+        f"<powerLimit>{'' if sim.limit_mw is None else sim.limit_mw}</powerLimit>"
+        "</Interface>"
         for p, sim in sorted(state.poe.items())
     )
     return _wcd(f'<PoEPSEInterfaceList type="section">{rows}</PoEPSEInterfaceList>')
