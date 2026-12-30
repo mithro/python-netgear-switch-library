@@ -2020,6 +2020,12 @@ def seed_gs110emx_fw1028() -> VirtualSwitchState:
     }
     # Read off tag 0x2800 on 10.1.5.25: VLAN 1 has all ten ports with 6/9/10
     # tagged; the other eleven VLANs are all-ports-tagged.
+    #
+    # This is NSDP's answer, and the web UI differs from it for one port: its
+    # vlanMembership.html shows port 6 UNTAGGED in VLAN 4 (hiddenMem 2222212222;
+    # both read 2026-10-14, firmware 1.0.2.8). Which one is right is not known,
+    # as the raw 0x2800 record was not captured: issue #20. One VlanSim serves
+    # both faces, so this seed's web page differs from the capture for that port.
     vlans = {
         1: VlanSim(name="", member=set(range(1, 11)), untagged={1, 2, 3, 4, 5, 7, 8})
     }

@@ -35,7 +35,10 @@ The GS110EMX is an NSDP-first switch, so an HTTP backend for it looks redundant
 until you ask what NSDP cannot answer. The web UI was built out to prove it
 covers every NSDP read — and it does: port status, statistics, VLANs, PVIDs. The
 two backends were then cross-verified against each other on the live switch,
-which is the only reason either can be trusted.
+which is the only reason either can be trusted. One disagreement is open: they
+differ on port 6 in VLAN 4 of one switch
+(`issue #20 <https://github.com/mithro/python-netgear-switch-library/issues/20>`__;
+see :doc:`../../models/gs110emx`).
 
 Pages
 -----

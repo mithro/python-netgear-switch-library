@@ -46,6 +46,19 @@ port administrative enable — which is why
 :py:meth:`~netgear_switch.sync_api.SyncSwitch.set_port_enabled` works over HTTP but not
 NSDP on this model.
 
+**NSDP and the web UI disagree about one port.** Read on 2026-10-14 from the unit
+at 10.1.5.25 (firmware 1.0.2.8), each backend on its own:
+
+* NSDP reports port 6 as *tagged* in VLAN 4.
+* The web UI's VLAN Membership page shows port 6 as *untagged* in VLAN 4.
+* Both report PVID 4 for port 6, and both give the same membership for VLAN 1.
+
+Which answer is right is not known, because the raw NSDP record was not captured.
+`issue #20 <https://github.com/mithro/python-netgear-switch-library/issues/20>`__
+tracks it. The seed
+:py:func:`~netgear_switch.virtual.seed.seed_gs110emx_fw1028` holds the NSDP
+answer, so its web page differs from the real one for that port.
+
 Protocols
 ---------
 
