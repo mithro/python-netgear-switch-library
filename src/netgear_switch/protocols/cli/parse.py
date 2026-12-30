@@ -643,12 +643,24 @@ def parse_poe(text: str) -> list[PoEStatus]:
     return out
 
 
+def poe_port_units(text: str) -> set[int]:
+    """The units whose ports ``show poe port info all`` lists: ``1/0/7``, ``1/g7``."""
+    first = (cells[0].strip() for cells in iter_table_rows(text) if cells)
+    units = {int(c.partition("/")[0]) for c in first if _phys_port(c) is not None}
+    if not units:
+        raise CliCommandError("show poe port info all: the table has no port rows")
+    return units
+
+
 def parse_poe_budget(text: str) -> list[PoEBudget]:
     """``show poe`` -> one budget per ``Unit``.
 
     Both captures (gsm7252ps_show_poe.txt, gsm7228ps_show_poe.txt) are of a switch on
     its own, with one unit. Each power is printed with its unit, and the GSM7252PS
     mixes them: ``384 W`` in total, ``37700 mW`` consumed.
+
+    What a stack prints is not measured: one block a unit, or perhaps one unit only.
+    So the reader compares the units here with ``poe_port_units``.
     """
     units: list[tuple[str, dict[str, str]]] = []
     for line in text.splitlines():
@@ -657,6 +669,8 @@ def parse_poe_budget(text: str) -> list[PoEBudget]:
             continue
         label, value = m.group(1), m.group(2)
         if label == "Unit":
+            if value in dict(units):
+                raise CliCommandError(f"show poe: unit {value} twice")
             units.append((value, {}))
             continue
         if not units:

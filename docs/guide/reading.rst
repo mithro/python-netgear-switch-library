@@ -354,6 +354,10 @@ there. The GSM7252PS mixes them: ``384 W`` in total, ``37700 mW`` in use. All re
   to the last digit. The S3300's CLI and web UI round to 0.1 W.
 * Both captures are of a switch on its own, running from its main supply. A page that
   shows fewer units than its selector lists raises, and so does another power source.
+* What ``show poe`` prints on a stack is not measured: it might be one unit only. So
+  the CLI read also asks for ``show poe port info all``, and raises if that lists ports
+  of a unit without a budget. That this list covers a whole stack is not measured
+  either, so check a stack's answer.
 * The switches also show a threshold power. It is not a field, because it is
   ``nominal_mw`` times ``threshold_percent``: 345.6 W and 370.5 W.
 

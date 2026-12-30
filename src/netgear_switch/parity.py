@@ -9,7 +9,9 @@ no Python environment, and ``tests/test_parity.py`` fails when it is out of date
    python -m netgear_switch.parity > parity/capabilities.json
 
 Reason *text* is left out on purpose: the two libraries word their refusals
-differently, so a row records only whether a reason is given.
+differently. A row records only whether there is a reason (why an operation is not
+supported) and whether there is a caveat (what to know about the answer of one that
+is).
 """
 
 from __future__ import annotations
@@ -31,6 +33,7 @@ class MatrixRow(TypedDict):
     operation: str
     support: str
     reason_nonempty: bool
+    caveat_nonempty: bool
 
 
 def matrix_rows() -> list[MatrixRow]:
@@ -41,7 +44,8 @@ def matrix_rows() -> list[MatrixRow]:
             backend=c.backend.name.lower(),
             operation=c.operation.name,
             support=c.support.value,
-            reason_nonempty=bool(c.reason or c.caveat),
+            reason_nonempty=bool(c.reason),
+            caveat_nonempty=bool(c.caveat),
         )
         for c in matrix()
     ]

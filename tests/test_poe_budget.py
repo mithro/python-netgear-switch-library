@@ -306,12 +306,15 @@ def _text(key: str, face: str) -> str:
 
 
 class _Says:
-    """A CLI or web session with one answer."""
+    """A CLI or web session that gives ``text`` for the budget."""
 
-    def __init__(self, text: str) -> None:
+    def __init__(self, text: str, ports: str = "") -> None:
         self.text = text
+        self.ports = ports
 
     def run(self, command: str) -> str:
+        if command == "show poe port info all":
+            return self.ports
         assert command == "show poe"
         return self.text
 
@@ -325,11 +328,21 @@ class _SaysAsync(_Says):
         return super().get_page(path)
 
 
+def _ports(key: str) -> str:
+    """What ``show poe port info all`` printed on the same model."""
+    names = {
+        "gsm7252ps": "gsm7252ps_show_poe_port_info_all.txt",
+        "gsm7228ps": "gsm7228ps_poe.txt",
+    }
+    return (_FIX / "cli" / names[key]).read_text()
+
+
 def _from_words(key: str, face: str, text: str) -> list[PoEBudget]:
     """Through the reader; the web page through both, which must agree."""
     model = get_model(key)
     if face == "cli":
-        return CliReader(_Says(text), model).get_poe_budget()  # type: ignore[arg-type]
+        says = _Says(text, _ports(key))
+        return CliReader(says, model).get_poe_budget()  # type: ignore[arg-type]
     http = AsyncHttpReader(_SaysAsync(text), model)  # type: ignore[arg-type]
     budgets = asyncio.run(http.get_poe_budget())
     sync = HttpReader(_Says(text), model)  # type: ignore[arg-type]
@@ -404,6 +417,30 @@ def test_two_units_over_the_cli() -> None:
         first,
         dataclasses.replace(first, group=2),
     ]
+
+
+def test_the_same_unit_twice_over_the_cli_raises() -> None:
+    text = _text("gsm7252ps", "cli")
+    with pytest.raises(CliCommandError, match="unit 1 twice"):
+        _from_words("gsm7252ps", "cli", f"{text}\n{text}")
+
+
+@pytest.mark.parametrize(
+    ("key", "old", "new"),
+    [("gsm7252ps", "1/0/2 ", "2/0/2 "), ("gsm7228ps", "1/g2 ", "2/g2 ")],
+)
+def test_a_unit_with_ports_and_no_budget_raises(key: str, old: str, new: str) -> None:
+    """No stack has been read; one port moved to unit 2 stands in for it."""
+    ports = _ports(key)
+    assert old in ports
+    for listed, message in (
+        (ports.replace(old, new), r"'show poe' has no budget for units \[2\]"),
+        ("", "show poe port info all: the table has no port rows"),
+    ):
+        says = _Says(_text(key, "cli"), listed)
+        reader = CliReader(says, get_model(key))  # type: ignore[arg-type]
+        with pytest.raises(CliCommandError, match=message):
+            reader.get_poe_budget()
 
 
 @pytest.mark.parametrize("key", ["gsm7228ps", "gsm7252ps"])

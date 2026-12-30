@@ -548,3 +548,23 @@ addition next to `_xui_poe_admin`, the `_CSRF_HTTP_WRITES` entry comes out of
 `capabilities.py`, and the xfail in `test_write_outcomes.py` should flip to
 passing — at which point HTTP VLAN creation works on all four FASTPATH models
 and the support table can say so truthfully.
+
+## PoE power budget — readers run live, 2026-12-30
+
+`get_poe_budget` on the switches, at about 16:22 +10:30. Values in mW; each reading is
+from its own moment, so they differ a little.
+
+| Switch | Backend | In use | Available |
+|---|---|---|---|
+| GSM7252PS (10.1.5.23) | HTTP, two reads | 37800, 38000 | 384000 |
+| GSM7252PS (10.1.5.23) | CLI | 38300 | 384000 |
+| GSM7252PS (10.1.5.23) | SNMP | 38300 | 384000 |
+| S3300 (10.1.5.11) | HTTP, two reads | 127300, 128100 | 390000 |
+| S3300 (10.1.5.11) | SNMP | 125800 | it answers 0 |
+
+The CLI read ran as `show poe` alone. The check of its units against
+`show poe port info all` was added afterwards and has not run on a switch.
+
+Not run: the CLI reader on the S3300. Its telnet needs PR #38 on this Python version.
+The reader is tested with that switch's captured `show poe`. No stack has been read on
+any backend.

@@ -110,11 +110,24 @@ class CliReader:
         )
 
     def get_poe_budget(self) -> list[PoEBudget]:
-        """The PoE power budget, from ``show poe``."""
+        """The PoE power budget, from ``show poe``.
+
+        No stack has been read, and ``show poe`` might print one of its units only. So
+        a unit that has ports in ``show poe port info all`` and no budget raises. That
+        the port list covers a whole stack is not measured either.
+        """
         # The CLI's transports share one answer.
         require_poe_budget(self.model, Backend.SSH)
         assert self._spec.poe_budget_cmd is not None  # refused just above otherwise
-        return parse.parse_poe_budget(self.session.run(self._spec.poe_budget_cmd))
+        command = self._spec.poe_budget_cmd
+        budgets = parse.parse_poe_budget(self.session.run(command))
+        units = parse.poe_port_units(self.session.run(self._spec.poe_cmd))
+        if missing := sorted(units - {b.group for b in budgets}):
+            raise CliCommandError(
+                f"{command!r} has no budget for units {missing}, whose ports are in "
+                f"{self._spec.poe_cmd!r}"
+            )
+        return budgets
 
     def get_sensors(self) -> list[Sensor]:
         return parse.parse_environment(self.session.run(self._spec.environment_cmd))
