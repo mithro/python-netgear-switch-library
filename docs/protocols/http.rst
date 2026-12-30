@@ -94,8 +94,25 @@ itself does raise.
 
 **When the switch drops the session first,** the call that finds out raises
 :py:obj:`~netgear_switch.errors.HttpAuthError` and the next call logs in again. A write is never sent
-twice: repeat it yourself. On the GS728TPP a read logs in again and repeats
+twice. Its error says "was sent, outcome unknown": check the switch, then repeat
+it yourself if needed. On the GS728TPP a read logs in again and repeats
 itself once, without raising.
+
+What a switch sends for a session it dropped has been captured only on the
+GS110EMX and GS728TPP, and the M4300-16X was seen redirecting reads to its login
+page. For the other models the library looks for their login page or a redirect
+to it, which is an assumption.
+
+Threads or tasks that share one switch object share one session. Closing the
+object while it is logging in waits for that login, then ends it.
+
+Rebooting
+---------
+
+``HttpWriter.reboot()`` always raises "was sent, outcome unknown" once it has
+sent the request, even if the switch does reboot. No switch's answer to it has
+been captured, so the library cannot tell acceptance from refusal. Check the
+switch itself.
 
 Gotchas
 -------
