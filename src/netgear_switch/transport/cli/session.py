@@ -501,9 +501,15 @@ class ShellTransport(CliSession):
         """Close ``connection``; log a failure instead of raising it.
 
         Closing follows every failed command and a finished ``reload``. Raising
-        would hide what failed, or fail a command that worked."""
+        would hide what failed, or fail a command that worked. A switch that hung
+        up first is no failure: a reload always ends that way, and a command it
+        interrupted has its own error."""
         try:
             connection.close()
+        except (EOFError, ConnectionError) as exc:
+            _log.debug(
+                "%s: the %s was already closed: %r", where, self._connection_text, exc
+            )
         except Exception:
             _log.warning(
                 "%s: closing the %s failed", where, self._connection_text, exc_info=True

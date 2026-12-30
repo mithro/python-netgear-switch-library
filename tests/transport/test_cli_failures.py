@@ -10,6 +10,7 @@ the console against a pty.
 from __future__ import annotations
 
 import contextlib
+import logging
 import os
 import re
 import socket
@@ -668,20 +669,24 @@ def test_an_ssh_peer_that_never_grants_the_terminal_is_given_up() -> None:
 class _Broken:
     """A connection that works, but whose ``close()`` raises after closing."""
 
-    def __init__(self, real: Any) -> None:
+    def __init__(self, real: Any, error: Exception) -> None:
         self._real = real
+        self._error = error
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._real, name)
 
     def close(self) -> None:
         self._real.close()
-        raise OSError("the link is gone")
+        raise self._error
 
 
-def _with_a_broken_close(session: ShellTransport, attribute: str) -> None:
+def _with_a_broken_close(
+    session: ShellTransport, attribute: str, error: Exception | None = None
+) -> None:
     session.connect()
-    setattr(session, attribute, _Broken(getattr(session, attribute)))
+    error = error or OSError("the link is gone")
+    setattr(session, attribute, _Broken(getattr(session, attribute), error))
 
 
 @pytest.mark.parametrize("fails", [False, True])
@@ -724,3 +729,21 @@ def test_a_reboot_that_worked_does_not_fail_in_closing(
     _with_a_broken_close(session, "_transport" if kind == "ssh" else "_conn")
     CliWriter(session, MODEL).reboot(force=True)
     assert "the link is gone" in caplog.text
+
+
+@pytest.mark.parametrize("error", [EOFError(), ConnectionResetError("reset by peer")])
+@pytest.mark.parametrize("kind", ["ssh", "telnet"])
+def test_a_switch_that_hung_up_first_is_no_warning(
+    kind: str,
+    error: Exception,
+    mock: VirtualSwitch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """It does so on every reload, so a good reboot often logged a traceback."""
+    caplog.set_level(logging.DEBUG, logger="netgear_switch")
+    session = _transport(kind, mock, 5.0)
+    _with_a_broken_close(session, "_transport" if kind == "ssh" else "_conn", error)
+    CliWriter(session, MODEL).reboot(force=True)
+    records = [r for r in caplog.records if r.name.startswith("netgear_switch")]
+    assert [r for r in records if r.levelno >= logging.WARNING] == []
+    assert repr(error) in caplog.text
