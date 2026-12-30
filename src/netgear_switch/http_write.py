@@ -51,6 +51,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING
 from xml.sax.saxutils import escape as _xml_escape
 
+from ._read_back import port_may_stay_off, read_back
 from .errors import (
     HttpError,
     HttpUnexpectedPageError,
@@ -793,15 +794,21 @@ class HttpWriter:
         limits = timeouts or PoeCycleTimeouts()
         before = self._poe_status(port)
         self._goahead_poe_admin(port, on=False)
-        self._goahead_poe_admin(port, on=True)
+        with port_may_stay_off(port, before):
+            self._goahead_poe_admin(port, on=True)
+
+        def status() -> PoEStatus | None:
+            with read_back(f"PoE power cycle of port {port}", before):
+                return self._poe_status(port)
+
         deadline = clock() + limits.on_timeout
-        while not poe_cycle_complete(before, self._poe_status(port)):
+        while not poe_cycle_complete(before, status()):
             if clock() >= deadline:
                 raise WriteVerificationError(
                     f"PoE port {port} did not come back after the power cycle "
                     f"within {limits.on_timeout}s",
                     before=before,
-                    after=self._poe_status(port),
+                    after=status(),
                 )
             sleep(limits.poll_interval)
 
@@ -816,7 +823,8 @@ class HttpWriter:
             goahead.poe_admin_body(goahead.port_interface_name(port), on),
             f"PoE port {port} admin -> {on}",
         )
-        after = self._poe_admin(port)
+        with read_back(f"PoE port {port} admin -> {on}", before):
+            after = self._poe_admin(port)
         if after != on:
             raise WriteVerificationError(
                 f"PoE port {port} did not read back as on={on}",
@@ -935,7 +943,8 @@ class HttpWriter:
             port=port, on=on, is_epx=self._spec.is_epx_poe, csrf_hash=_csrf(page)
         )
         self.session.post_form(path, form)
-        after = self._poe_admin(port)
+        with read_back(f"PoE port {port} admin -> {on}", before):
+            after = self._poe_admin(port)
         if after != on:
             raise WriteVerificationError(
                 f"PoE port {port} did not read back as on={on}",
@@ -970,7 +979,8 @@ class HttpWriter:
             ),
         )
         _raise_on_fastpath_err_flag(applied, f"PoE port {port} admin -> {on}")
-        after = self._poe_admin(port)
+        with read_back(f"PoE port {port} admin -> {on}", before):
+            after = self._poe_admin(port)
         if after != on:
             raise WriteVerificationError(
                 f"PoE port {port} did not read back as on={on} on {path}",
@@ -1965,7 +1975,8 @@ class AsyncHttpWriter:
             goahead.poe_admin_body(goahead.port_interface_name(port), on),
             f"PoE port {port} admin -> {on}",
         )
-        after = await self._poe_admin(port)
+        with read_back(f"PoE port {port} admin -> {on}", before):
+            after = await self._poe_admin(port)
         if after != on:
             raise WriteVerificationError(
                 f"PoE port {port} did not read back as on={on}",
@@ -1986,15 +1997,21 @@ class AsyncHttpWriter:
         limits = timeouts or PoeCycleTimeouts()
         before = await self._poe_status(port)
         await self._goahead_poe_admin(port, on=False)
-        await self._goahead_poe_admin(port, on=True)
+        with port_may_stay_off(port, before):
+            await self._goahead_poe_admin(port, on=True)
+
+        async def status() -> PoEStatus | None:
+            with read_back(f"PoE power cycle of port {port}", before):
+                return await self._poe_status(port)
+
         deadline = clock() + limits.on_timeout
-        while not poe_cycle_complete(before, await self._poe_status(port)):
+        while not poe_cycle_complete(before, await status()):
             if clock() >= deadline:
                 raise WriteVerificationError(
                     f"PoE port {port} did not come back after the power cycle "
                     f"within {limits.on_timeout}s",
                     before=before,
-                    after=await self._poe_status(port),
+                    after=await status(),
                 )
             await sleep(limits.poll_interval)
 
@@ -2110,7 +2127,8 @@ class AsyncHttpWriter:
             port=port, on=on, is_epx=self._spec.is_epx_poe, csrf_hash=_csrf(page)
         )
         await self.session.post_form(path, form)
-        after = await self._poe_admin(port)
+        with read_back(f"PoE port {port} admin -> {on}", before):
+            after = await self._poe_admin(port)
         if after != on:
             raise WriteVerificationError(
                 f"PoE port {port} did not read back as on={on}",
@@ -2134,7 +2152,8 @@ class AsyncHttpWriter:
             ),
         )
         _raise_on_fastpath_err_flag(applied, f"PoE port {port} admin -> {on}")
-        after = await self._poe_admin(port)
+        with read_back(f"PoE port {port} admin -> {on}", before):
+            after = await self._poe_admin(port)
         if after != on:
             raise WriteVerificationError(
                 f"PoE port {port} did not read back as on={on} on {path}",
