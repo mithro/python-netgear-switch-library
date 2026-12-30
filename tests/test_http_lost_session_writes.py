@@ -19,6 +19,7 @@ from netgear_switch.errors import (
     HttpUnexpectedPageError,
     WriteVerificationError,
 )
+from netgear_switch.http_read import AsyncHttpReader, HttpReader
 from netgear_switch.http_write import AsyncHttpWriter, HttpWriter
 from netgear_switch.models import VlanMode
 from netgear_switch.protocols.http.endpoints import http_spec
@@ -164,3 +165,125 @@ def test_a_gs110emx_write_that_loses_its_session_says_it_was_sent(
 
     with switch:
         asyncio.run(run())
+
+
+_MANAGED = ("gsm7228ps", "gsm7252ps", "m4300-16x", "m4300-24x")
+
+
+def _run_losing_the_session(
+    make: type,
+    model: str,
+    before_post: int,
+    op: str,
+    args: tuple,
+) -> tuple[Exception, list[bool]]:
+    """Run ``op`` on the last VLAN, ending the session just before that POST.
+
+    Returns the error, and for each POST whether it changed the switch."""
+    is_async = make is AsyncHttpClient
+    changed: list[bool] = []
+
+    async def settle(value):  # type: ignore[no-untyped-def]
+        return await value if inspect.isawaitable(value) else value
+
+    async def run(switch: VirtualSwitch) -> Exception:
+        assert switch._http_face is not None
+        spec = get_model(model)
+        client = make(f"127.0.0.1:{switch.http_port}", "password", http_spec(spec))
+        post_form = client.post_form
+
+        def post(path: str, data: dict[str, str]):  # type: ignore[no-untyped-def]
+            if len(changed) == before_post:
+                switch._http_face._sessions.clear()
+            changed.append(False)
+            old = copy.deepcopy(switch.state.vlans)
+
+            async def later() -> str:
+                try:
+                    return await post_form(path, data)  # type: ignore[no-any-return]
+                finally:
+                    changed[-1] = switch.state.vlans != old
+
+            if is_async:
+                return later()
+            try:
+                return post_form(path, data)
+            finally:
+                changed[-1] = switch.state.vlans != old
+
+        client.post_form = post
+        kinds = (
+            (AsyncHttpReader, AsyncHttpWriter)
+            if is_async
+            else (
+                HttpReader,
+                HttpWriter,
+            )
+        )
+        on = kinds[op.startswith("set_")](client, spec)
+        vlan = () if op == "get_vlans" else (max(switch.state.vlans),)
+        try:
+            await settle(client.login())
+            with pytest.raises((HttpError, WriteVerificationError)) as caught:
+                await settle(getattr(on, op)(*vlan, *args))
+            return caught.value
+        finally:
+            await settle(client.aclose() if is_async else client.close())
+
+    with VirtualSwitch(model=model) as switch:
+        return asyncio.run(run(switch)), changed
+
+
+_SELECTS = [
+    *(
+        (model, op, args)
+        for model in ("gs105pe", "gs110emx", *_MANAGED)
+        for op, args in (
+            ("get_vlans", ()),
+            ("set_vlan_membership", (1, VlanMode.TAGGED)),
+        )
+    ),
+    *((model, "read_fastpath_membership", ()) for model in _MANAGED),
+]
+
+
+@pytest.mark.parametrize("make", [HttpClient, AsyncHttpClient])
+@pytest.mark.parametrize(("model", "op", "args"), _SELECTS)
+def test_a_session_lost_at_a_vlan_select_says_nothing_was_changed(
+    make, model: str, op: str, args: tuple
+) -> None:
+    """The select is a POST too, but only a write has an outcome to doubt."""
+    error, changed = _run_losing_the_session(make, model, 0, op, args)
+    assert isinstance(error, HttpAuthError)
+    assert "so it changed nothing" in str(error)
+    assert "unknown" not in str(error)
+    assert changed == [False]
+
+
+@pytest.mark.parametrize("make", [HttpClient, AsyncHttpClient])
+@pytest.mark.parametrize(
+    ("op", "args"),
+    [("get_vlans", ()), ("set_vlan_membership", (1, VlanMode.TAGGED))],
+)
+def test_the_gs305ep_select_is_not_known_to_be_harmless(
+    make, op: str, args: tuple
+) -> None:
+    """No real page of it was captured, so what the select does is assumed."""
+    error, _changed = _run_losing_the_session(make, "gs305ep", 0, op, args)
+    assert isinstance(error, HttpAuthError)
+    assert "was sent, outcome unknown" in str(error)
+
+
+@pytest.mark.parametrize("make", [HttpClient, AsyncHttpClient])
+@pytest.mark.parametrize("model", ["gsm7228ps", "gsm7252ps", "m4300-16x"])
+def test_a_managed_write_whose_read_back_is_lost_says_it_was_sent(
+    make, model: str
+) -> None:
+    """The read-back's select changes nothing, but the Apply before it did."""
+    error, changed = _run_losing_the_session(
+        make, model, 2, "set_vlan_membership", (1, VlanMode.TAGGED)
+    )
+    assert changed == [False, True, False]
+    assert isinstance(error, WriteVerificationError)
+    assert "was sent as tagged" in str(error)
+    assert "whether it took effect is unknown" in str(error)

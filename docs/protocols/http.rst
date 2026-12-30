@@ -95,7 +95,10 @@ itself does raise.
 **When the switch drops the session first,** the call that finds out raises
 :py:obj:`~netgear_switch.errors.HttpAuthError` and the next call logs in again. A write is never sent
 twice. Its error says "was sent, outcome unknown": check the switch, then repeat
-it yourself if needed. On the GS728TPP a read logs in again and repeats
+it yourself if needed. Reading VLANs also sends requests that only select which
+VLAN to show; for those the error says that nothing was changed. The GS305EP is
+the exception: its select was never captured, so its error stays "outcome
+unknown". On the GS728TPP a read logs in again and repeats
 itself once, without raising.
 
 What a switch sends for a session it dropped has been captured only on the

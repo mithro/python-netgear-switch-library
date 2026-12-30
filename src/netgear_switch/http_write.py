@@ -67,6 +67,7 @@ from .http_read import (
     _parse_vlan_ids,
     _require_csrf_hash,
     fastpath_membership_paths,
+    vlan_select,
 )
 from .models import IpMode, VlanMode, poe_cycle_complete
 from .protocols.http import forms, goahead, parse
@@ -1181,9 +1182,9 @@ class HttpWriter:
         html = self.session.get_page(path)
         shown = parse.parse_gs110emx_shown_vlan(html)
         if shown != vlan:
-            html = self.session.post_form(
-                path, _membership_form(self._spec, vlan, shown=shown)
-            )
+            form = _membership_form(self._spec, vlan, shown=shown)
+            with vlan_select(self._spec, path):
+                html = self.session.post_form(path, form)
         # An empty reply is named by the parser; a wrong VLAN is caught here.
         parse.parse_hidden_mem(html, page=_membership_page_name(path))
         _check_membership_is_for(self._spec, html, vlan)
@@ -1224,7 +1225,12 @@ class HttpWriter:
             ),
         )
         _raise_on_fastpath_err_flag(applied, f"VLAN {vlan} port {port} -> {mode.value}")
-        after = self._read_fastpath_membership(vlan, get_path, post_path)
+        try:
+            after = self._read_fastpath_membership(vlan, get_path, post_path)
+        except HttpError as exc:
+            raise _sent_but_unverified(
+                vlan, port, mode, before.configured.get(port), exc
+            ) from exc
         if after.configured.get(port) is not mode:
             raise WriteVerificationError(
                 f"VLAN {vlan} port {port} did not read back as {mode.value} on "
@@ -1241,7 +1247,9 @@ class HttpWriter:
         if page.vlan_id == vlan:
             return page
         body = forms.fastpath_membership_form(page, vlan=vlan)
-        shown = parse.parse_fastpath_membership(self.session.post_form(post_path, body))
+        with vlan_select(self._spec, post_path):
+            html = self.session.post_form(post_path, body)
+        shown = parse.parse_fastpath_membership(html)
         _require_fastpath_membership_for(shown, vlan, post_path)
         return shown
 
@@ -1261,7 +1269,8 @@ class HttpWriter:
             shown = parse.parse_selected_vlan(html)
         if shown != vlan:
             form = _membership_form(self._spec, vlan, csrf)
-            html = self.session.post_form(path, form)
+            with vlan_select(self._spec, path):
+                html = self.session.post_form(path, form)
         _require_membership_is_for(self._spec, html, vlan)
         return html
 
@@ -2261,9 +2270,9 @@ class AsyncHttpWriter:
         html = await self.session.get_page(path)
         shown = parse.parse_gs110emx_shown_vlan(html)
         if shown != vlan:
-            html = await self.session.post_form(
-                path, _membership_form(self._spec, vlan, shown=shown)
-            )
+            form = _membership_form(self._spec, vlan, shown=shown)
+            with vlan_select(self._spec, path):
+                html = await self.session.post_form(path, form)
         # An empty reply is named by the parser; a wrong VLAN is caught here.
         parse.parse_hidden_mem(html, page=_membership_page_name(path))
         _check_membership_is_for(self._spec, html, vlan)
@@ -2284,7 +2293,12 @@ class AsyncHttpWriter:
             ),
         )
         _raise_on_fastpath_err_flag(applied, f"VLAN {vlan} port {port} -> {mode.value}")
-        after = await self._read_fastpath_membership(vlan, get_path, post_path)
+        try:
+            after = await self._read_fastpath_membership(vlan, get_path, post_path)
+        except HttpError as exc:
+            raise _sent_but_unverified(
+                vlan, port, mode, before.configured.get(port), exc
+            ) from exc
         if after.configured.get(port) is not mode:
             raise WriteVerificationError(
                 f"VLAN {vlan} port {port} did not read back as {mode.value} on "
@@ -2300,9 +2314,9 @@ class AsyncHttpWriter:
         if page.vlan_id == vlan:
             return page
         body = forms.fastpath_membership_form(page, vlan=vlan)
-        shown = parse.parse_fastpath_membership(
-            await self.session.post_form(post_path, body)
-        )
+        with vlan_select(self._spec, post_path):
+            html = await self.session.post_form(post_path, body)
+        shown = parse.parse_fastpath_membership(html)
         _require_fastpath_membership_for(shown, vlan, post_path)
         return shown
 
@@ -2315,7 +2329,8 @@ class AsyncHttpWriter:
             shown = parse.parse_selected_vlan(html)
         if shown != vlan:
             form = _membership_form(self._spec, vlan, csrf)
-            html = await self.session.post_form(path, form)
+            with vlan_select(self._spec, path):
+                html = await self.session.post_form(path, form)
         _require_membership_is_for(self._spec, html, vlan)
         return html
 

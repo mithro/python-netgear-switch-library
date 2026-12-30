@@ -412,6 +412,15 @@ def _is_login_page(spec: HttpModelSpec, resp: httpx.Response) -> bool:
     return any(named.search(box) for box in boxes)
 
 
+def _outcome_unknown(
+    path: str, because: str, error: type[HttpError] = HttpError
+) -> HttpError:
+    """The error for a POST that left, but whose result was never seen."""
+    return error(
+        f"POST {path} was sent, outcome unknown: {because}", unknown_because=because
+    )
+
+
 def _raise_if_post_bounced(
     spec: HttpModelSpec, resp: httpx.Response, path: str
 ) -> None:
@@ -429,10 +438,11 @@ def _raise_if_post_bounced(
         or _is_login_page(spec, resp)
         or _xml_api_session_lost(spec, resp.text)
     ):
-        raise HttpAuthError(
-            f"POST {path} was sent, outcome unknown: the switch answered that it is "
-            "not logged in, so the session is gone. It was NOT re-sent; the next "
-            "call logs in again"
+        raise _outcome_unknown(
+            path,
+            "the switch answered that it is not logged in, so the session is gone. "
+            "It was NOT re-sent; the next call logs in again",
+            HttpAuthError,
         )
 
 
@@ -480,12 +490,12 @@ def _post_unsent(path: str, exc: httpx.HTTPError) -> HttpError:
 
 
 def _post_unknown(path: str, exc: Exception) -> HttpError:
-    """The error for a POST that left, but whose result was never seen."""
+    """The error for a POST that left, then failed with ``exc``."""
     if isinstance(exc, _ClosedError):
         why = "the client was closed before the page it redirected to was read"
     else:
         why = f"transport error: {exc or repr(exc)}"
-    return HttpError(f"POST {path} was sent, outcome unknown: {why}")
+    return _outcome_unknown(path, why)
 
 
 def _still_lost(path: str) -> HttpAuthError:
@@ -575,9 +585,10 @@ class WebSession:
             return
         self._check_post(login, resp, path)
         if onward.method != "GET":
-            raise HttpError(
-                f"POST {path} was sent, outcome unknown: the switch redirected it "
-                f"to {onward.url.path}, and it was NOT re-sent"
+            raise _outcome_unknown(
+                path,
+                f"the switch redirected it to {onward.url.path}, and it was NOT "
+                "re-sent",
             )
 
     def _check_read(self, login: _Login, resp: httpx.Response, path: str) -> None:
@@ -594,9 +605,10 @@ class WebSession:
         """Validate a POST's answer; a lost session is marked so, then raised."""
         if resp.history and resp.status_code >= 400:
             # The page after the redirect failed, which says nothing of the POST.
-            raise HttpError(
-                f"POST {path} was sent, outcome unknown: it redirected to "
-                f"{resp.url.path}, which returned HTTP {resp.status_code}"
+            raise _outcome_unknown(
+                path,
+                f"it redirected to {resp.url.path}, which returned HTTP "
+                f"{resp.status_code}",
             )
         _validate_response(resp, context=f"POST {path}")
         try:
