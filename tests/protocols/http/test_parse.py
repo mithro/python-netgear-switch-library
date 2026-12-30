@@ -1,12 +1,23 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
 
 from netgear_switch.errors import HttpUnexpectedPageError
-from netgear_switch.models import IpMode, PoEDetect, VlanMode
+from netgear_switch.models import (
+    IpMode,
+    PoEClass,
+    PoEDetect,
+    PoEDetectionType,
+    PoELimitType,
+    PoEPowerMode,
+    PoEPriority,
+    VlanMode,
+    poe_word,
+)
 from netgear_switch.protocols.http import parse
 
 _FIX = Path(__file__).parent.parent.parent / "fixtures" / "http"
@@ -399,18 +410,110 @@ def test_parse_xe_macs_refuse_truncated_page() -> None:
         parse.parse_xe_macs(truncated)
 
 
-def test_poe_power_to_mw_firmware_variance() -> None:
-    """The FASTPATH PoE power cell differs by firmware (both real captures): the
-    gsm7252ps renders integer MILLIWATTS, the M4300-16X renders decimal WATTS
-    despite a shared "(mW)" header. The decimal point disambiguates so both
-    normalise to the same milliwatts that the SNMP vendor OID reports."""
-    f = parse._poe_power_to_mw
-    assert f("3500") == 3500  # gsm7252ps: integer mW, as-is
-    assert f("4.60") == 4600  # M4300-16X: decimal watts -> mW (live)
-    assert f("0") == 0
-    assert f("0.00") == 0
-    assert f("") is None  # empty cell -> honest absence
-    assert f("--") is None
+def test_xe_poe_power_is_scaled_by_the_unit_in_its_header() -> None:
+    """The gsm7252ps heads its power columns "(mW)", the M4300-16X "(W)" (both
+    real captures); both become the milliwatts the SNMP vendor OID reports."""
+
+    def f(text: str, heading: str) -> int | None:
+        return parse._xe_header_mw({"1_2_15": heading}, "1_2_15", {"1_2_15": text})
+
+    mw, w = "Ouput <br/> Power <br/> (mW)", "Output Power (W)"
+    assert f("3500", mw) == 3500
+    assert f("4.60", w) == 4600
+    assert f("30", w) == 30000  # the unit decides, not the decimal point
+    assert f("0", mw) == 0
+    assert f("0.00", w) == 0
+    assert f("", mw) is None
+    with pytest.raises(HttpUnexpectedPageError, match="names no unit"):
+        f("3500", "Output Power")
+    with pytest.raises(HttpUnexpectedPageError, match="not a power"):
+        f("--", mw)
+
+
+def test_xe_poe_configuration_gsm7252ps_capture() -> None:
+    poe = {
+        p.port: p
+        for p in parse.parse_xe_poe(_read("gsm7252ps_poeInterfaceConfiguration.html"))
+    }
+    # "Disable" stays the switch's own word: this page has no label for it.
+    assert {p.power_mode for p in poe.values()} == {"Disable"}
+    assert {p.priority for p in poe.values()} == {PoEPriority.LOW}
+    assert {p.limit_type for p in poe.values()} == {PoELimitType.USER}
+    assert {p.power_limit_mw for p in poe.values()} == {15400}
+    assert {p.detection_type for p in poe.values()} == {PoEDetectionType.DOT3AF_4POINT}
+    assert {n for n, p in poe.items() if p.max_power_mw == 32000} == set(range(1, 9))
+    assert {poe[n].max_power_mw for n in range(9, 49)} == {18000}
+    assert poe[1].pd_class is PoEClass.CLASS4
+    assert poe[2].pd_class is PoEClass.CLASS3
+    assert poe[4].pd_class is PoEClass.CLASS0
+    assert poe[48].pd_class is PoEClass.UNKNOWN
+    # A class is reported by exactly the ports delivering power.
+    assert all((p.pd_class is PoEClass.UNKNOWN) != p.delivering for p in poe.values())
+
+
+def test_xe_poe_configuration_gsm7228ps_capture() -> None:
+    poe = {
+        p.port: p
+        for p in parse.parse_xe_poe(_read("gsm7228ps_poeInterfaceConfiguration.html"))
+    }
+    assert {n for n, p in poe.items() if p.power_mode is not PoEPowerMode.DOT3AT} == {
+        47
+    }
+    assert poe[47].power_mode == "Disable"
+    assert poe[47].detection_type is PoEDetectionType.DOT3AF_4POINT_LEGACY
+    assert poe[1].detection_type is PoEDetectionType.DOT3AF_4POINT
+    assert {(p.power_limit_mw, p.max_power_mw) for p in poe.values()} == {
+        (30000, 30000)
+    }
+    assert {p.priority for p in poe.values()} == {PoEPriority.LOW}
+    assert {p.limit_type for p in poe.values()} == {PoELimitType.USER}
+    classes = {n: p.pd_class for n, p in poe.items() if p.delivering}
+    assert classes == {42: PoEClass.CLASS0, 44: PoEClass.CLASS4, 48: PoEClass.CLASS0}
+
+
+def test_xe_poe_configuration_m4300_16x_capture() -> None:
+    page = _read("m4300_16x_poeInterfaceConfiguration.html")
+    poe = {p.port: p for p in parse.parse_xe_poe(page)}
+    assert len(poe) == 16
+    for p in poe.values():
+        assert p.power_mode is PoEPowerMode.DOT3AT
+        assert p.priority is PoEPriority.LOW
+        # The cell carries "Dot3AF"; the page's own table displays it as "Class".
+        assert p.limit_type is PoELimitType.CLASS
+        assert p.power_limit_mw == 30000  # "30.00" under "Power Limit (W)"
+        assert p.max_power_mw == 30000
+        assert p.detection_type is PoEDetectionType.DOT3AF_4POINT
+    assert poe[12].pd_class is PoEClass.CLASS4
+    assert poe[12].power_mw == 4500
+    assert poe[1].pd_class is PoEClass.UNKNOWN
+    # The same table displays a carried "Disable" as "802.3af".
+    disabled = page.replace(
+        'NAME=1.0.16.v_1_2_6 VALUE="802.3at"', 'NAME=1.0.16.v_1_2_6 VALUE="Disable"'
+    )
+    assert disabled != page
+    assert parse.parse_xe_poe(disabled)[0].power_mode is PoEPowerMode.DOT3AF
+
+
+def test_poe_enums_cover_the_m4300_page_vocabulary() -> None:
+    """Every word the M4300-16X page lists for a setting has an enum member."""
+    page = _read("m4300_16x_poeInterfaceConfiguration.html")
+    labels = {"Disable": "802.3af", "Dot3AF": "Class"}
+    for coord, kind in (
+        ("1_2_5", PoEPriority),
+        ("1_2_6", PoEPowerMode),
+        ("1_2_7", PoELimitType),
+        ("1_2_9", PoEDetectionType),
+    ):
+        block = page.split(f"xeData.xa_{coord} = [", 1)[1].split("];", 1)[0]
+        words = re.findall(r'^"([^"]+)","","both"', block, re.MULTILINE)
+        assert words, coord
+        assert {poe_word(kind, labels.get(w, w)) for w in words} == set(kind), coord
+
+
+def test_poe_word_keeps_a_word_it_does_not_know() -> None:
+    assert poe_word(PoEPowerMode, "Pre-802.3at") is PoEPowerMode.PRE_DOT3AT
+    assert poe_word(PoEPowerMode, "Something New") == "Something New"
+    assert poe_word(PoEPowerMode, "") is None
 
 
 def test_parse_xe_poe_matches_capture() -> None:

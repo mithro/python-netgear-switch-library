@@ -425,6 +425,28 @@ class PoeSim:
     # passing by accident; SNMP's pethPsePortAdminEnable has no such lag and is
     # deliberately unaffected.
     cli_status_lag_reads: int = 0
+    # Configuration, in the words the switch's own page CARRIES (not the ones it
+    # displays, nor the library's): "Dot3AF", not "Class". ``None`` is "never
+    # captured", and a face that would print it prints an empty cell.
+    high_power: bool | None = None
+    max_power_mw: int | None = None
+    priority: str | None = None
+    power_mode: str | None = None
+    limit_type: str | None = None
+    limit_mw: int | None = None
+    detection_type: str | None = None
+    # Class of the device on this port, whether or not it is powered now.
+    device_class: int | None = None
+
+    @property
+    def shown_class(self) -> int | None:
+        """The class the switch reports now: only a port delivering power has one.
+
+        Every idle row of the three FASTPATH captures reads "Unknown", and every
+        delivering row a class (tests/fixtures/{http,cli}). Also ``None`` for a
+        delivering port whose device's class was never captured.
+        """
+        return self.device_class if self.detect == 3 else None
 
 
 @dataclass

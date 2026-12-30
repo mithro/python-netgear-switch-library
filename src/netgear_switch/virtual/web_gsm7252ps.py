@@ -25,12 +25,13 @@ bold-label/value cells and three status tables, which is what
 
 from __future__ import annotations
 
+from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 from . import web_fastpath_xui as xui
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Mapping
 
     from .state import SensorSim, VirtualSwitchState
 
@@ -47,7 +48,7 @@ def _cell(instance: str, xid: str, value: str) -> str:
     )
 
 
-def _header(labels: dict[str, str]) -> str:
+def _header(labels: Mapping[str, str]) -> str:
     return "".join(
         f'<TD class="def_TH alt0" id={xid}>{text}</TD>\n'
         for xid, text in labels.items()
@@ -266,6 +267,45 @@ def render_mac_table(state: VirtualSwitchState) -> str:
 _DETECT_TEXT = {1: "Disabled", 2: "Searching", 3: "Delivering power"}
 
 
+# Column headings as captured (tests/fixtures/http/*_poeInterfaceConfiguration
+# .html), "Ouput" included. The output voltage, current, temperature and fault
+# columns are not rendered: no seed holds values for them.
+_POE_HEADINGS = {
+    "1_2_1": "Port",
+    "1_2_2": "Admin <br/> Mode",
+    "1_2_3": "High <br/> Power",
+    "1_2_4": "Max <br/> Power <br/> (mW)",
+    "1_2_5": "Port <br/> Priority",
+    "1_2_6": "High <br/> Power <br/> Mode",
+    "1_2_7": "Power <br/> Limit <br/> Type",
+    "1_2_8": "Power <br/> Limit <br/> (mW)",
+    "1_2_9": "Detection <br/> Type",
+    "1_2_12": "Class",
+    "1_2_19": "Timer <br/> Schedule",
+    "1_2_15": "Ouput <br/> Power <br/> (mW)",
+    "1_2_17": "Status",
+}
+
+
+def poe_headings_one_line(unit: str) -> dict[str, str]:
+    """The headings of the gsm7228ps (``mW``) and M4300 (``W``) pages."""
+    return {
+        "1_2_1": "Port",
+        "1_2_2": "Port Power",
+        "1_2_3": "High Power",
+        "1_2_4": f"Max Power ({unit})",
+        "1_2_5": "Port Priority",
+        "1_2_6": "Power Mode",
+        "1_2_7": "Power Limit Type",
+        "1_2_8": f"Power Limit ({unit})",
+        "1_2_9": "Detection Type",
+        "1_2_12": "Class",
+        "1_2_19": "Timer Schedule",
+        "1_2_15": f"Output Power ({unit})",
+        "1_2_17": "Status",
+    }
+
+
 def render_poe(
     state: VirtualSwitchState,
     *,
@@ -273,16 +313,22 @@ def render_poe(
     err_msg: str = "",
     iface: Callable[[int], str] = _iface,
     checkbox: str = _POE_CHECKBOX,
+    headings: Mapping[str, str] = _POE_HEADINGS,
     reset_label: str = "RESET",
     path: str = "/poeInterfaceConfiguration.html",
+    relabel: Mapping[tuple[str, str], str] = MappingProxyType({}),
 ) -> str:
     """``/poeInterfaceConfiguration.html`` -- per-port PoE admin/status/power.
 
-    ``watts`` selects the "Output Power" cell format to MATCH the emulated
-    firmware: the gsm7252ps renders integer milliwatts (``watts=False``, e.g.
-    "3500"); the M4300-16X renders watts with two decimals (``watts=True``,
-    e.g. "4.60"). Both decode back to the same milliwatts via
-    ``parse._poe_power_to_mw`` -- see the parity note there.
+    ``watts`` selects the format of the three power columns, and the unit their
+    headers name, to MATCH the emulated firmware: the gsm7252ps renders integer
+    milliwatts (``watts=False``, e.g. "3500" under "(mW)"); the M4300-16X renders
+    watts with two decimals (``watts=True``, e.g. "4.60" under "(W)").
+
+    ``headings`` are the emulated page's own column headings.
+
+    ``relabel`` is the page's own table of words it displays differently,
+    ``{(column, carried word): displayed word}``. Only the M4300 page has one.
 
     Also the WRITE page (``set_poe``/``cycle_poe``/``clear_poe_fault``), so it
     carries the real scaffolding INCLUDING the hidden write-only "Port Reset"
@@ -290,28 +336,46 @@ def render_poe(
     that every row renders as ``Reset`` on real hardware, and the extra RESET
     button ``v_2_1_3`` its APPLY-sibling page does not have.
     """
-    body = _header(
-        {
-            "1_2_1": "Port",
-            "1_2_2": "Admin <br/> Mode",
-            "1_2_15": "Ouput <br/> Power <br/> (mW)",
-            "1_2_17": "Status",
-        }
-    )
+
+    def power(mw: int | None) -> str:
+        if mw is None:
+            return ""
+        return f"{mw / 1000:.2f}" if watts else str(mw)
+
+    body = _header(headings)
     poe = sorted(state.poe.items())
     for index, (port, sim) in enumerate(poe):
         inst = xui.instance(index, len(poe))
         cells = _cell(inst, "1_2_1", iface(port))
         cells += _cell(inst, "1_2_2", "Enable" if sim.admin else "Disable")
-        power = sim.power_mw or 0
-        cell = f"{power / 1000:.2f}" if watts else str(power)
-        cells += _cell(inst, "1_2_15", cell)
+        cells += _cell(
+            inst, "1_2_3", {True: "Yes", False: "No", None: ""}[sim.high_power]
+        )
+        cells += _cell(inst, "1_2_4", power(sim.max_power_mw))
+        cells += _cell(inst, "1_2_5", sim.priority or "")
+        cells += _cell(inst, "1_2_6", sim.power_mode or "")
+        cells += _cell(inst, "1_2_7", sim.limit_type or "")
+        cells += _cell(inst, "1_2_8", power(sim.limit_mw))
+        cells += _cell(inst, "1_2_9", sim.detection_type or "")
+        pd_class = sim.shown_class
+        cells += _cell(
+            inst, "1_2_12", "Unknown" if pd_class is None else f"Class{pd_class}"
+        )
+        # "None" (no schedule) on every row of all three captures.
+        cells += _cell(inst, "1_2_19", "None")
+        cells += _cell(inst, "1_2_15", power(sim.power_mw or 0))
         cells += _cell(inst, "1_2_17", _DETECT_TEXT.get(sim.detect, "Other Fault"))
         cells += _cell(inst, "1_2_20", "Reset")
         body += xui.row(inst, cells, checkbox=checkbox)
+    script = "".join(
+        f'xeData["xew_{coord}_{word}"] = "{label}"\n'
+        for (coord, word), label in relabel.items()
+    )
+    if script:
+        script = f"<script>\n{script}</script>\n"
     return xui.page(
         path,
-        f"{xui.nav_rows()}<table>\n{body}</table>\n",
+        f"{xui.nav_rows()}<table>\n{body}</table>\n{script}",
         buttons={
             # LIVE: the M4300s label this button "Power Cycle Port(s)" while the
             # gsm72xx pages label it "RESET" -- so the label is a parameter, and
@@ -326,13 +390,17 @@ def render_poe(
 
 
 # This page's read-write columns, in the order the firmware reports failures
-# for them, mapped to the ``xeleName`` it prints. Only the columns this mock
-# actually renders are listed -- inventing the rest would put words in the
-# device's mouth. Captured verbatim from 10.1.5.22 (firmware 10.0.1.6) on
-# 2026-07-31; the real switch's full list also carries 'Port <br/> Priority',
-# 'Power <br/> Limit <br/> Type', 'Power <br/> Limit <br/> (mW)',
-# 'Detection <br/> Type' and 'Timer <br/> Schedule' between these two.
-_POE_RW_COLUMNS = (("v_1_2_2", "Admin <br/> Mode"), ("v_1_2_20", "Port Reset"))
+# for them, mapped to the ``xeleName`` it prints. Captured verbatim from
+# 10.1.5.22 (firmware 10.0.1.6) on 2026-07-31.
+_POE_RW_COLUMNS = (
+    ("v_1_2_2", "Admin <br/> Mode"),
+    ("v_1_2_5", "Port <br/> Priority"),
+    ("v_1_2_7", "Power <br/> Limit <br/> Type"),
+    ("v_1_2_8", "Power <br/> Limit <br/> (mW)"),
+    ("v_1_2_9", "Detection <br/> Type"),
+    ("v_1_2_19", "Timer <br/> Schedule"),
+    ("v_1_2_20", "Port Reset"),
+)
 
 
 def _no_list_unit_refusal(form: dict[str, str], prefix: str) -> str:

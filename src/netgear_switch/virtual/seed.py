@@ -1036,6 +1036,41 @@ _GSM7252PS_POE = {
     48: (True, 2, 0),
 }
 
+# port -> powered device's class, from the same switch's PoE page
+# (tests/fixtures/http/gsm7252ps_poeInterfaceConfiguration.html).
+_GSM7252PS_POE_CLASS = {
+    1: 4,
+    2: 3,
+    3: 4,
+    4: 0,
+    5: 4,
+    7: 0,
+    8: 4,
+    9: 0,
+    11: 4,
+    12: 4,
+    13: 4,
+    14: 0,
+    17: 4,
+    18: 4,
+    20: 4,
+    22: 4,
+    24: 4,
+    25: 4,
+    26: 4,
+    27: 4,
+    30: 4,
+    31: 4,
+    32: 4,
+    33: 4,
+    37: 4,
+    38: 4,
+    41: 3,
+    42: 4,
+    46: 4,
+    47: 4,
+}
+
 
 def seed_gsm7252ps() -> VirtualSwitchState:
     """Build a GSM7252PS (52-port, 48-PoE) state from the REAL capture.
@@ -1145,7 +1180,21 @@ def seed_gsm7252ps() -> VirtualSwitchState:
     pvids = dict(_GSM7252PS_PVIDS)
 
     poe = {
-        port: PoeSim(admin=admin, detect=detect, power_mw=power_mw)
+        # Configuration from the same PoE page: only ports 1-8 support high
+        # power, and every port is otherwise configured alike.
+        port: PoeSim(
+            admin=admin,
+            detect=detect,
+            power_mw=power_mw,
+            high_power=port <= 8,
+            max_power_mw=32000 if port <= 8 else 18000,
+            priority="Low",
+            power_mode="Disable",
+            limit_type="User",
+            limit_mw=15400,
+            detection_type="802.3af 4point Only",
+            device_class=_GSM7252PS_POE_CLASS.get(port),
+        )
         for port, (admin, detect, power_mw) in _GSM7252PS_POE.items()
     }
 
@@ -1742,7 +1791,24 @@ def seed_gsm7228ps() -> VirtualSwitchState:
     pvids = dict(_GSM7228PS_PVIDS)
 
     poe = {
-        port: PoeSim(admin=admin, detect=detect, power_mw=power_mw)
+        # Configuration from the switch's PoE page (tests/fixtures/http/
+        # gsm7228ps_poeInterfaceConfiguration.html). Port 47 alone differs. The
+        # classes are of the four ports seen delivering there or over the CLI.
+        port: PoeSim(
+            admin=admin,
+            detect=detect,
+            power_mw=power_mw,
+            high_power=True,
+            max_power_mw=30000,
+            priority="Low",
+            power_mode="Disable" if port == 47 else "802.3at",
+            limit_type="User",
+            limit_mw=30000,
+            detection_type=(
+                "802.3af 4point and Legacy" if port == 47 else "802.3af 4point Only"
+            ),
+            device_class={42: 0, 44: 4, 46: 0, 48: 0}.get(port),
+        )
         for port, (admin, detect, power_mw) in _GSM7228PS_POE.items()
     }
 
@@ -2659,6 +2725,19 @@ def seed_m4300_16x() -> VirtualSwitchState:
         15: PoeSim(admin=True, detect=2, power_mw=0),
         16: PoeSim(admin=True, detect=2, power_mw=0),
     }
+    # Configuration from the switch's PoE page (tests/fixtures/http/
+    # m4300_16x_poeInterfaceConfiguration.html), identical on all 16 ports.
+    for psim in poe.values():
+        psim.high_power = True
+        psim.max_power_mw = 30000
+        psim.priority = "Low"
+        psim.power_mode = "802.3at"
+        psim.limit_type = "Dot3AF"
+        psim.limit_mw = 30000
+        psim.detection_type = "802.3af 4point Only"
+    # Port 11 was idle in both captures that show a class, so its device's class
+    # is not known.
+    poe[12].device_class = 4
     sensors = [
         SensorSim(kind="fan", instance="0", raw="4200"),
         SensorSim(kind="fan", instance="1", raw="4080"),
@@ -2889,7 +2968,11 @@ def seed_gs728tpp() -> VirtualSwitchState:
     # out by ifType; seeding them keeps that filter honest work rather than a
     # no-op against a mock that never presents the case.
     pvids.update(dict.fromkeys(range(1000, 1008), 1))
-    poe = {p: PoeSim(admin=True, detect=2, power_mw=0) for p in range(1, 25)}
+    # Priority and limit from tests/fixtures/http/gs728tpp_poe.xml.
+    poe = {
+        p: PoeSim(admin=True, detect=2, power_mw=0, priority="Low", limit_mw=30000)
+        for p in range(1, 25)
+    }
     # A subset of the real dynamic FDB (VLANs 1 and 5, on physical ports).
     macs = [
         MacSim(vlan=1, mac_bytes=(0x00, 0x0A, 0xFA, 0x24, 0x28, 0xD8), bridge_port=24),
