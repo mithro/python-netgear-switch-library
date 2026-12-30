@@ -79,6 +79,12 @@ that share no vendor OIDs at all:
    * - Sensors
      - Vendor fan/PSU/temperature columns where present; otherwise the
        ``ENTITY-MIB`` physical inventory, which has no live values.
+   * - Event log
+     - Vendor table at ``<vendor base>.1.1.2``: ``.1.0`` the events logged since
+       the switch started, ``.4.1.<column>.<index>`` the last 256 (column 1 the
+       index, 2 the time text, 3 the message), and ``sysUpTime`` for the age of
+       an event on a switch with no clock. GSM7252PS and S3300 only: the two
+       captured. See :doc:`../guide/reading`.
 
 Vendor subtrees
 ---------------

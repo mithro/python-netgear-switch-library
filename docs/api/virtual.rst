@@ -15,6 +15,8 @@ Server and state
 
 .. automodule:: netgear_switch.virtual.seed
 
+.. automodule:: netgear_switch.virtual.event_logs
+
 Protocol faces
 --------------
 

@@ -28,7 +28,7 @@ class FakeAsyncClient:
             rows.extend(await self.walk(oid))
         return rows
 
-    async def walk(self, base_oid: str) -> list[SnmpRow]:
+    async def walk(self, base_oid: str, *, max_repetitions=None) -> list[SnmpRow]:
         return walk_by_prefix(self._tables, base_oid)
 
 

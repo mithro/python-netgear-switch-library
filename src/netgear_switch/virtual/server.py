@@ -94,6 +94,7 @@ class VirtualSwitch:
         self._snmp_face: VirtualSnmpFace | None = None
         self._nsdp_face: VirtualNsdpFace | None = None
         self._http_face: VirtualHttpFace | None = None
+        self._snmp_view: StateMibView | None = None
 
     def start(self) -> None:
         """Bind every protocol face this model's registry entry supports."""
@@ -104,6 +105,7 @@ class VirtualSwitch:
             )
             self.port = face.start()
             self._snmp_face = face
+            self._snmp_view = view
         if Backend.NSDP in self._model_info.backends:
             nsdp_face = VirtualNsdpFace(self.state, host=self.host, port=self.port)
             self.port = nsdp_face.start()
@@ -126,6 +128,19 @@ class VirtualSwitch:
             raise UnsupportedCapabilityError(
                 f"model {self.model!r} has no bindable protocol face"
             )
+
+    def log_event(self, time_text: str, message: str) -> None:
+        """Log one more event on the running switch, as the real one does: the
+        next row of the event ring is overwritten and the SNMP view rebuilt, so
+        the very next request sees it. For tests of a read that overlaps a
+        busy switch's own logging."""
+        log = self.state.event_log
+        if log is None or self._snmp_view is None:
+            raise UnsupportedCapabilityError(
+                f"model {self.model!r} serves no event log on a running SNMP face"
+            )
+        log.append(time_text, message)
+        self._snmp_view.rebuild()
 
     def cli_session(self) -> VirtualCliFace:
         """Return an in-process mock FASTPATH CLI session over this switch's state.

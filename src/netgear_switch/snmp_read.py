@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     # TYPE_CHECKING so ruff's TC rules stay clean (see oids.py for the same
     # pattern).
     from .models import (
+        EventLog,
         LLDPNeighbor,
         MacEntry,
         MgmtIpConfig,
@@ -28,8 +29,41 @@ if TYPE_CHECKING:
         SyslogConfig,
         VLANInfo,
     )
-    from .protocols.snmp.client import AsyncSnmpClient, SnmpClient
+    from .protocols.snmp.client import AsyncSnmpClient, SnmpClient, SnmpRow
     from .registry import SwitchModel
+
+
+#: GETBULK max-repetitions for the two event-log column walks only. Measured
+#: on the gsm7252ps (1.7 s a column) and the s3300 (3.2 s a column) against
+#: the default; NOT safe in general: see the note on ``oids.PETH_PSE_PORT_ADMIN``
+#: (a GS728TPP answered a ``-Cr25`` walk with truncated rows and no error). Here
+#: a short or mixed table raises in ``parse_event_log``.
+_EVENT_LOG_MAX_REPETITIONS = 50
+
+#: Why the event log is refused, as constants so ``capabilities`` states the
+#: same reason the reader raises.
+_NO_VENDOR_EVENT_LOG = (
+    "model {key!r} registers no Netgear vendor OID subtree, and the event log "
+    "lives under it; an empty result would be indistinguishable from a switch "
+    "that has logged nothing"
+)
+_UNPROVEN_EVENT_LOG = (
+    "model {key!r}: no capture of this model's SNMP agent proves the vendor "
+    "event-log table (UNVERIFIED-pending-capture); only a GSM7252PS and an "
+    "S3300 have been captured"
+)
+
+
+def _require_event_log(model: SwitchModel) -> None:
+    """Refuse by name unless a capture proves the event log on this model."""
+    if not oids.has_vendor_oids(model):
+        raise UnsupportedCapabilityError(_NO_VENDOR_EVENT_LOG.format(key=model.key))
+    if not model.snmp_event_log:
+        raise UnsupportedCapabilityError(_UNPROVEN_EVENT_LOG.format(key=model.key))
+
+
+def _rows_for(rows: list[SnmpRow], oid: str) -> list[SnmpRow]:
+    return [row for row in rows if row.oid == oid]
 
 
 def _require_snmp(model: SwitchModel) -> None:
@@ -251,6 +285,49 @@ class SnmpReader:
             status_base=vo.syslog_host_status,
         )
 
+    def get_port_name(self, port: int) -> str:
+        """The switch's own name (ifName) for physical port ``port``.
+
+        A narrow read for selecting event-log messages, which name a port by
+        this: two column walks, not the eight ``get_ports`` makes (about 24 s
+        on a real switch). Not a facade operation. Raises
+        ``ConfigError`` for a number that is not a physical port.
+        """
+        return parse.parse_port_name(
+            self.client.walk(oids.IF_NAME), self.client.walk(oids.IF_TYPE), port
+        )
+
+    def get_event_log(self) -> EventLog:
+        """The switch's own event log (link up/down, PoE, spanning tree).
+
+        Not the remote-logging configuration -- see ``get_syslog`` for that.
+        Read from the vendor table of the last 256 events; the walk is slow
+        (about 5 s on a real switch). Newest event first. Events
+        logged during the walk do not fail it: the rows they overwrote are left
+        out and the rest returned -- see ``parse.parse_event_log`` for the ring
+        order, that rule and what ``age_seconds`` is relative to.
+        """
+        _require_event_log(self.model)
+        vo = oids.vendor_oids(self.model)
+        head = self.client.get([vo.event_log_total, oids.SYS_UP_TIME])
+        times = self.client.walk(
+            vo.event_log_time, max_repetitions=_EVENT_LOG_MAX_REPETITIONS
+        )
+        messages = self.client.walk(
+            vo.event_log_message, max_repetitions=_EVENT_LOG_MAX_REPETITIONS
+        )
+        tail = self.client.get([vo.event_log_total, oids.SYS_UP_TIME])
+        return parse.parse_event_log(
+            _rows_for(head, vo.event_log_total),
+            _rows_for(head, oids.SYS_UP_TIME),
+            times,
+            messages,
+            _rows_for(tail, vo.event_log_total),
+            _rows_for(tail, oids.SYS_UP_TIME),
+            time_base=vo.event_log_time,
+            message_base=vo.event_log_message,
+        )
+
     def get_system_info(self) -> DetectedModel:
         """Identify this switch's model via sysDescr (see ``read_system_info``).
 
@@ -364,9 +441,7 @@ class AsyncSnmpReader:
             else []
         )
         # Column-scoped walks -- see SnmpReader.get_poe.
-        status = await w(oids.PETH_PSE_PORT_ADMIN) + await w(
-            oids.PETH_PSE_PORT_DETECT
-        )
+        status = await w(oids.PETH_PSE_PORT_ADMIN) + await w(oids.PETH_PSE_PORT_DETECT)
         return parse.parse_poe(status, power)
 
     async def get_sensors(self) -> list[Sensor]:
@@ -436,6 +511,34 @@ class AsyncSnmpReader:
             port_base=vo.syslog_host_port,
             severity_base=vo.syslog_host_severity,
             status_base=vo.syslog_host_status,
+        )
+
+    async def get_port_name(self, port: int) -> str:
+        """Async twin of ``SnmpReader.get_port_name`` -- see there."""
+        names = await self.client.walk(oids.IF_NAME)
+        return parse.parse_port_name(names, await self.client.walk(oids.IF_TYPE), port)
+
+    async def get_event_log(self) -> EventLog:
+        """Async twin of ``SnmpReader.get_event_log`` -- see there."""
+        _require_event_log(self.model)
+        vo = oids.vendor_oids(self.model)
+        head = await self.client.get([vo.event_log_total, oids.SYS_UP_TIME])
+        times = await self.client.walk(
+            vo.event_log_time, max_repetitions=_EVENT_LOG_MAX_REPETITIONS
+        )
+        messages = await self.client.walk(
+            vo.event_log_message, max_repetitions=_EVENT_LOG_MAX_REPETITIONS
+        )
+        tail = await self.client.get([vo.event_log_total, oids.SYS_UP_TIME])
+        return parse.parse_event_log(
+            _rows_for(head, vo.event_log_total),
+            _rows_for(head, oids.SYS_UP_TIME),
+            times,
+            messages,
+            _rows_for(tail, vo.event_log_total),
+            _rows_for(tail, oids.SYS_UP_TIME),
+            time_base=vo.event_log_time,
+            message_base=vo.event_log_message,
         )
 
     async def get_hostname(self) -> str:

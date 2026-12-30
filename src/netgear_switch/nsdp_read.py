@@ -22,6 +22,7 @@ from .registry import Backend
 
 if TYPE_CHECKING:
     from .models import (
+        EventLog,
         LLDPNeighbor,
         MacEntry,
         PoEStatus,
@@ -305,6 +306,17 @@ class NsdpReader:
             "remote-logging configuration"
         )
 
+    def get_event_log(self) -> EventLog:
+        """This backend does not serve the switch's own event log.
+
+        Refused by name rather than returned empty: an empty answer here
+        would be indistinguishable from a switch that has logged nothing.
+        """
+        raise UnsupportedCapabilityError(
+            f"model {self.model.key!r}: this backend does not expose "
+            "the switch's own event log"
+        )
+
 
 class AsyncNsdpReader:
     """Asynchronous NSDP read facade (mirror of NsdpReader)."""
@@ -390,4 +402,15 @@ class AsyncNsdpReader:
         raise UnsupportedCapabilityError(
             f"model {self.model.key!r}: this backend does not expose "
             "remote-logging configuration"
+        )
+
+    async def get_event_log(self) -> EventLog:
+        """This backend does not serve the switch's own event log.
+
+        Refused by name rather than returned empty: an empty answer here
+        would be indistinguishable from a switch that has logged nothing.
+        """
+        raise UnsupportedCapabilityError(
+            f"model {self.model.key!r}: this backend does not expose "
+            "the switch's own event log"
         )

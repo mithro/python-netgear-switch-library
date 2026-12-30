@@ -29,6 +29,7 @@ from .registry import MODELS
 if TYPE_CHECKING:
     from .models import (
         DetectedModel,
+        EventLog,
         LLDPNeighbor,
         MacEntry,
         MgmtIpConfig,
@@ -138,6 +139,17 @@ class CliReader:
         return parse.parse_syslog(
             self.session.run(self._spec.logging_cmd),
             self.session.run(self._spec.logging_hosts_cmd),
+        )
+
+    def get_event_log(self) -> EventLog:
+        """This backend does not serve the switch's own event log.
+
+        Refused by name rather than returned empty: an empty answer here
+        would be indistinguishable from a switch that has logged nothing.
+        """
+        raise UnsupportedCapabilityError(
+            f"model {self.model.key!r}: this backend does not expose "
+            "the switch's own event log"
         )
 
     def get_hostname(self) -> str:
