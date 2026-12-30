@@ -72,6 +72,7 @@ from .http_read import (
     _membership_form,
     _membership_page_name,
     _parse_poe,
+    _parse_pvids,
     _parse_vlan_ids,
     _require_csrf_hash,
     fastpath_membership_paths,
@@ -309,6 +310,58 @@ def _require_csrf_dialect(spec: HttpModelSpec, model_key: str, op: str) -> None:
         )
 
 
+#: What is still missing before HTTP ``set_pvid`` can be written for a FASTPATH
+#: model. A missing implementation, not a device limit: each has the page.
+#:
+#: The GSM pages keep the list of columns that APPLY sends in a script of their
+#: own, and the gsm7252ps PoE page refused an apply with a column too many. The
+#: M4300 pages carry it inline.
+FASTPATH_PVID_WRITE_MISSING: Mapping[str, str] = MappingProxyType(
+    {
+        "gsm7252ps": "its /scripts/_xe_portPvidConfiguration.js",
+        "gsm7228ps": "its /scripts/_xe_portPvidConfiguration.js",
+        "m4300-16x": (
+            "the served HTML of its /v1/portPvidConfiguration.html, and its "
+            "NetGearAppJS.js and NetGearGlobalJS.js"
+        ),
+    }
+)
+
+
+def pvid_write_refusal(spec: HttpModelSpec, model_key: str) -> str | None:
+    """Why HTTP ``set_pvid`` is not built for this model, or ``None``.
+
+    Read by the writers and by ``capabilities``, so the two cannot drift apart.
+    """
+    if not _is_fastpath_dialect(spec) or spec.pvid_rows_verified is not None:
+        return None
+    missing = FASTPATH_PVID_WRITE_MISSING.get(model_key, "a capture of its PVID page")
+    return (
+        f"model {model_key!r}: HTTP set_pvid is not implemented. The switch's web UI "
+        f"offers it, but no capture establishes the request it sends; needs {missing}"
+    )
+
+
+def unverified_pvid_write(spec: HttpModelSpec, model_key: str) -> str | None:
+    """Why the facades may not dispatch an implemented ``set_pvid`` yet, or ``None``.
+
+    Read by both facades and by ``capabilities``. ``HttpWriter`` itself does not
+    check it, so that the write can be driven directly for the live run.
+    """
+    if spec.pvid_rows_verified is not False:
+        return None
+    return (
+        f"model {model_key!r}: HTTP set_pvid is UNVERIFIED. It is built from the "
+        "switch's own page and scripts and has only run against the emulator"
+    )
+
+
+def _require_pvid_write(spec: HttpModelSpec, model_key: str) -> None:
+    refusal = pvid_write_refusal(spec, model_key)
+    if refusal is not None:
+        raise UnsupportedCapabilityError(refusal)
+
+
 def _reboot_outcome_unknown(path: str, reply: str) -> HttpUnexpectedPageError:
     """The error for any reply to a reboot: see ``HttpWriter.reboot``."""
     return HttpUnexpectedPageError(
@@ -461,6 +514,13 @@ _XUI_PORT_IFNAME = "v_1_2_1"
 # and RESET.
 _XUI_POE_IFNAME = "v_1_2_1"
 _XUI_POE_ADMIN = "v_1_2_2"
+# portPvidConfiguration.html on the m4300-24x, which declares its columns inline.
+_XUI_PVID_IFNAME = "v_1_2_1"
+_XUI_PVID = "v_1_2_4"
+# ``VlanMemberTag``: hidden, write-only, and empty in the served page. The page's own
+# scripts fill in its default, ``xeData.xeleValue_1_2_40 = "0"``, before they submit.
+_XUI_PVID_MEMBER_TAG = "v_1_2_40"
+_XUI_PVID_APPLY = "v_3_1_2"
 _XUI_POE_RESET = "v_1_2_20"
 _XUI_POE_RESET_VALUE = "Reset"
 # The two buttons' own shed lists, read off the firmware's
@@ -1124,6 +1184,7 @@ class HttpWriter:
 
     def set_pvid(self, port: int, vlan: int, *, force: bool = False) -> None:
         self._guard(port, force)
+        _require_pvid_write(self._spec, self.model.key)
         path = _require_path(self.model.key, self._spec.pvid_path, "port PVIDs")
         self._require_vlan_exists(vlan)
         if _is_xml_api_dialect(self._spec):
@@ -1146,6 +1207,9 @@ class HttpWriter:
         if self._spec.html_dialect is HtmlDialect.GS110EMX:
             self._set_gs110emx_pvid(path, port, vlan)
             return
+        if _is_fastpath_dialect(self._spec):
+            self._set_fastpath_pvid(path, port, vlan)
+            return
         page = self.session.get_page(path)
         write = SentWrite(f"PVID of port {port} -> {vlan}")
         with write.step():
@@ -1158,6 +1222,44 @@ class HttpWriter:
             raise WriteVerificationError(
                 f"PVID for port {port} did not read back as {vlan}",
                 before=None,
+                after=after.get(port),
+            )
+
+    def _set_fastpath_pvid(self, path: str, port: int, vlan: int) -> None:
+        """Set one port's PVID through the M4300-24X's ``portPvidConfiguration.html``.
+
+        **UNVERIFIED: never run on a real switch.** The request is what the page
+        captured from 10.1.5.13 (firmware 12.0.13.8) sends when the switch's own
+        scripts run it in a browser; ``fixtures/http/
+        m4300_24x_pvid_submitted_form.json`` holds that, and what the stand-ins for
+        the scripts that are not captured assume. How the switch answers is not
+        known, so a refusal is expected in ``err_msg``, as from its other pages.
+
+        The port's VLAN lists go back as the page showed them. Over the CLI, the PVID
+        of a port in access mode is accepted and does nothing; if that is so here,
+        this raises ``WriteVerificationError``.
+        """
+        page = parse.parse_xui_list_page(self.session.get_page(path), page=path)
+        row = _find_xui_row(page, port, _XUI_PVID_IFNAME, f"{self.model.key!r} PVID")
+        before = row.field(_XUI_PVID)
+        write = SentWrite(f"PVID of port {port} -> {vlan}", before)
+        with write.step():
+            applied = self.session.post_form(
+                page.action,
+                forms.xui_row_apply_form(
+                    page,
+                    row,
+                    {_XUI_PVID: str(vlan), _XUI_PVID_MEMBER_TAG: "0"},
+                    button=_XUI_PVID_APPLY,
+                ),
+            )
+            _raise_on_fastpath_err_flag(applied, f"PVID of port {port} -> {vlan}")
+        with write.read_back():
+            after = dict(_parse_pvids(self._spec, self.session.get_page(path)))
+        if after.get(port) != vlan:
+            raise WriteVerificationError(
+                f"PVID for port {port} did not read back as {vlan} on {path}",
+                before=before,
                 after=after.get(port),
             )
 
@@ -2363,6 +2465,7 @@ class AsyncHttpWriter:
 
     async def set_pvid(self, port: int, vlan: int, *, force: bool = False) -> None:
         self._guard(port, force)
+        _require_pvid_write(self._spec, self.model.key)
         path = _require_path(self.model.key, self._spec.pvid_path, "port PVIDs")
         await self._require_vlan_exists(vlan)
         if _is_xml_api_dialect(self._spec):
@@ -2385,6 +2488,9 @@ class AsyncHttpWriter:
         if self._spec.html_dialect is HtmlDialect.GS110EMX:
             await self._set_gs110emx_pvid(path, port, vlan)
             return
+        if _is_fastpath_dialect(self._spec):
+            await self._set_fastpath_pvid(path, port, vlan)
+            return
         page = await self.session.get_page(path)
         write = SentWrite(f"PVID of port {port} -> {vlan}")
         with write.step():
@@ -2397,6 +2503,32 @@ class AsyncHttpWriter:
             raise WriteVerificationError(
                 f"PVID for port {port} did not read back as {vlan}",
                 before=None,
+                after=after.get(port),
+            )
+
+    async def _set_fastpath_pvid(self, path: str, port: int, vlan: int) -> None:
+        """Async twin of ``HttpWriter._set_fastpath_pvid`` (see its docs)."""
+        page = parse.parse_xui_list_page(await self.session.get_page(path), page=path)
+        row = _find_xui_row(page, port, _XUI_PVID_IFNAME, f"{self.model.key!r} PVID")
+        before = row.field(_XUI_PVID)
+        write = SentWrite(f"PVID of port {port} -> {vlan}", before)
+        with write.step():
+            applied = await self.session.post_form(
+                page.action,
+                forms.xui_row_apply_form(
+                    page,
+                    row,
+                    {_XUI_PVID: str(vlan), _XUI_PVID_MEMBER_TAG: "0"},
+                    button=_XUI_PVID_APPLY,
+                ),
+            )
+            _raise_on_fastpath_err_flag(applied, f"PVID of port {port} -> {vlan}")
+        with write.read_back():
+            after = dict(_parse_pvids(self._spec, await self.session.get_page(path)))
+        if after.get(port) != vlan:
+            raise WriteVerificationError(
+                f"PVID for port {port} did not read back as {vlan} on {path}",
+                before=before,
                 after=after.get(port),
             )
 

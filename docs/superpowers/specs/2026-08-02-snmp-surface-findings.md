@@ -548,3 +548,30 @@ addition next to `_xui_poe_admin`, the `_CSRF_HTTP_WRITES` entry comes out of
 `capabilities.py`, and the xfail in `test_write_outcomes.py` should flip to
 passing — at which point HTTP VLAN creation works on all four FASTPATH models
 and the support table can say so truthfully.
+
+## DEFECT: HTTP `set_pvid` could not work on the FASTPATH models (2026-12-30)
+
+The table called it supported on `gsm7252ps`, `gsm7228ps`, `m4300-24x` and
+`m4300-16x`, but nothing was ever sent. The writer read the VLAN list as a Plus page
+and failed there; past that, it needs the `hash` token, which these pages do not have.
+Nothing caught it because the capability test counts any error but a refusal as
+support. `tests/virtual/test_write_outcomes.py` now runs every supported write and
+looks at the state afterwards.
+
+What the captures say about the request (`portPvidConfiguration.html`):
+
+| Model | Verdict | Why |
+|---|---|---|
+| m4300-24x | Built, UNVERIFIED | The page (10.1.5.13, 12.0.13.8) carries its column metadata inline. Its scripts, run in a browser, send one row with `v_1_2_4` = the PVID, `v_1_2_40` = `0`, everything else as shown, and `v_3_1_2`. `tests/browser_pvid_form.py` records it in `m4300_24x_pvid_submitted_form.json` |
+| gsm7252ps, gsm7228ps | Not established | The metadata is in `/scripts/_xe_portPvidConfiguration.js`, which is not captured. It says which columns APPLY sends; the GSM7252PS PoE page refused an apply with one too many |
+| m4300-16x | Not established | Neither its page nor its scripts are captured. It runs another firmware |
+
+Not known on the M4300-24X, for the live run to settle:
+
+- What the page answers, both when it accepts and when it refuses. The emulator's
+  answers are assumed.
+- What it does for a port in access mode, where the CLI's `vlan pvid` is accepted and
+  does nothing. The emulator does the same.
+- The scripts that are not captured (`xui_types`, `xui_error`, `_xeobj_validate`,
+  `_xeobj_buttonStyles`, `xui_enhancements` and others) are assumed to change no field.
+  jQuery 3.5.1 stood in for 1.12.4.

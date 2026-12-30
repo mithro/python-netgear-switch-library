@@ -75,7 +75,8 @@ class Support(enum.Enum):
     UNSUPPORTED = "unsupported"
     #: Implemented, but gated off because the backend's per-model spec is not
     #: yet cross-verified against live hardware (``HttpModelSpec.reads_verified``
-    #: / ``CliModelSpec.reads_verified`` / ``writes_verified``). The facade
+    #: / ``pvid_rows_verified`` / ``CliModelSpec.reads_verified`` /
+    #: ``writes_verified``). The facade
     #: refuses to dispatch rather than return output nobody has checked.
     UNVERIFIED = "unverified"
 
@@ -302,12 +303,9 @@ WRITE_OPERATIONS: tuple[Operation, ...] = (
         #       action="/switch_info.cgi">  switch_name, dhcpMode, ip_address,
         #       subnet_mask, gateway_address, hash
         #
-        # It is still NOT offered, for a different and better reason: that one
-        # form submits the host name TOGETHER with the management IP, so a
-        # rename must read-modify-write every other field back verbatim, and a
-        # mistake strands the switch on an address nobody can reach. Both units
-        # are powered off, so it cannot be proven -- and this is the one write
-        # where shipping unproven is not acceptable. See task #67.
+        # The gs110emx has it over HTTP since 2026-08-05, sync and async: a
+        # read-modify-write that sends the management address back unchanged, see
+        # ``HttpWriter._set_gs110emx_hostname``. The gs105pe has not.
         backends=frozenset({Backend.SNMP, Backend.NSDP, Backend.HTTP}) | _CLI_BACKENDS,
     ),
     Operation(
@@ -632,7 +630,12 @@ def _http_path_for(spec: HttpModelSpec, op: Operation) -> str | None:
 
 
 def _http_support(model: SwitchModel, op: Operation) -> tuple[Support, str]:
-    from .http_write import CERT_UPLOAD_KNOWN_UNIMPLEMENTED, _is_xml_api_dialect
+    from .http_write import (
+        CERT_UPLOAD_KNOWN_UNIMPLEMENTED,
+        _is_xml_api_dialect,
+        pvid_write_refusal,
+        unverified_pvid_write,
+    )
     from .protocols.http.endpoints import dialect_has_csrf_hash, http_spec
 
     spec = http_spec(model)
@@ -671,6 +674,13 @@ def _http_support(model: SwitchModel, op: Operation) -> tuple[Support, str]:
             f"model {model.key!r} web UI carries no CSRF 'hash' token, which "
             f"the HTTP {op.name} writer requires",
         )
+    if op.name == "set_pvid":
+        refusal = pvid_write_refusal(spec, model.key)
+        if refusal is not None:
+            return Support.UNSUPPORTED, refusal
+        gate = unverified_pvid_write(spec, model.key)
+        if gate is not None:
+            return Support.UNVERIFIED, gate
     path = _http_path_for(spec, op)
     if path is None:
         return (

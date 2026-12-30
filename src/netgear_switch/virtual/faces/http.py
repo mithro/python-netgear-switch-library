@@ -82,11 +82,11 @@ _XUI_WRITE_PATH_FIELDS = (
 
 def _xui_write_paths(spec: HttpModelSpec) -> dict[str, str]:
     """``{"<page>.html/a1": "<page>.html"}`` for every XUI write page."""
-    return {
-        f"{value}/a1": value
-        for name in _XUI_WRITE_PATH_FIELDS
-        if (value := getattr(spec, name)) is not None
-    }
+    paths = [getattr(spec, name) for name in _XUI_WRITE_PATH_FIELDS]
+    if spec.pvid_rows_verified is not None:
+        # Only where a capture settles what the page sends; 404 for the others.
+        paths.append(spec.pvid_path)
+    return {f"{path}/a1": path for path in paths if path is not None}
 
 
 def _known_paths(spec: HttpModelSpec) -> set[str]:
@@ -522,6 +522,9 @@ class VirtualHttpFace:
                 return None
             err = web_fastpath_xui.apply_syslog_rows(self.state, form)
             return web_fastpath_xui.render_syslog(self.state, page_path, err_msg=err)
+        if page_path == self.spec.pvid_path and path in writes:
+            err = web_m4300.apply_pvids(self.state, form)
+            return web_m4300.render_pvids(self.state, err_msg=err)
         if page_path not in (
             self.spec.port_config_path,
             self.spec.poe_config_path,

@@ -20,12 +20,11 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
-from netgear_switch.capabilities import WRITE_OPERATIONS, support
+from netgear_switch.capabilities import WRITE_OPERATIONS, Support, support
 from netgear_switch.cli_write import CliWriter, deploy_certificate_scp
 from netgear_switch.errors import (
     CliCommandError,
     HttpError,
-    HttpUnexpectedPageError,
     WriteVerificationError,
 )
 from netgear_switch.http_write import AsyncHttpWriter, HttpWriter
@@ -82,26 +81,6 @@ _NO_REPLY: dict[str, Exception] = {
     "snmp": SnmpNoReplyError("no answer came"),
     "nsdp": NsdpNoReplyError("no answer came"),
     "cli": CliTimeoutError("no answer came"),
-}
-
-#: Built for the sync writer only. The async one refuses each by name.
-_SYNC_ONLY = {
-    ("http", "set_hostname"),
-    ("http", "remove_syslog_collector"),
-    ("nsdp", "set_hostname"),
-}
-
-#: Writes that the capability table calls supported, but that fail before anything
-#: is sent: there is no write here to lose sight of. They are defects of their own.
-#: The FASTPATH pages have no such PVID form as the Plus page, and the async writer
-#: takes the GS110EMX's port page for a FASTPATH one.
-_NEVER_SENT = {
-    *(
-        ("http", key, "set_pvid", use_async)
-        for key in ("gsm7252ps", "gsm7228ps", "m4300-24x", "m4300-16x")
-        for use_async in (False, True)
-    ),
-    ("http", "gs110emx", "set_port_enabled", True),
 }
 
 #: Writes with nothing to read back: a PoE reset or a certificate shows on no page
@@ -184,7 +163,9 @@ _CASES = [
     for op in WRITE_OPERATIONS
     if op.name in _CALLS
     and any(
-        b in get_model(model).backends and support(model, b, op).supported
+        b in get_model(model).backends
+        # What has yet to run on a switch is refused by the facades, not the writers.
+        and support(model, b, op).support is not Support.UNSUPPORTED
         for b in backends
     )
     and not (family == "cli" and op.name == "upload_certificate")
@@ -342,8 +323,6 @@ _cases = pytest.mark.parametrize(
         pytest.param(*case, use_async, id="-".join((*case, "async" * use_async)))
         for case in _CASES
         for use_async in range(len(_WRITERS[case[0]]))
-        if not (use_async and (case[0], case[2]) in _SYNC_ONLY)
-        and (*case, bool(use_async)) not in _NEVER_SENT
     ],
 )
 
@@ -432,17 +411,6 @@ def test_a_write_that_was_refused_is_not_called_sent(
         assert "sent, and not undone: " in text
         for name in names:
             assert name in text
-
-
-@pytest.mark.parametrize("case", sorted(_NEVER_SENT))
-def test_a_write_that_fails_before_it_is_sent(
-    case: tuple[str, str, str, bool],
-) -> None:
-    """If this fails, the write works now: take it out of ``_NEVER_SENT``."""
-    sent: list[_Link] = []
-    with pytest.raises(HttpUnexpectedPageError):
-        _drive(*case, watch=sent.append)
-    assert sent[0].writes == 0
 
 
 def test_every_public_method_of_every_writer_is_driven() -> None:

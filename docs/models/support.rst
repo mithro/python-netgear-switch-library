@@ -105,19 +105,26 @@ restating them. A refusal falls into one of three kinds:
     without complaint. So VLAN creation on that model is an HTTP operation, and
     the refusal names the backend that does work.
 
-What is *not* on this list is "not implemented yet". A backend that could serve
-an operation but does not is a bug in this library, and is fixed rather than
-documented.
+**Not implemented: a capture is missing.**
+    The web UI offers it, but nothing captured from the switch settles what the
+    request has to be, and this library does not guess one. HTTP ``set_pvid`` on the
+    GSM7252PS, S3300 and M4300-16X is refused for this reason, and the refusal names
+    the page or script that is needed.
 
 Verification status
 -------------------
 
-Two flags gate dispatch, and both appear in these tables as ``?``:
+These flags gate dispatch, and each appears in these tables as ``?``:
 
 ``HttpModelSpec.reads_verified``
     Set once that model's web-UI reads have been cross-verified against live
     hardware. While ``False``, the facade refuses HTTP for both reads and
     writes: unchecked output is worse than no output.
+
+``HttpModelSpec.pvid_rows_verified``
+    The same for ``set_pvid`` through a FASTPATH web UI. It is ``False`` on the
+    M4300-24X: the write is built from the switch's own page and scripts, and has
+    only run against the emulator.
 
 ``CliModelSpec.reads_verified`` / ``writes_verified``
     The same for the FASTPATH CLI. ``writes_verified`` requires
@@ -125,6 +132,6 @@ Two flags gate dispatch, and both appear in these tables as ``?``:
     by reading back, so a model whose CLI reads are not trusted cannot honestly
     verify a CLI write either.
 
-At the time this page was generated no registered model is gated off by either
-flag; the mechanism is documented because it is what keeps an unverified backend
-from quietly becoming a source of truth.
+No registered model has a whole backend gated off. The mechanism is documented
+because it is what keeps an unverified backend from quietly becoming a source of
+truth.
