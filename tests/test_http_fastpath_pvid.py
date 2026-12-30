@@ -64,6 +64,11 @@ class _Case:
     def captured(self) -> str:
         return (_FIXTURES / self.pvid_page).read_text("latin-1")
 
+    def ifname(self, port: int) -> str:
+        """The switch's own name for ``port``, from the captured page."""
+        unit, _, count = self.row.split(".")
+        return _cells(self.captured())[f"{unit}.{port - 1}.{count}", "1_2_1"]
+
     def let_the_pvid_count(self, state: VirtualSwitchState) -> None:
         if self.key == "m4300-24x":  # seeded in access mode; the others are not
             state.switchport_mode[self.port] = _GENERAL
@@ -254,6 +259,173 @@ def test_a_pvid_that_does_nothing_is_reported(case: _Case, use_async: bool) -> N
         pytest.raises(WriteVerificationError, match=rf"port {case.port}.*{case.vlan}"),
     ):
         _set_pvid(mock, case.port, case.vlan, use_async)
+
+
+def _also(
+    monkeypatch: pytest.MonkeyPatch, case: _Case, cells: dict[tuple[int, str], str]
+) -> None:
+    """Once a PVID is applied, the page shows ``cells`` as well: port, column, text."""
+    apply_pvids, pvid_cells = case.fake.apply_pvids, case.fake._pvid_cells
+    applied = []
+
+    def apply(state: VirtualSwitchState, form: dict[str, str]) -> str:
+        err: str = apply_pvids(state, form)
+        applied.append(form)
+        return err
+
+    def shown(state: VirtualSwitchState, port: int) -> list[tuple[str, ...]]:
+        row = pvid_cells(state, port)
+        assert all(c in {cell[0] for cell in row} for p, c in cells if p == port)
+        if not applied:
+            return list(row)
+        return [(c[0], cells.get((port, c[0]), c[1]), *c[2:]) for c in row]
+
+    monkeypatch.setattr(case.fake, "apply_pvids", apply)
+    monkeypatch.setattr(case.fake, "_pvid_cells", shown)
+
+
+@_built
+@_both
+def test_another_ports_pvid_must_not_change(
+    case: _Case, use_async: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    apply_pvids, pvids = case.fake.apply_pvids, _SEEDS[case.key]().pvids
+    other = next(p for p in pvids if p != case.port and pvids[p] != case.vlan)
+
+    def apply(state: VirtualSwitchState, form: dict[str, str]) -> str:
+        err: str = apply_pvids(state, form)
+        state.pvids[other] = case.vlan
+        return err
+
+    monkeypatch.setattr(case.fake, "apply_pvids", apply)
+    with case.switch() as mock:
+        name = case.ifname(other)
+        with pytest.raises(WriteVerificationError, match=f"{name} PVID went from"):
+            _set_pvid(mock, case.port, case.vlan, use_async)
+
+
+@_with_lists
+@_both
+@pytest.mark.parametrize("off", [0, 1], ids=["this port", "another port"])
+def test_vlan_membership_must_not_change(
+    case: _Case, use_async: bool, off: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    apply_pvids, port = case.fake.apply_pvids, case.port + off
+
+    def apply(state: VirtualSwitchState, form: dict[str, str]) -> str:
+        err: str = apply_pvids(state, form)
+        vlan = next(v for v in state.vlans.values() if port not in v.member)
+        vlan.member.add(port)
+        return err
+
+    monkeypatch.setattr(case.fake, "apply_pvids", apply)
+    with case.switch() as mock:
+        name = case.ifname(port)
+        with pytest.raises(WriteVerificationError) as raised:
+            _set_pvid(mock, case.port, case.vlan, use_async)
+    assert f"PVID for port {case.port} is {case.vlan}, but" in str(raised.value)
+    for label in ("VLAN Member", "VLAN Tag", "Tagged VLANs"):
+        assert f"{name} {label} went from" in str(raised.value)
+
+
+@_built
+@_both
+@pytest.mark.parametrize(
+    ("column", "text", "label"),
+    [
+        ("1_2_5", "VLAN Only", "Acceptable Frame Types"),
+        ("1_2_6", "Other", "Ingress Filtering"),
+        ("1_2_8", "7", "Port Priority"),
+    ],
+)
+def test_a_ports_other_settings_must_not_change(
+    case: _Case,
+    use_async: bool,
+    column: str,
+    text: str,
+    label: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _also(monkeypatch, case, {(case.port, column): text})
+    with (
+        case.switch() as mock,
+        pytest.raises(WriteVerificationError, match=f"{label} went .* to '{text}'"),
+    ):
+        _set_pvid(mock, case.port, case.vlan, use_async)
+
+
+@_built
+@_both
+def test_a_row_must_not_disappear(
+    case: _Case, use_async: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    apply_pvids = case.fake.apply_pvids
+
+    def apply(state: VirtualSwitchState, form: dict[str, str]) -> str:
+        err: str = apply_pvids(state, form)
+        del state.pvids[case.port + 1]
+        return err
+
+    monkeypatch.setattr(case.fake, "apply_pvids", apply)
+    with (
+        case.switch() as mock,
+        pytest.raises(WriteVerificationError, match="'shown' to None"),
+    ):
+        _set_pvid(mock, case.port, case.vlan, use_async)
+
+
+@_built
+@_both
+def test_what_changes_by_itself_does_not_fail_a_good_write(
+    case: _Case, use_async: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ASSUMED to: a link or LAG that comes up, and VLANs that GVRP adds."""
+    here, other = case.port, case.port + 1
+    cells = {(other, "1_2_10"): "Other", (here, "1_2_10"): "Other"}
+    if case.key == "gsm7252ps":
+        cells |= {(other, "1_2_9"): "0", (here, "1_2_9"): "0"}
+    else:
+        vlans = _SEEDS[case.key]().vlans
+        members = [str(v) for v in sorted(vlans) if other in vlans[v].member]
+        cells[other, "1_2_41"] = ",".join([*members, "4000"])
+        cells[other, "1_2_14"] = "4000"
+    _also(monkeypatch, case, cells)
+    with case.switch() as mock:
+        _set_pvid(mock, case.port, case.vlan, use_async)
+        assert mock.state.pvids[case.port] == case.vlan
+
+
+@_both
+def test_a_current_pvid_that_is_neither_fails(
+    use_async: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = _CASES[0]
+    _also(monkeypatch, case, {(case.port + 1, "1_2_9"): "4000"})
+    with (
+        case.switch() as mock,
+        pytest.raises(WriteVerificationError, match="Current PVID went"),
+    ):
+        _set_pvid(mock, case.port, case.vlan, use_async)
+
+
+@_both
+def test_a_lag_ports_pvid_passes_though_it_is_not_in_effect(
+    use_async: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ports 50 and 51 of 10.1.5.22 (gsm7252ps, 10.0.0.53) show Current PVID 0."""
+    case, port = _CASES[0], 50
+    pvid_cells = case.fake._pvid_cells
+
+    def shown(state: VirtualSwitchState, of: int) -> list[tuple[str, str]]:
+        return [
+            (c, "0" if of == port and c == "1_2_9" else text)
+            for c, text in pvid_cells(state, of)
+        ]
+
+    monkeypatch.setattr(case.fake, "_pvid_cells", shown)
+    with case.switch() as mock:
+        _set_pvid(mock, port, case.vlan, use_async)
+        assert mock.state.pvids[port] == case.vlan
 
 
 @_built

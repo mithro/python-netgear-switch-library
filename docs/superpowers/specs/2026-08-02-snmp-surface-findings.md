@@ -801,7 +801,19 @@ differences:
   it empty and its scripts make it `0`.
 - The S3300 and M4300-24X rows hold the port's VLAN lists, `v_1_2_41` and `v_1_2_42`.
   Where one says "Exceeded data limit to display", the scripts send neither.
-- The GSM7252PS row has a Current PVID, `v_1_2_9`, which is sent back unchanged. On 10.1.5.22 it is 0 on ports 50 and 51, which are in a LAG.
+- The GSM7252PS row has a Current PVID, `v_1_2_9`, which is sent back
+  unchanged. On 10.1.5.22 it is 0 on ports 50 and 51, which are in a LAG. `set_pvid`
+  checks only the Configured PVID, so on a port in a LAG it may succeed and have no
+  effect.
+
+The request sends back the port's other settings, so `set_pvid` compares every row of
+the page with what it was. Anything else that changed is a `WriteVerificationError`
+naming the port and column. These may differ, because they are ASSUMED to change by
+themselves when a link or LAG comes up or GVRP adds a VLAN; none was seen to:
+
+- Current Ingress Filtering (`v_1_2_10`) and Dynamic VLANs (`v_1_2_14`).
+- Current PVID, to 0 or to the port's Configured PVID.
+- In the VLAN lists, a VLAN that Dynamic VLANs names before or after.
 
 NETGEAR's scripts are not in this repository. Of the two that were missing,
 `/scripts/_xe_portPvidConfiguration.js`, the SHA-256 is

@@ -78,7 +78,6 @@ from .http_read import (
     _membership_form,
     _membership_page_name,
     _parse_poe,
-    _parse_pvids,
     _parse_vlan_ids,
     _require_csrf_hash,
     fastpath_membership_paths,
@@ -585,6 +584,25 @@ _XUI_PVID_MEMBER_TAG = "v_1_2_40"
 _XUI_PVID_LISTS = ("v_1_2_41", "v_1_2_42")
 _XUI_LIST_TOO_LONG = "Exceeded data limit to display"
 _XUI_PVID_APPLY = "v_3_1_2"
+# Current PVID, on the gsm7252ps only: what is in effect, 0 on a port in a LAG.
+_XUI_PVID_CURRENT = "v_1_2_9"
+_XUI_PVID_CURRENT_FILTERING = "v_1_2_10"
+_XUI_PVID_DYNAMIC = "v_1_2_14"
+_XUI_PVID_LABELS = {
+    _XUI_PVID_IFNAME: "Interface",
+    _XUI_PVID: "PVID",
+    "v_1_2_5": "Acceptable Frame Types",
+    "v_1_2_6": "Ingress Filtering",
+    "v_1_2_8": "Port Priority",
+    _XUI_PVID_CURRENT: "Current PVID",
+    _XUI_PVID_CURRENT_FILTERING: "Current Ingress Filtering",
+    "v_1_2_11": "Untagged VLANs",
+    "v_1_2_12": "Tagged VLANs",
+    "v_1_2_13": "Forbidden VLANs",
+    _XUI_PVID_DYNAMIC: "Dynamic VLANs",
+    "v_1_2_41": "VLAN Member",
+    "v_1_2_42": "VLAN Tag",
+}
 _XUI_POE_RESET = "v_1_2_20"
 _XUI_POE_RESET_VALUE = "Reset"
 # The two buttons' own shed lists, read off the firmware's
@@ -646,6 +664,102 @@ def _pvid_omits(row: XuiRow) -> tuple[str, ...]:
     """The columns of ``row`` that its page would not send back with a new PVID."""
     too_long = any(row.field(c) == _XUI_LIST_TOO_LONG for c in _XUI_PVID_LISTS)
     return _XUI_PVID_LISTS if too_long else ()
+
+
+def _vlan_ids(shown: str | None) -> frozenset[int] | None:
+    """The VLANs of a cell like ``1,4-7``, or ``None`` if it is not such a list."""
+    if shown is None:
+        return None
+    if shown == "None":
+        return frozenset()
+    if not re.fullmatch(r"\d{1,4}(-\d{1,4})?(,\d{1,4}(-\d{1,4})?)*", shown):
+        return None
+    ids: set[int] = set()
+    for part in shown.split(","):
+        first, _, last = part.partition("-")
+        ids.update(range(int(first), int(last or first) + 1))
+    return frozenset(ids)
+
+
+def _pvid_cell_is_fine(before: XuiRow, after: XuiRow, column: str) -> bool:
+    """Whether ``column`` of a port's PVID row is unchanged, or changes by itself.
+
+    ASSUMED, from what the columns are: none was seen to change. Links and LAGs come
+    and go during a write, and GVRP adds and removes VLANs, so these may differ:
+
+    * Current Ingress Filtering and Dynamic VLANs, which show only what is in effect.
+    * Current PVID, but only to 0, as on a port in a LAG, or to the port's PVID.
+    * A VLAN in a VLAN list that Dynamic VLANs names before or after.
+
+    ``VlanMemberTag`` is write-only and shows nothing.
+    """
+    old, new = before.field(column), after.field(column)
+    if old == new or column in (
+        _XUI_PVID_CURRENT_FILTERING,
+        _XUI_PVID_DYNAMIC,
+        _XUI_PVID_MEMBER_TAG,
+    ):
+        return old is not None and new is not None
+    if column == _XUI_PVID_CURRENT:
+        return new in ("0", after.field(_XUI_PVID))
+    if column in ("v_1_2_11", "v_1_2_12", *_XUI_PVID_LISTS):
+        was, now = _vlan_ids(old), _vlan_ids(new)
+        if was is not None and now is not None:
+            dynamic: frozenset[int] = frozenset()
+            for row in (before, after):
+                dynamic |= _vlan_ids(row.field(_XUI_PVID_DYNAMIC)) or frozenset()
+            return was ^ now <= dynamic
+    return False
+
+
+def _verify_xui_pvids(
+    before: XuiListPage, after: XuiListPage, target: XuiRow, port: int, vlan: int
+) -> None:
+    """Raise unless ``port`` has PVID ``vlan`` and every other cell is as it was.
+
+    Every row of the page, since the request sends back more of the port than its
+    PVID. See ``_pvid_cell_is_fine`` for the cells that may change by themselves.
+    """
+
+    def by_port(page: XuiListPage) -> dict[str, XuiRow]:
+        return {row.field(_XUI_PVID_IFNAME) or row.prefix: row for row in page.rows}
+
+    rows, now = by_port(before), by_port(after)
+    name = target.field(_XUI_PVID_IFNAME) or target.prefix
+    found = now[name].field(_XUI_PVID) if name in now else None
+    was: dict[str, str | None] = {}
+    got: dict[str, str | None] = {}
+    if found != str(vlan):
+        was[f"{name} PVID"], got[f"{name} PVID"] = target.field(_XUI_PVID), found
+    if len(before.rows) != len(after.rows):
+        was["rows"], got["rows"] = str(len(before.rows)), str(len(after.rows))
+    for other in rows.keys() ^ now.keys():
+        was[other] = "shown" if other in rows else None
+        got[other] = "shown" if other in now else None
+    for other in rows.keys() & now.keys():
+        old, new = rows[other], now[other]
+        columns = {k.removeprefix(old.prefix) for k in old.fields}
+        columns |= {k.removeprefix(new.prefix) for k in new.fields}
+        for column in columns:
+            if (other, column) == (name, _XUI_PVID):
+                continue
+            if not _pvid_cell_is_fine(old, new, column):
+                cell = f"{other} {_XUI_PVID_LABELS.get(column, column)}"
+                was[cell], got[cell] = old.field(column), new.field(column)
+    if not got:
+        return
+    others = "; ".join(
+        f"{cell} went from {was[cell]!r} to {got[cell]!r}"
+        for cell in sorted(got)
+        if cell != f"{name} PVID"
+    )
+    what = f"PVID for port {port} "
+    if found != str(vlan):
+        what += f"did not read back as {vlan} on {before.action}"
+        what += f", and more changed: {others}" if others else ""
+    else:
+        what += f"is {vlan}, but more changed than was asked: {others}"
+    raise WriteVerificationError(what, before=was, after=got)
 
 
 def _find_xui_row(page: XuiListPage, port: int, column: str, what: str) -> XuiRow:
@@ -1518,10 +1632,17 @@ class HttpWriter:
         of a port in access mode is accepted and does nothing on the M4300 and the
         S3300; if that is so here, this raises ``WriteVerificationError``. The
         GSM7252PS has no switchport modes.
+
+        The whole page is then compared with what it was, and anything else that
+        changed is a ``WriteVerificationError`` too, unless it may change by itself
+        (``_pvid_cell_is_fine``).
+
+        On the GSM7252PS only the Configured PVID is checked. The page's Current
+        PVID, the one in effect, was 0 on both LAG ports of 10.1.5.22, so on a port
+        in a LAG this may succeed and have no effect. It does not say when that is so.
         """
         page = parse.parse_xui_list_page(self.session.get_page(path), page=path)
         row = _find_xui_row(page, port, _XUI_PVID_IFNAME, f"{self.model.key!r} PVID")
-        before = row.field(_XUI_PVID)
         body = forms.xui_row_apply_form(
             page,
             row,
@@ -1529,18 +1650,13 @@ class HttpWriter:
             button=_XUI_PVID_APPLY,
             omit=_pvid_omits(row),
         )
-        write = SentWrite(f"PVID of port {port} -> {vlan}", before)
+        write = SentWrite(f"PVID of port {port} -> {vlan}", row.field(_XUI_PVID))
         with write.step():
             applied = self.session.post_form(page.action, body)
             _raise_on_fastpath_err_flag(applied, f"PVID of port {port} -> {vlan}")
         with write.read_back():
-            after = dict(_parse_pvids(self._spec, self.session.get_page(path)))
-        if after.get(port) != vlan:
-            raise WriteVerificationError(
-                f"PVID for port {port} did not read back as {vlan} on {path}",
-                before=before,
-                after=after.get(port),
-            )
+            after = parse.parse_xui_list_page(self.session.get_page(path), page=path)
+        _verify_xui_pvids(page, after, row, port, vlan)
 
     def _set_gs110emx_pvid(self, path: str, port: int, vlan: int) -> None:
         """Set one port's PVID on the GS110EMX's ``vlan_pvidsetting.html``.
@@ -2923,7 +3039,6 @@ class AsyncHttpWriter:
         """Async twin of ``HttpWriter._set_fastpath_pvid`` (see its docs)."""
         page = parse.parse_xui_list_page(await self.session.get_page(path), page=path)
         row = _find_xui_row(page, port, _XUI_PVID_IFNAME, f"{self.model.key!r} PVID")
-        before = row.field(_XUI_PVID)
         body = forms.xui_row_apply_form(
             page,
             row,
@@ -2931,18 +3046,15 @@ class AsyncHttpWriter:
             button=_XUI_PVID_APPLY,
             omit=_pvid_omits(row),
         )
-        write = SentWrite(f"PVID of port {port} -> {vlan}", before)
+        write = SentWrite(f"PVID of port {port} -> {vlan}", row.field(_XUI_PVID))
         with write.step():
             applied = await self.session.post_form(page.action, body)
             _raise_on_fastpath_err_flag(applied, f"PVID of port {port} -> {vlan}")
         with write.read_back():
-            after = dict(_parse_pvids(self._spec, await self.session.get_page(path)))
-        if after.get(port) != vlan:
-            raise WriteVerificationError(
-                f"PVID for port {port} did not read back as {vlan} on {path}",
-                before=before,
-                after=after.get(port),
+            after = parse.parse_xui_list_page(
+                await self.session.get_page(path), page=path
             )
+        _verify_xui_pvids(page, after, row, port, vlan)
 
     async def _set_gs110emx_pvid(self, path: str, port: int, vlan: int) -> None:
         """Async twin of ``HttpWriter._set_gs110emx_pvid`` (see its docs)."""
