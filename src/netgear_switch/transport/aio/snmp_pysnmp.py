@@ -239,8 +239,11 @@ class PysnmpClient:
         hlapi = _pysnmp_asyncio()
         engine = hlapi.SnmpEngine()
         try:
+            timeout, retries = self.timeout, self.retries
+            if any(vb.once for vb in varbinds):
+                timeout, retries = timeout * (retries + 1), 0
             target = await hlapi.UdpTransportTarget.create(
-                (self.host, self.port), timeout=self.timeout, retries=self.retries
+                (self.host, self.port), timeout=timeout, retries=retries
             )
             objects = [
                 hlapi.ObjectType(hlapi.ObjectIdentity(vb.oid), _to_set_value(hlapi, vb))

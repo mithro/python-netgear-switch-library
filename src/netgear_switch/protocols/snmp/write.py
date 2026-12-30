@@ -9,7 +9,7 @@ trunks and other access ports untouched (design spec §6).
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from ...models import VlanMode
@@ -25,11 +25,16 @@ SET_TYPE_LETTERS: frozenset[str] = frozenset({"i", "u", "s", "x", "a"})
 
 @dataclass(frozen=True)
 class SetVarbind:
-    """One SNMP SET varbind: full numeric OID, value, and net-snmp type letter."""
+    """One SNMP SET varbind: full numeric OID, value, and net-snmp type letter.
+
+    A client sends a SET again if no reply came, so the switch may apply it twice.
+    ``once`` forbids that, for a write that means something else the second time.
+    It then waits as long as it would have for all its attempts."""
 
     oid: str
     value: int | str | bytes
     type_letter: str
+    once: bool = field(default=False, compare=False)
 
     def __post_init__(self) -> None:
         if self.type_letter not in SET_TYPE_LETTERS:
@@ -37,6 +42,13 @@ class SetVarbind:
                 f"unknown SET type letter {self.type_letter!r}; "
                 f"expected one of {sorted(SET_TYPE_LETTERS)}"
             )
+
+
+def row_status(column: str, index: int, value: int) -> SetVarbind:
+    """Create or destroy a table row. Never sent twice: if the reply to
+    ``createAndGo`` is lost, a second one is refused with ``inconsistentValue`` (RFC
+    2579), as if the row had not been created."""
+    return SetVarbind(f"{column}.{index}", value, "i", once=True)
 
 
 def encode_port_bitmap(ports: Iterable[int], width_bytes: int = 8) -> bytes:
