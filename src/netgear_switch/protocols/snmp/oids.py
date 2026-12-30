@@ -89,6 +89,7 @@ DOT1Q_VLAN_STATUS = "1.3.6.1.2.1.17.7.1.4.2.1.6"  # 1 other, 2 permanent, 3 dyna
 DOT1Q_PVID = "1.3.6.1.2.1.17.7.1.4.5.1.1"
 DOT1Q_VLAN_STATIC_ROW_STATUS = "1.3.6.1.2.1.17.7.1.4.3.1.5"  # dot1qVlanStaticRowStatus
 ROW_STATUS_CREATE_AND_GO = 4  # RowStatus createAndGo
+ROW_STATUS_CREATE_AND_WAIT = 5  # RowStatus createAndWait
 ROW_STATUS_DESTROY = 6  # RowStatus destroy
 ROW_STATUS_ACTIVE = 1  # RowStatus active
 ROW_STATUS_NOT_IN_SERVICE = 2  # RowStatus notInService

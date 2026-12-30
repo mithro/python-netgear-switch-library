@@ -22,7 +22,7 @@ import time
 from abc import abstractmethod
 from typing import TYPE_CHECKING, Any, Protocol, TypeVar
 
-from ...errors import CliCommandError
+from ...errors import CliCommandError, reason
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -112,7 +112,8 @@ class CliSession(Protocol):
     def run_scp_copy(self, command: str, scp_password: str) -> str:
         """Issue an interactive ``copy scp://...`` and drive its mid-command
         prompts (host-key TOFU, remote password, ``(y/n)`` overwrite), returning
-        the transcript on success and raising ``CliTransportError`` on failure.
+        the transcript on success. Raises ``CliCommandError`` if the switch
+        reports a failed transfer, ``CliTransportError`` if no answer came.
         Only the FASTPATH cert-deploy path (``cli_write``) uses this; a session
         used purely for reads never calls it."""
         raise NotImplementedError(f"{type(self).__name__} has no run_scp_copy()")
@@ -137,9 +138,14 @@ class CliSession(Protocol):
 class CliTransportError(Exception):
     """A CLI transport failed to connect, authenticate, or read a prompt."""
 
+    #: See ``NetgearSwitchError``: the command may have been sent.
+    outcome_unknown = True
+
 
 class CliConnectError(CliTransportError):
     """No session could be opened, so the command was not sent."""
+
+    outcome_unknown = False
 
 
 class CliTimeoutError(CliTransportError):
@@ -235,12 +241,12 @@ class ShellDriver:
           real FASTPATH prompt)
 
         It returns when the shell prompt reappears after the switch reports the
-        transfer, and raises ``CliTransportError`` if the switch reports a failed
-        transfer or the stream ends without a prompt. GROUNDED in the working
-        certbot-hook ``FastpathScpUpdater._send_copy``; MOCK-TESTED, not
-        live-verified (a real SCP upload is a production write needing a staging
-        SCP server), so it cannot be exercised from CI -- covered by a byte-level
-        fake-shell test, like the rest of ShellDriver.
+        transfer. Raises ``CliCommandError`` if the switch reports a failed transfer,
+        and ``CliTransportError`` if the stream ends without a prompt. GROUNDED in the
+        working certbot-hook ``FastpathScpUpdater._send_copy``; MOCK-TESTED, not
+        live-verified (a real SCP upload is a production write needing a staging SCP
+        server), so it cannot be exercised from CI -- covered by a byte-level fake-shell
+        test, like the rest of ShellDriver.
         """
         self._write_line(command)
         transcript = ""
@@ -253,7 +259,7 @@ class ShellDriver:
                 transcript += text
                 buf += text
             if _SCP_FAILURE_RE.search(buf):
-                raise CliTransportError(
+                raise CliCommandError(
                     f"SCP copy reported a failed transfer: {command!r}"
                 )
             if _SCP_TOFU_RE.search(buf):
@@ -365,7 +371,7 @@ class ShellDriver:
             if isinstance(exc, TimeoutError) and is_question(line):
                 raise CliUnansweredError(command, line) from exc
             kind = TimeoutError if isinstance(exc, TimeoutError) else CliTransportError
-            raise kind(unknown(exc or repr(exc))) from exc
+            raise kind(unknown(reason(exc))) from exc
         raise CliTransportError(unknown("the switch kept sending"))
 
     @staticmethod
@@ -444,7 +450,7 @@ class ShellTransport(CliSession):
             self._failure = self._connect_text
             if not isinstance(exc, Exception):
                 raise
-            raise CliConnectError(f"{self._connect_text}: {exc or repr(exc)}") from exc
+            raise CliConnectError(f"{self._connect_text}: {reason(exc)}") from exc
         finally:
             self._connect_deadline = None
         self._driver = driver
@@ -472,9 +478,7 @@ class ShellTransport(CliSession):
             kind = (
                 CliTimeoutError if isinstance(exc, TimeoutError) else CliTransportError
             )
-            raise kind(
-                f"no complete answer to {command!r}: {exc or repr(exc)}"
-            ) from exc
+            raise kind(f"no complete answer to {command!r}: {reason(exc)}") from exc
 
     def run(self, command: str) -> str:
         return self._do(command, lambda driver: driver.run(command))

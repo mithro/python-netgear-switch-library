@@ -42,8 +42,10 @@ verification (see ``_raise_on_fastpath_err_flag``) and the switch's own message
 is what the caller gets.
 
 VLAN create and delete on those models use a different page, whose request is
-established only for gsm7252ps, and was run on a real one on 2026-12-30 (see
-``HttpWriter._xui_create_vlan`` for what that run did not cover).
+established for gsm7252ps and gsm7228ps. It was run on a real gsm7252ps on
+2026-12-30 (see ``HttpWriter._xui_create_vlan`` for what that run did not cover),
+and NEVER on a real gsm7228ps, so the facades refuse it there (see
+``unverified_vlan_write``).
 """
 
 from __future__ import annotations
@@ -55,6 +57,14 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, NamedTuple
 from xml.sax.saxutils import escape as _xml_escape
 
+from . import _poe_cycle
+from ._poe_cycle import PoeCycle, async_restoring, restoring
+from ._read_back import (
+    SentWrite,
+    description_write,
+    membership_write,
+    mgmt_ip_write,
+)
 from .errors import (
     HttpError,
     HttpUnexpectedPageError,
@@ -84,7 +94,13 @@ if TYPE_CHECKING:
     from .models import PoEStatus, PortSpeed
     from .protocols.http.endpoints import HttpModelSpec, XuiMgmtIpFields
     from .protocols.http.session import AsyncHttpSession, HttpSession
-    from .protocols.http.types import FastpathMembership, XuiListPage, XuiRow
+    from .protocols.http.types import (
+        FastpathMembership,
+        Gs110emxVlanPage,
+        XuiListPage,
+        XuiRow,
+        XuiVlanLayout,
+    )
     from .registry import SwitchModel
     from .snmp_write import PoeCycleTimeouts
 
@@ -275,7 +291,8 @@ def _check_goahead_upload_response(text: str) -> None:
     if match is None:
         raise HttpError(
             "GS728TPP cert upload: response carried no <statusCode> "
-            "(unexpected page -- not logged in, or wrong endpoint?)"
+            "(unexpected page -- not logged in, or wrong endpoint?)",
+            unknown_because="the answer carries no <statusCode>",
         )
     if match.group(1) != "0":
         detail = _UPLOAD_STATUS_STRING_RE.search(text)
@@ -287,19 +304,15 @@ def _check_goahead_upload_response(text: str) -> None:
 
 #: What is still missing before HTTP ``create_vlan``/``delete_vlan`` can be
 #: written for a FASTPATH model. This is a MISSING IMPLEMENTATION, not a device
-#: limit: the web UI has a VLAN Configuration page. gsm7252ps is absent because
-#: its request is established (``HttpModelSpec.vlan_rows_path``).
+#: limit: the web UI has a VLAN Configuration page. gsm7252ps and gsm7228ps are
+#: absent because their requests are established (``HttpModelSpec.vlan_rows_path``).
 #:
-#: gsm7228ps: its scripts are captured and DIFFER from gsm7252ps's. ADD disables
-#: nothing, so the page's own values decide what is sent, and DELETE fills in a
-#: "Last VLAN To Delete" field. The served page is not captured.
 #: M4300: the -24X's scripts are captured, but its pages carry their own cell
 #: metadata, so the page itself is needed.
 #: ``tests/fixtures/http/fastpath_vlan_scripts.json`` lists the scripts by host
 #: and SHA-256; the scripts themselves are NETGEAR's and are not included.
 FASTPATH_VLAN_WRITE_MISSING: Mapping[str, str] = MappingProxyType(
     {
-        "gsm7228ps": "the served HTML of /vlanConfiguration.html",
         "m4300-24x": "the served HTML of its VLAN Configuration page",
         "m4300-16x": (
             "the served HTML of its VLAN Configuration page, and its "
@@ -447,7 +460,8 @@ def _check_goahead_status(text: str, what: str) -> None:
     if match is None:
         raise HttpError(
             f"{what}: response carried no <statusCode> (unexpected page -- "
-            "not logged in, or wrong endpoint?)"
+            "not logged in, or wrong endpoint?)",
+            unknown_because="the answer carries no <statusCode>",
         )
     if match.group(1) != "0":
         detail = _UPLOAD_STATUS_STRING_RE.search(text)
@@ -625,6 +639,103 @@ def _empty_apply_reply_note(reply: str) -> str:
     return f"; the switch answered the Apply with an empty body ({len(reply)} bytes)"
 
 
+# The page's own limit on the id: ``checkForNumber(1,4094,event,this)``.
+_GS110EMX_VLAN_MAX = 4094
+
+
+def _require_gs110emx_vlan_id(vlan: int) -> None:
+    """Refuse an id no VLAN write may name, before anything is requested."""
+    if not 1 <= vlan <= _GS110EMX_VLAN_MAX:
+        raise ValueError(f"VLAN {vlan} is out of range: 1 to {_GS110EMX_VLAN_MAX}")
+    if vlan == 1:
+        raise ValueError("VLAN 1 is the default VLAN: it is not created or deleted")
+
+
+def _gs110emx_vlan_add_body(page: Gs110emxVlanPage, vlan: int) -> dict[str, str]:
+    if vlan in page.vlans:
+        raise HttpUnexpectedPageError(f"VLAN {vlan} already exists")
+    return forms.gs110emx_vlan_add_form(page, vlan=vlan)
+
+
+def _gs110emx_vlan_delete_body(page: Gs110emxVlanPage, vlan: int) -> dict[str, str]:
+    if vlan not in page.vlans:
+        raise HttpUnexpectedPageError(f"VLAN {vlan} not present to delete")
+    return forms.gs110emx_vlan_delete_form(page, vlan=vlan)
+
+
+def _require_no_gs110emx_pvid(html: str, vlan: int, port_count: int) -> None:
+    """Refuse to delete a VLAN that is still some port's PVID.
+
+    MEASURED for a membership change only: the switch will not take a port out of
+    the VLAN its PVID names. That it treats a delete the same way is assumed, so
+    the writer does not leave it to the switch.
+    """
+    pvids = dict(parse.parse_gs110emx_pvids(html))
+    if set(pvids) != set(range(1, port_count + 1)):
+        raise HttpUnexpectedPageError(
+            f"vlan_pvidsetting.html: shows ports {sorted(pvids)}, not 1 to "
+            f"{port_count}; cannot tell whether VLAN {vlan} is still a PVID"
+        )
+    users = sorted(port for port, pvid in pvids.items() if pvid == vlan)
+    if users:
+        raise HttpError(
+            f"VLAN {vlan} is still the PVID of port(s) "
+            f"{', '.join(map(str, users))}; change that first. Nothing was sent"
+        )
+
+
+def _gs110emx_vlan_changes(before: Gs110emxVlanPage, after: Gs110emxVlanPage) -> str:
+    """What differs between two readings of the VLAN page, or ``""``."""
+    changes = [
+        f"VLAN {vid}: {before.vlans.get(vid, 'absent')!r} -> "
+        f"{after.vlans.get(vid, 'absent')!r}"
+        for vid in sorted({*before.vlans, *after.vlans})
+        if before.vlans.get(vid) != after.vlans.get(vid)
+    ]
+    if after.status != before.status:
+        changes.insert(0, f"802.1Q VLANs: {before.status!r} -> {after.status!r}")
+    return "; ".join(changes)
+
+
+def _gs110emx_said(reply: str) -> str:
+    """The end of an error about a write that the switch answered with ``reply``."""
+    err = parse.parse_gs110emx_err_msg(reply)
+    return f". The switch said: {err!r}" if err else ""
+
+
+def _check_gs110emx_vlan_write(
+    before: Gs110emxVlanPage,
+    after: Gs110emxVlanPage,
+    expected: dict[int, str],
+    what: str,
+    reply: str,
+) -> None:
+    """Raise unless the switch accepted the write and did that and nothing else.
+
+    Every VLAN's id and ports and the page's 802.1Q status are compared, not just
+    the one VLAN: this page can also erase all of them. That holds for a refusal
+    too. The form carries the 802.1Q status, so the switch might refuse the VLAN and
+    still act on the rest; the caller hears both. ``reply`` is the answer to the
+    write and ``after`` the page read afterwards.
+    """
+    err = parse.parse_gs110emx_err_msg(reply)
+    changes = _gs110emx_vlan_changes(before, after)
+    if err and not changes:
+        raise HttpError(f"Cf8021q.html: switch refused to {what}; it said: {err!r}")
+    if err or (after.status, after.vlans) != (before.status, expected):
+        said = (
+            f"the switch refused, saying {err!r}, but the VLAN table changed"
+            if err
+            else "the VLAN table did not read back as expected"
+        )
+        raise WriteVerificationError(
+            f"{what}: {said}{_empty_apply_reply_note(reply)} "
+            f"(changes: {changes or 'none'})",
+            before=(before.status, before.vlans),
+            after=(after.status, after.vlans),
+        )
+
+
 def _check_gs110emx_apply(text: str, what: str) -> None:
     """Raise unless a GS110EMX AJAX apply answered ``SUCCESS``.
 
@@ -697,8 +808,8 @@ class _XuiVlanState(NamedTuple):
 
     #: ``{VLAN id: (name, type)}``
     vlans: dict[str, tuple[str | None, str | None]]
-    #: The internal VLAN allocation settings, which every write sends back.
-    settings: dict[str, str | None]
+    #: The page-level settings, and the reset control.
+    settings: dict[str, str]
 
 
 def _xui_vlan_state(page: XuiListPage) -> _XuiVlanState:
@@ -711,12 +822,22 @@ def _xui_vlan_state(page: XuiListPage) -> _XuiVlanState:
                 "missing or shown twice"
             )
         vlans[vid] = (row.field("v_2_1_2"), row.field("v_2_1_3"))
-    return _XuiVlanState(
-        vlans, {name: page.nav.get(name) for name in forms.XUI_VLAN_PAGE_SETTINGS}
-    )
+    return _XuiVlanState(vlans, dict(page.nav))
 
 
-def _xui_vlan_add_body(page: XuiListPage, vlan: int, name: str) -> dict[str, str]:
+def _xui_vlan_layout(spec: HttpModelSpec) -> XuiVlanLayout:
+    layout = spec.vlan_rows_layout
+    if layout is None:
+        raise UnsupportedCapabilityError(
+            f"model {spec.model_key!r}: what its VLAN Configuration page sends is "
+            "not recorded"
+        )
+    return layout
+
+
+def _xui_vlan_add_body(
+    page: XuiListPage, layout: XuiVlanLayout, vlan: int, name: str
+) -> dict[str, str]:
     """The ADD body, after the checks the web page makes before submitting."""
     if not 1 <= vlan <= _XUI_VLAN_MAX:
         raise ValueError(f"VLAN {vlan} is out of range: 1 to {_XUI_VLAN_MAX}")
@@ -725,15 +846,22 @@ def _xui_vlan_add_body(page: XuiListPage, vlan: int, name: str) -> dict[str, str
             f"VLAN name {name!r}: this web UI takes up to 32 letters, digits, "
             "dashes, spaces and underscores"
         )
+    if not name and not layout.sends_blank_name:
+        raise ValueError(
+            f"VLAN {vlan}: this web UI cannot create a VLAN without a name. Its page "
+            f"fills in 'VLAN{vlan:04d}'; pass that name to get the same"
+        )
     if str(vlan) in _xui_vlan_state(page).vlans:
         raise HttpUnexpectedPageError(f"VLAN {vlan} already exists")
     try:
-        return forms.xui_vlan_add_form(page, vlan=vlan, name=name)
+        return forms.xui_vlan_add_form(page, layout=layout, vlan=vlan, name=name)
     except KeyError as exc:
         raise HttpUnexpectedPageError(str(exc.args[0])) from exc
 
 
-def _xui_vlan_delete_body(page: XuiListPage, vlan: int) -> dict[str, str]:
+def _xui_vlan_delete_body(
+    page: XuiListPage, layout: XuiVlanLayout, vlan: int
+) -> dict[str, str]:
     row = page.row_for("v_2_1_1", str(vlan))
     if row is None:
         raise HttpUnexpectedPageError(f"VLAN {vlan} not present to delete")
@@ -744,7 +872,7 @@ def _xui_vlan_delete_body(page: XuiListPage, vlan: int) -> dict[str, str]:
             "'Static' VLAN is established for this web UI"
         )
     try:
-        return forms.xui_vlan_delete_form(page, row)
+        return forms.xui_vlan_delete_form(page, row, layout=layout)
     except KeyError as exc:
         raise HttpUnexpectedPageError(str(exc.args[0])) from exc
 
@@ -772,18 +900,6 @@ def _verify_xui_vlans(
         )
 
 
-def _xui_vlans_unread(
-    before: _XuiVlanState, what: str, exc: HttpError
-) -> WriteVerificationError:
-    """The error for a VLAN write that WAS sent, but could not be read back."""
-    return WriteVerificationError(
-        f"{what} was sent, but the VLAN table could not be read back, so whether "
-        f"it took effect is unknown: {exc}",
-        before=before,
-        after=None,
-    )
-
-
 def _require_membership_is_for(spec: HttpModelSpec, html: str, vlan: int) -> None:
     """The reader's wrong-VLAN check, and a page naming no VLAN is refused too.
 
@@ -797,22 +913,6 @@ def _require_membership_is_for(spec: HttpModelSpec, html: str, vlan: int) -> Non
             "not say which VLAN it shows, so its ports cannot be trusted to be "
             f"VLAN {vlan}'s. Its VLAN options: {parse.vlan_options(html)}"
         )
-
-
-def _sent_but_unverified(
-    vlan: int,
-    port: int,
-    mode: VlanMode,
-    before: VlanMode | None,
-    exc: HttpError,
-) -> WriteVerificationError:
-    """The error for a write that WAS sent, but whose read-back was unusable."""
-    return WriteVerificationError(
-        f"VLAN {vlan} port {port} was sent as {mode.value}, but could not be read "
-        f"back, so whether it took effect is unknown: {exc}",
-        before=before,
-        after=None,
-    )
 
 
 def _vlan_checkbox_index(html: str, vlan: int) -> int | None:
@@ -847,11 +947,13 @@ class HttpWriter:
     # the object name and action verb inside the body select the operation.
     # See protocols/http/goahead.py for where that wire shape comes from.
 
-    def _goahead_write(self, body: str, what: str) -> None:
+    def _goahead_write(
+        self, body: str, what: str, *, within: float | None = None
+    ) -> None:
         path = _require_path(
             self.model.key, self._spec.xml_write_path, "XML-API write endpoint"
         )
-        _check_goahead_status(self.session.post_xml(path, body), what)
+        _check_goahead_status(self.session.post_xml(path, body, within=within), what)
 
     def _goahead_membership(
         self,
@@ -908,8 +1010,13 @@ class HttpWriter:
 
     def _goahead_create_vlan(self, vlan: int, name: str) -> None:
         before = self._goahead_vlan_ids()
-        self._goahead_write(goahead.vlan_create_body(vlan, name), f"create VLAN {vlan}")
-        after = self._goahead_vlan_ids()
+        write = SentWrite(f"creation of VLAN {vlan}", sorted(before))
+        with write.step():
+            self._goahead_write(
+                goahead.vlan_create_body(vlan, name), f"create VLAN {vlan}"
+            )
+        with write.read_back():
+            after = self._goahead_vlan_ids()
         if vlan not in after:
             raise WriteVerificationError(
                 f"VLAN {vlan} was not created",
@@ -919,8 +1026,11 @@ class HttpWriter:
 
     def _goahead_delete_vlan(self, vlan: int) -> None:
         before = self._goahead_vlan_ids()
-        self._goahead_write(goahead.vlan_delete_body(vlan), f"delete VLAN {vlan}")
-        after = self._goahead_vlan_ids()
+        write = SentWrite(f"deletion of VLAN {vlan}", sorted(before))
+        with write.step():
+            self._goahead_write(goahead.vlan_delete_body(vlan), f"delete VLAN {vlan}")
+        with write.read_back():
+            after = self._goahead_vlan_ids()
         if vlan in after:
             raise WriteVerificationError(
                 f"VLAN {vlan} was not deleted",
@@ -947,24 +1057,44 @@ class HttpWriter:
 
         Two SEPARATE writes, each verified, then a poll for the port to come
         back, using the same recovery rule as every other backend
-        (``models.poe_cycle_complete``).
+        (``models.poe_cycle_complete``). A cycle that succeeds ends with PoE on,
+        even if it was off before. One that fails or is interrupted restores what
+        was there: see ``_poe_cycle``.
         """
         from .snmp_write import PoeCycleTimeouts
 
         limits = timeouts or PoeCycleTimeouts()
         before = self._poe_status(port)
-        self._goahead_poe_admin(port, on=False)
-        self._goahead_poe_admin(port, on=True)
-        deadline = clock() + limits.on_timeout
-        while not poe_cycle_complete(before, self._poe_status(port)):
-            if clock() >= deadline:
-                raise WriteVerificationError(
-                    f"PoE port {port} did not come back after the power cycle "
-                    f"within {limits.on_timeout}s",
-                    before=before,
-                    after=self._poe_status(port),
-                )
-            sleep(limits.poll_interval)
+        write = SentWrite(f"PoE power cycle of port {port}", before)
+
+        def restore(on: bool) -> None:
+            self._goahead_write(
+                goahead.poe_admin_body(goahead.port_interface_name(port), on),
+                f"PoE port {port} admin -> {on}",
+                within=_poe_cycle.RESTORE_LIMIT,
+            )
+
+        def status() -> PoEStatus | None:
+            with write.read_back():
+                return self._poe_status(port)
+
+        cycle = PoeCycle(self.model.key, port, before, write)
+        with restoring(cycle, restore):
+            with write.step("PoE off"):
+                self._goahead_poe_admin(port, on=False)
+            cycle.on_sent = True
+            with write.step("PoE on"):
+                self._goahead_poe_admin(port, on=True)
+            deadline = clock() + limits.on_timeout
+            while not poe_cycle_complete(before, status()):
+                if clock() >= deadline:
+                    raise WriteVerificationError(
+                        f"PoE port {port} did not come back after the power cycle "
+                        f"within {limits.on_timeout}s",
+                        before=before,
+                        after=status(),
+                    )
+                sleep(limits.poll_interval)
 
     def _poe_status(self, port: int) -> PoEStatus | None:
         path = _require_path(self.model.key, self._spec.poe_status_path, "PoE status")
@@ -973,11 +1103,14 @@ class HttpWriter:
 
     def _goahead_poe_admin(self, port: int, on: bool) -> None:
         before = self._poe_admin(port)
-        self._goahead_write(
-            goahead.poe_admin_body(goahead.port_interface_name(port), on),
-            f"PoE port {port} admin -> {on}",
-        )
-        after = self._poe_admin(port)
+        write = SentWrite(f"PoE admin of port {port} -> {on}", before)
+        with write.step():
+            self._goahead_write(
+                goahead.poe_admin_body(goahead.port_interface_name(port), on),
+                f"PoE port {port} admin -> {on}",
+            )
+        with write.read_back():
+            after = self._poe_admin(port)
         if after != on:
             raise WriteVerificationError(
                 f"PoE port {port} did not read back as on={on}",
@@ -1000,20 +1133,23 @@ class HttpWriter:
             ),
             None,
         )
-        self._goahead_write(
-            goahead.port_config_body(
-                goahead.port_interface_name(port), port, admin_enabled=enabled
-            ),
-            f"port {port} admin -> {enabled}",
-        )
-        after = next(
-            (
-                p.admin_enabled
-                for p in parse.parse_goahead_ports(self.session.get_page(path))
-                if p.port == port
-            ),
-            None,
-        )
+        write = SentWrite(f"admin state of port {port} -> {enabled}", before)
+        with write.step():
+            self._goahead_write(
+                goahead.port_config_body(
+                    goahead.port_interface_name(port), port, admin_enabled=enabled
+                ),
+                f"port {port} admin -> {enabled}",
+            )
+        with write.read_back():
+            after = next(
+                (
+                    p.admin_enabled
+                    for p in parse.parse_goahead_ports(self.session.get_page(path))
+                    if p.port == port
+                ),
+                None,
+            )
         if after is not enabled:
             raise WriteVerificationError(
                 f"port {port} did not read back as enabled={enabled}",
@@ -1046,13 +1182,16 @@ class HttpWriter:
             return next((p.description for p in rows if p.port == port), None)
 
         before = described(self.session.get_page(path))
-        self._goahead_write(
-            goahead.port_config_body(
-                goahead.port_interface_name(port), port, description=description
-            ),
-            f"port {port} description",
-        )
-        after = described(self.session.get_page(path))
+        write = description_write(port, description, before)
+        with write.step():
+            self._goahead_write(
+                goahead.port_config_body(
+                    goahead.port_interface_name(port), port, description=description
+                ),
+                f"port {port} description",
+            )
+        with write.read_back():
+            after = described(self.session.get_page(path))
         want = description or None
         if after != want:
             raise WriteVerificationError(
@@ -1063,11 +1202,16 @@ class HttpWriter:
 
     def _set_goahead_membership(self, vlan: int, port: int, mode: VlanMode) -> None:
         before = self._goahead_mode_of(vlan, port)
-        self._goahead_write(
-            goahead.vlan_membership_body(vlan, goahead.port_interface_name(port), mode),
-            f"VLAN {vlan} membership for port {port} -> {mode.value}",
-        )
-        after = self._goahead_mode_of(vlan, port)
+        write = membership_write(vlan, port, mode, before)
+        with write.step():
+            self._goahead_write(
+                goahead.vlan_membership_body(
+                    vlan, goahead.port_interface_name(port), mode
+                ),
+                f"VLAN {vlan} membership for port {port} -> {mode.value}",
+            )
+        with write.read_back():
+            after = self._goahead_mode_of(vlan, port)
         if after is not mode:
             raise WriteVerificationError(
                 f"VLAN {vlan} port {port} did not read back as {mode.value}",
@@ -1095,8 +1239,11 @@ class HttpWriter:
         form = forms.poe_apply_form(
             port=port, on=on, is_epx=self._spec.is_epx_poe, csrf_hash=_csrf(page)
         )
-        self.session.post_form(path, form)
-        after = self._poe_admin(port)
+        write = SentWrite(f"PoE admin of port {port} -> {on}", before)
+        with write.step():
+            self.session.post_form(path, form)
+        with write.read_back():
+            after = self._poe_admin(port)
         if after != on:
             raise WriteVerificationError(
                 f"PoE port {port} did not read back as on={on}",
@@ -1120,18 +1267,21 @@ class HttpWriter:
         page = parse.parse_xui_list_page(self.session.get_page(path), page=path)
         row = _find_xui_row(page, port, _XUI_POE_IFNAME, f"{self.model.key!r} PoE")
         before = row.field(_XUI_POE_ADMIN)
-        applied = self.session.post_form(
-            page.action,
-            forms.xui_row_apply_form(
-                page,
-                row,
-                {_XUI_POE_ADMIN: _xui_enabled(on)},
-                button="v_2_1_2",
-                omit=_XUI_POE_APPLY_OMITS,
-            ),
-        )
-        _raise_on_fastpath_err_flag(applied, f"PoE port {port} admin -> {on}")
-        after = self._poe_admin(port)
+        write = SentWrite(f"PoE admin of port {port} -> {on}", before)
+        with write.step():
+            applied = self.session.post_form(
+                page.action,
+                forms.xui_row_apply_form(
+                    page,
+                    row,
+                    {_XUI_POE_ADMIN: _xui_enabled(on)},
+                    button="v_2_1_2",
+                    omit=_XUI_POE_APPLY_OMITS,
+                ),
+            )
+            _raise_on_fastpath_err_flag(applied, f"PoE port {port} admin -> {on}")
+        with write.read_back():
+            after = self._poe_admin(port)
         if after != on:
             raise WriteVerificationError(
                 f"PoE port {port} did not read back as on={on} on {path}",
@@ -1164,9 +1314,11 @@ class HttpWriter:
             self._xui_poe_reset(path, port)
             return
         page = self.session.get_page(path)
-        self.session.post_form(
-            path, forms.poe_reset_form(port=port, csrf_hash=_csrf(page))
-        )
+        write = SentWrite(f"PoE power cycle of port {port}")
+        with write.step():
+            self.session.post_form(
+                path, forms.poe_reset_form(port=port, csrf_hash=_csrf(page))
+            )
 
     def clear_poe_fault(
         self,
@@ -1201,9 +1353,11 @@ class HttpWriter:
             self._xui_poe_reset(path, port)
             return
         page = self.session.get_page(path)
-        self.session.post_form(
-            path, forms.poe_reset_form(port=port, csrf_hash=_csrf(page))
-        )
+        write = SentWrite(f"PoE fault clear on port {port}")
+        with write.step():
+            self.session.post_form(
+                path, forms.poe_reset_form(port=port, csrf_hash=_csrf(page))
+            )
 
     def _xui_poe_reset(self, path: str, port: int) -> None:
         """Press the FASTPATH PoE page's per-port RESET for ``port``.
@@ -1220,17 +1374,19 @@ class HttpWriter:
         """
         page = parse.parse_xui_list_page(self.session.get_page(path), page=path)
         row = _find_xui_row(page, port, _XUI_POE_IFNAME, f"{self.model.key!r} PoE")
-        applied = self.session.post_form(
-            page.action,
-            forms.xui_row_apply_form(
-                page,
-                row,
-                {_XUI_POE_RESET: _XUI_POE_RESET_VALUE},
-                button=_poe_reset_button(page, self.model.key),
-                omit=_XUI_POE_RESET_OMITS,
-            ),
-        )
-        _raise_on_fastpath_err_flag(applied, f"PoE reset of port {port}")
+        write = SentWrite(f"PoE reset of port {port}")
+        with write.step():
+            applied = self.session.post_form(
+                page.action,
+                forms.xui_row_apply_form(
+                    page,
+                    row,
+                    {_XUI_POE_RESET: _XUI_POE_RESET_VALUE},
+                    button=_poe_reset_button(page, self.model.key),
+                    omit=_XUI_POE_RESET_OMITS,
+                ),
+            )
+            _raise_on_fastpath_err_flag(applied, f"PoE reset of port {port}")
 
     def set_pvid(self, port: int, vlan: int, *, force: bool = False) -> None:
         self._guard(port, force)
@@ -1238,11 +1394,14 @@ class HttpWriter:
         self._require_vlan_exists(vlan)
         if _is_xml_api_dialect(self._spec):
             before = dict(parse.parse_goahead_pvids(self.session.get_page(path)))
-            self._goahead_write(
-                goahead.pvid_body(goahead.port_interface_name(port), vlan),
-                f"PVID for port {port} -> {vlan}",
-            )
-            now = dict(parse.parse_goahead_pvids(self.session.get_page(path)))
+            write = SentWrite(f"PVID of port {port} -> {vlan}", before.get(port))
+            with write.step():
+                self._goahead_write(
+                    goahead.pvid_body(goahead.port_interface_name(port), vlan),
+                    f"PVID for port {port} -> {vlan}",
+                )
+            with write.read_back():
+                now = dict(parse.parse_goahead_pvids(self.session.get_page(path)))
             if now.get(port) != vlan:
                 raise WriteVerificationError(
                     f"PVID for port {port} did not read back as {vlan}",
@@ -1254,10 +1413,13 @@ class HttpWriter:
             self._set_gs110emx_pvid(path, port, vlan)
             return
         page = self.session.get_page(path)
-        self.session.post_form(
-            path, forms.pvid_form(port=port, vlan=vlan, csrf_hash=_csrf(page))
-        )
-        after = dict(parse.parse_pvids(self.session.get_page(path)))
+        write = SentWrite(f"PVID of port {port} -> {vlan}")
+        with write.step():
+            self.session.post_form(
+                path, forms.pvid_form(port=port, vlan=vlan, csrf_hash=_csrf(page))
+            )
+        with write.read_back():
+            after = dict(parse.parse_pvids(self.session.get_page(path)))
         if after.get(port) != vlan:
             raise WriteVerificationError(
                 f"PVID for port {port} did not read back as {vlan}",
@@ -1288,24 +1450,19 @@ class HttpWriter:
                 f"{page}: port {port} is not one of this switch's ports "
                 f"({sorted(before)})"
             )
-        reply = self.session.post_form(
-            path, forms.gs110emx_pvid_form(port=port, vlan=vlan)
-        )
-        err = parse.parse_gs110emx_err_msg(reply)
-        if err:
-            raise HttpError(
-                f"{page}: switch refused PVID for port {port} -> {vlan}; "
-                f"it said: {err!r}"
+        write = SentWrite(f"PVID of port {port} -> {vlan}", before[port])
+        with write.step():
+            reply = self.session.post_form(
+                path, forms.gs110emx_pvid_form(port=port, vlan=vlan)
             )
-        try:
+            err = parse.parse_gs110emx_err_msg(reply)
+            if err:
+                raise HttpError(
+                    f"{page}: switch refused PVID for port {port} -> {vlan}; "
+                    f"it said: {err!r}"
+                )
+        with write.read_back():
             after = dict(parse.parse_gs110emx_pvids(self.session.get_page(path)))
-        except HttpError as exc:
-            raise WriteVerificationError(
-                f"PVID for port {port} was sent as {vlan}, but could not be read "
-                f"back, so whether it took effect is unknown: {exc}",
-                before=before[port],
-                after=None,
-            ) from exc
         if after.get(port) != vlan:
             raise WriteVerificationError(
                 f"PVID for port {port} did not read back as {vlan} on {page}",
@@ -1334,21 +1491,79 @@ class HttpWriter:
         before = states.get(port)
         states[port] = mode
         hidden = forms.membership_hidden_mem(states, self.model.port_count)
-        self.session.post_form(
-            path,
-            forms.membership_form(vlan=vlan, hidden_mem=hidden, csrf_hash=_csrf(html)),
-        )
-        try:
+        write = membership_write(vlan, port, mode, before)
+        with write.step():
+            self.session.post_form(
+                path,
+                forms.membership_form(
+                    vlan=vlan, hidden_mem=hidden, csrf_hash=_csrf(html)
+                ),
+            )
+        with write.read_back():
             verify = self._read_plus_membership(path, vlan)
             after = parse.parse_membership(verify, self.model.port_count)
-        except HttpError as exc:
-            raise _sent_but_unverified(vlan, port, mode, before, exc) from exc
         if after.get(port) is not mode:
             raise WriteVerificationError(
                 f"VLAN {vlan} port {port} did not read back as {mode.value}",
                 before=before,
                 after=after.get(port),
             )
+
+    def _create_gs110emx_vlan(self, vlan: int) -> None:
+        """Create a VLAN with the Add button of ``Cf8021q.html``.
+
+        NEVER RUN ON A REAL SWITCH. Built from the captured page and the switch's
+        own scripts (10.1.5.25-27) and driven only against the emulator, so the
+        facades refuse to dispatch it until ``HttpModelSpec.vlan_rows_verified`` is
+        set. The first live run should use a throwaway VLAN id.
+
+        The new VLAN must read back with NO ports. That is what a VLAN made over
+        NSDP showed on 10.1.5.25; for one made here it is assumed, and if the switch
+        does put ports in it, this raises rather than hide the change.
+
+        NOT ATOMIC. The form carries the 802.1Q status, as the browser's does. It
+        is sent only as ``Enable`` and only if the page shows ``Enable``, so it
+        changes nothing -- unless someone turns 802.1Q VLANs off between that read
+        and this write, when it may turn them back on.
+        """
+        path = _require_path(self.model.key, self._spec.vlan_rows_path, "VLAN rows")
+        _require_gs110emx_vlan_id(vlan)
+        before = parse.parse_gs110emx_vlan_page(self.session.get_page(path))
+        what = f"create VLAN {vlan}"
+        body = _gs110emx_vlan_add_body(before, vlan)
+        expected = {**before.vlans, vlan: ""}
+        write = SentWrite(what, (before.status, before.vlans))
+        with write.step():
+            reply = self.session.post_form(path, body)
+        with write.read_back():
+            write.hint = _gs110emx_said(reply)
+            after = parse.parse_gs110emx_vlan_page(self.session.get_page(path))
+        _check_gs110emx_vlan_write(before, after, expected, what, reply)
+
+    def _delete_gs110emx_vlan(self, vlan: int) -> None:
+        """Delete a VLAN with the Delete button of ``Cf8021q.html``.
+
+        NEVER RUN ON A REAL SWITCH, and not atomic; see ``_create_gs110emx_vlan``.
+        The PVIDs are read first, so that the VLAN page is read immediately before
+        the write.
+        """
+        path = _require_path(self.model.key, self._spec.vlan_rows_path, "VLAN rows")
+        pvid_path = _require_path(self.model.key, self._spec.pvid_path, "PVID")
+        _require_gs110emx_vlan_id(vlan)
+        _require_no_gs110emx_pvid(
+            self.session.get_page(pvid_path), vlan, self.model.port_count
+        )
+        before = parse.parse_gs110emx_vlan_page(self.session.get_page(path))
+        what = f"delete VLAN {vlan}"
+        body = _gs110emx_vlan_delete_body(before, vlan)
+        expected = {vid: ports for vid, ports in before.vlans.items() if vid != vlan}
+        write = SentWrite(what, (before.status, before.vlans))
+        with write.step():
+            reply = self.session.post_form(path, body)
+        with write.read_back():
+            write.hint = _gs110emx_said(reply)
+            after = parse.parse_gs110emx_vlan_page(self.session.get_page(path))
+        _check_gs110emx_vlan_write(before, after, expected, what, reply)
 
     def _set_gs110emx_membership(
         self, path: str, vlan: int, port: int, mode: VlanMode
@@ -1372,15 +1587,15 @@ class HttpWriter:
         before, hidden = _gs110emx_hidden_mem_with(
             before_html, port, mode, self.model.port_count, page
         )
-        applied = self.session.post_form(
-            path, forms.gs110emx_membership_apply_form(vlan=vlan, hidden_mem=hidden)
-        )
-        _check_gs110emx_membership_apply(applied, vlan, port, mode, page)
-        try:
+        write = membership_write(vlan, port, mode, before)
+        with write.step():
+            applied = self.session.post_form(
+                path, forms.gs110emx_membership_apply_form(vlan=vlan, hidden_mem=hidden)
+            )
+            _check_gs110emx_membership_apply(applied, vlan, port, mode, page)
+        with write.read_back():
             after_html = self._read_gs110emx_membership(path, vlan)
             after = parse.parse_membership(after_html, self.model.port_count, page=page)
-        except HttpError as exc:
-            raise _sent_but_unverified(vlan, port, mode, before, exc) from exc
         if after.get(port) is not mode:
             raise WriteVerificationError(
                 f"VLAN {vlan} port {port} did not read back as {mode.value} on {page}"
@@ -1430,19 +1645,22 @@ class HttpWriter:
         get_path, post_path = fastpath_membership_paths(self._spec, self.model.key)
         before = self._read_fastpath_membership(vlan, get_path, post_path)
         hidden = parse.fastpath_hidden_mem_with(before, port, mode)
-        applied = self.session.post_form(
-            post_path,
-            forms.fastpath_membership_form(
-                before, vlan=vlan, hidden_mem=hidden, apply=True
-            ),
+        write = SentWrite(
+            f"VLAN {vlan} membership of port {port} -> {mode.value}",
+            before.configured.get(port),
         )
-        _raise_on_fastpath_err_flag(applied, f"VLAN {vlan} port {port} -> {mode.value}")
-        try:
+        with write.step():
+            applied = self.session.post_form(
+                post_path,
+                forms.fastpath_membership_form(
+                    before, vlan=vlan, hidden_mem=hidden, apply=True
+                ),
+            )
+            _raise_on_fastpath_err_flag(
+                applied, f"VLAN {vlan} port {port} -> {mode.value}"
+            )
+        with write.read_back():
             after = self._read_fastpath_membership(vlan, get_path, post_path)
-        except HttpError as exc:
-            raise _sent_but_unverified(
-                vlan, port, mode, before.configured.get(port), exc
-            ) from exc
         if after.configured.get(port) is not mode:
             raise WriteVerificationError(
                 f"VLAN {vlan} port {port} did not read back as {mode.value} on "
@@ -1479,18 +1697,25 @@ class HttpWriter:
 
         Not measured: how the switch reports a refusal, and a blank name. That is
         sent blank, and must read back blank or this raises.
+
+        gsm7228ps: NEVER RUN ON A REAL SWITCH. Its form is what its own page sent
+        in a browser (with stand-ins for nine scripts that were never captured; that
+        the real ones change no field is assumed), tried only against the emulator,
+        so the facades refuse it until ``HttpModelSpec.vlan_rows_verified`` is set.
+        It sends the page's Reset Configuration control, set to "Disable"; nothing is
+        sent if the page shows that control as anything else. A blank name is
+        refused, because the page never sends one.
         """
         page = self._xui_vlan_page(path)
         before = _xui_vlan_state(page)
         what = f"create VLAN {vlan}"
-        applied = self.session.post_form(
-            page.action, _xui_vlan_add_body(page, vlan, name)
-        )
-        _raise_on_fastpath_err_flag(applied, what)
-        try:
+        body = _xui_vlan_add_body(page, _xui_vlan_layout(self._spec), vlan, name)
+        write = SentWrite(what, before)
+        with write.step():
+            applied = self.session.post_form(page.action, body)
+            _raise_on_fastpath_err_flag(applied, what)
+        with write.read_back():
             after = _xui_vlan_state(self._xui_vlan_page(path))
-        except HttpError as exc:
-            raise _xui_vlans_unread(before, what, exc) from exc
         created = {str(vlan): (name, "Static")}
         expected = before._replace(vlans=before.vlans | created)
         _verify_xui_vlans(before, after, expected, what, applied)
@@ -1498,7 +1723,8 @@ class HttpWriter:
     def _xui_delete_vlan(self, path: str, vlan: int) -> None:
         """Delete a VLAN with the VLAN Configuration page's DELETE button.
 
-        LIVE-VERIFIED with the create; see ``_xui_create_vlan``. That VLAN had no
+        LIVE-VERIFIED with the create on gsm7252ps, and NEVER RUN on a real
+        gsm7228ps; see ``_xui_create_vlan``. The VLAN deleted there had no
         member ports; deleting one that has some is not measured. Only ``Static``
         VLANs: the request differs for the other types.
 
@@ -1512,12 +1738,13 @@ class HttpWriter:
         page = self._xui_vlan_page(path)
         before = _xui_vlan_state(page)
         what = f"delete VLAN {vlan}"
-        applied = self.session.post_form(page.action, _xui_vlan_delete_body(page, vlan))
-        _raise_on_fastpath_err_flag(applied, what)
-        try:
+        body = _xui_vlan_delete_body(page, _xui_vlan_layout(self._spec), vlan)
+        write = SentWrite(what, before)
+        with write.step():
+            applied = self.session.post_form(page.action, body)
+            _raise_on_fastpath_err_flag(applied, what)
+        with write.read_back():
             after = _xui_vlan_state(self._xui_vlan_page(path))
-        except HttpError as exc:
-            raise _xui_vlans_unread(before, what, exc) from exc
         rest = {vid: cells for vid, cells in before.vlans.items() if vid != str(vlan)}
         expected = before._replace(vlans=rest)
         _verify_xui_vlans(before, after, expected, what, applied)
@@ -1544,6 +1771,12 @@ class HttpWriter:
         return html
 
     def create_vlan(self, vlan: int, name: str, *, force: bool = False) -> None:
+        if self._spec.html_dialect is HtmlDialect.GS110EMX:
+            # No name field on the page, and NSDP cannot store one either: the
+            # name is ignored, as NsdpWriter.create_vlan ignores it.
+            del name, force  # an empty VLAN disturbs no port
+            self._create_gs110emx_vlan(vlan)
+            return
         if _is_xml_api_dialect(self._spec):
             del force
             self._goahead_create_vlan(vlan, name)
@@ -1556,16 +1789,23 @@ class HttpWriter:
         del name, force  # web UI 8021qCf.cgi has no VLAN-name field (GROUNDED).
         path = _require_path(self.model.key, self._spec.vlan_config_path, "VLAN config")
         page = self.session.get_page(path)
-        self.session.post_form(
-            path, forms.vlan_add_form(vlan=vlan, csrf_hash=_csrf(page))
-        )
-        after = parse.parse_vlan_ids(self.session.get_page(path))
+        write = SentWrite(f"creation of VLAN {vlan}")
+        with write.step():
+            self.session.post_form(
+                path, forms.vlan_add_form(vlan=vlan, csrf_hash=_csrf(page))
+            )
+        with write.read_back():
+            after = parse.parse_vlan_ids(self.session.get_page(path))
         if vlan not in after:
             raise WriteVerificationError(
                 f"VLAN {vlan} was not created", before=None, after=after
             )
 
     def delete_vlan(self, vlan: int, *, force: bool = False) -> None:
+        if self._spec.html_dialect is HtmlDialect.GS110EMX:
+            del force  # the facade guards protected member ports
+            self._delete_gs110emx_vlan(vlan)
+            return
         if _is_xml_api_dialect(self._spec):
             del force  # membership disruptiveness is guarded per-member elsewhere
             self._goahead_delete_vlan(vlan)
@@ -1581,13 +1821,16 @@ class HttpWriter:
         idx = _vlan_checkbox_index(page, vlan)
         if idx is None:
             raise HttpUnexpectedPageError(f"VLAN {vlan} not present to delete")
-        self.session.post_form(
-            path,
-            forms.vlan_delete_form(
-                vlan=vlan, checkbox_index=idx, csrf_hash=_csrf(page)
-            ),
-        )
-        after = parse.parse_vlan_ids(self.session.get_page(path))
+        write = SentWrite(f"deletion of VLAN {vlan}")
+        with write.step():
+            self.session.post_form(
+                path,
+                forms.vlan_delete_form(
+                    vlan=vlan, checkbox_index=idx, csrf_hash=_csrf(page)
+                ),
+            )
+        with write.read_back():
+            after = parse.parse_vlan_ids(self.session.get_page(path))
         if vlan in after:
             raise WriteVerificationError(
                 f"VLAN {vlan} was not deleted", before=None, after=after
@@ -1654,22 +1897,25 @@ class HttpWriter:
             page, port, _XUI_PORT_IFNAME, f"{self.model.key!r} port configuration"
         )
         before = row.field(_XUI_PORT_ADMIN)
-        applied = self.session.post_form(
-            page.action,
-            forms.xui_row_apply_form(
-                page,
-                row,
-                {_XUI_PORT_ADMIN: _xui_enabled(enabled)},
-                button="v_2_1_2",
-            ),
-        )
-        _raise_on_fastpath_err_flag(applied, f"port {port} admin mode -> {enabled}")
-        after = _find_xui_row(
-            parse.parse_xui_list_page(self.session.get_page(path), page=path),
-            port,
-            _XUI_PORT_IFNAME,
-            f"{self.model.key!r} port configuration",
-        ).field(_XUI_PORT_ADMIN)
+        write = SentWrite(f"admin state of port {port} -> {enabled}", before)
+        with write.step():
+            applied = self.session.post_form(
+                page.action,
+                forms.xui_row_apply_form(
+                    page,
+                    row,
+                    {_XUI_PORT_ADMIN: _xui_enabled(enabled)},
+                    button="v_2_1_2",
+                ),
+            )
+            _raise_on_fastpath_err_flag(applied, f"port {port} admin mode -> {enabled}")
+        with write.read_back():
+            after = _find_xui_row(
+                parse.parse_xui_list_page(self.session.get_page(path), page=path),
+                port,
+                _XUI_PORT_IFNAME,
+                f"{self.model.key!r} port configuration",
+            ).field(_XUI_PORT_ADMIN)
         if after != _xui_enabled(enabled):
             raise WriteVerificationError(
                 f"port {port} admin mode did not read back as "
@@ -1699,16 +1945,19 @@ class HttpWriter:
             )
         before = parse.parse_gs110emx_port_status(self.session.get_page(path))
         was = next((p.admin_enabled for p in before if p.port == port), None)
-        self.session.post_form(
-            path,
-            forms.gs110emx_port_admin_form(
-                port=port,
-                enabled=enabled,
-                flow_control_mode=rows[port].get("FLOW_CONTROL_MODE", "0"),
-            ),
-        )
-        after = parse.parse_gs110emx_port_status(self.session.get_page(path))
-        got = next((p.admin_enabled for p in after if p.port == port), None)
+        write = SentWrite(f"admin state of port {port} -> {enabled}", was)
+        with write.step():
+            self.session.post_form(
+                path,
+                forms.gs110emx_port_admin_form(
+                    port=port,
+                    enabled=enabled,
+                    flow_control_mode=rows[port].get("FLOW_CONTROL_MODE", "0"),
+                ),
+            )
+        with write.read_back():
+            after = parse.parse_gs110emx_port_status(self.session.get_page(path))
+            got = next((p.admin_enabled for p in after if p.port == port), None)
         if got is not enabled:
             raise WriteVerificationError(
                 f"port {port} admin mode did not read back as {enabled} on {path}",
@@ -1747,30 +1996,35 @@ class HttpWriter:
                 "leave the switch unreachable; pass force=True"
             )
         page = parse.parse_xui_form_page(self.session.get_page(path), page=path)
-        applied = self.session.post_form(
-            page.action,
-            forms.xui_form_apply_form(
-                page,
-                _mgmt_ip_changes(fields, address, netmask, gateway),
-                button=fields.apply_button,
-            ),
+        was = tuple(
+            page.fields.get(name)
+            for name in (fields.address, fields.netmask, fields.gateway)
         )
-        _raise_on_fastpath_err_flag(applied, f"management IP -> {address}/{netmask}")
-        after = parse.parse_xui_form_page(self.session.get_page(path), page=path)
-        got = (
-            after.fields.get(fields.address),
-            after.fields.get(fields.netmask),
-            after.fields.get(fields.gateway),
-        )
+        write = mgmt_ip_write(address, netmask, gateway, was)
+        with write.step():
+            applied = self.session.post_form(
+                page.action,
+                forms.xui_form_apply_form(
+                    page,
+                    _mgmt_ip_changes(fields, address, netmask, gateway),
+                    button=fields.apply_button,
+                ),
+            )
+            _raise_on_fastpath_err_flag(
+                applied, f"management IP -> {address}/{netmask}"
+            )
+        with write.read_back():
+            after = parse.parse_xui_form_page(self.session.get_page(path), page=path)
+            got = (
+                after.fields.get(fields.address),
+                after.fields.get(fields.netmask),
+                after.fields.get(fields.gateway),
+            )
         if got != (address, netmask, gateway):
             raise WriteVerificationError(
                 f"management IP did not read back as {address}/{netmask} via "
                 f"{gateway} on {path}",
-                before=(
-                    page.fields.get(fields.address),
-                    page.fields.get(fields.netmask),
-                    page.fields.get(fields.gateway),
-                ),
+                before=was,
                 after=got,
             )
 
@@ -1796,7 +2050,9 @@ class HttpWriter:
                     "SSL-certificate upload replaces the switch's running "
                     "certificate and is disruptive; pass force=True"
                 )
-            _check_goahead_upload_response(self.session.post_xml(path, body))
+            write = SentWrite("HTTPS certificate upload")
+            with write.step():
+                _check_goahead_upload_response(self.session.post_xml(path, body))
             return
         path, fields, payload = _cert_upload_multipart(self._spec, cert_pem, key_pem)
         if not force:
@@ -1804,9 +2060,11 @@ class HttpWriter:
                 "SSL-certificate upload replaces the switch's running "
                 "certificate and is disruptive; pass force=True"
             )
-        _check_multipart_cert_response(
-            self.session.post_multipart(path, fields, payload)
-        )
+        write = SentWrite("HTTPS certificate upload")
+        with write.step():
+            _check_multipart_cert_response(
+                self.session.post_multipart(path, fields, payload)
+            )
 
     def _poe_admin(self, port: int) -> bool:
         path = _require_path(self.model.key, self._spec.poe_status_path, "PoE status")
@@ -1852,11 +2110,14 @@ class HttpWriter:
         # directly rather than a repeated <Entry>. The page's own JS rejects
         # '&' in this field client-side; the value is XML-escaped here, and the
         # switch's verdict is what the statusCode check reports.
-        self._goahead_write(
-            goahead.write_body("DeviceBasicInfo", "set", [{"deviceName": name}]),
-            f"hostname -> {name!r}",
-        )
-        after = parse.parse_goahead_hostname(self.session.get_page(path))
+        write = SentWrite(f"host name -> {name!r}", before)
+        with write.step():
+            self._goahead_write(
+                goahead.write_body("DeviceBasicInfo", "set", [{"deviceName": name}]),
+                f"hostname -> {name!r}",
+            )
+        with write.read_back():
+            after = parse.parse_goahead_hostname(self.session.get_page(path))
         if after != name:
             raise WriteVerificationError(
                 f"hostname did not read back as {name!r}", before=before, after=after
@@ -1909,31 +2170,34 @@ class HttpWriter:
             before.subnet_mask,
             before.gateway_address,
         )
-        self.session.post_form(
-            path,
-            forms.gs110emx_switch_info_form(
-                switch_name=name,
-                dhcp_mode=(
-                    forms.EMX_DHCP_ON
-                    if before.ip_mode is IpMode.DHCP
-                    else forms.EMX_DHCP_OFF
+        write = SentWrite(f"host name -> {name!r}", before.switch_name)
+        with write.step():
+            self.session.post_form(
+                path,
+                forms.gs110emx_switch_info_form(
+                    switch_name=name,
+                    dhcp_mode=(
+                        forms.EMX_DHCP_ON
+                        if before.ip_mode is IpMode.DHCP
+                        else forms.EMX_DHCP_OFF
+                    ),
+                    ip_address=before.ip_address,
+                    subnet_mask=before.subnet_mask,
+                    gateway_address=before.gateway_address,
                 ),
-                ip_address=before.ip_address,
-                subnet_mask=before.subnet_mask,
-                gateway_address=before.gateway_address,
-            ),
-        )
-        after = parse.parse_sysinfo(self.session.get_page(path))
-        # The addressing check comes FIRST and is the one that matters: a
-        # rename that moved the management address is a far worse outcome than
-        # a rename that did not happen, and the caller must hear about it even
-        # if the name did change.
-        now = (
-            after.ip_mode,
-            after.ip_address,
-            after.subnet_mask,
-            after.gateway_address,
-        )
+            )
+        with write.read_back():
+            after = parse.parse_sysinfo(self.session.get_page(path))
+            # The addressing check comes FIRST and is the one that matters: a
+            # rename that moved the management address is a far worse outcome than
+            # a rename that did not happen, and the caller must hear about it even
+            # if the name did change.
+            now = (
+                after.ip_mode,
+                after.ip_address,
+                after.subnet_mask,
+                after.gateway_address,
+            )
         if now != addressing:
             raise WriteVerificationError(
                 "the host-name write CHANGED this switch's management "
@@ -1995,11 +2259,14 @@ class HttpWriter:
             return next((p.speed_config for p in rows if p.port == port), None)
 
         before = configured(self.session.get_page(path))
-        self._goahead_write(
-            goahead.port_speed_body(goahead.port_interface_name(port), port, speed),
-            f"port {port} speed -> {speed}",
-        )
-        after = configured(self.session.get_page(path))
+        write = SentWrite(f"speed of port {port} -> {speed}", before)
+        with write.step():
+            self._goahead_write(
+                goahead.port_speed_body(goahead.port_interface_name(port), port, speed),
+                f"port {port} speed -> {speed}",
+            )
+        with write.read_back():
+            after = configured(self.session.get_page(path))
         if after != speed:
             raise WriteVerificationError(
                 f"speed for port {port} did not read back as {speed}",
@@ -2113,16 +2380,19 @@ class HttpWriter:
             raise HttpUnexpectedPageError(
                 f"the syslog page renders no row for {host!r}"
             )
-        self.session.post_form(
-            page.action,
-            forms.xui_row_delete_form(
-                page,
-                row,
-                status_column=parse.SYSLOG_HOST_ROW_STATUS,
-                button=_XUI_SYSLOG_DELETE,
-            ),
-        )
-        after = parse.parse_xui_syslog(self.session.get_page(self._syslog_path()))
+        write = SentWrite(f"removal of syslog collector {host!r}", before.servers)
+        with write.step():
+            self.session.post_form(
+                page.action,
+                forms.xui_row_delete_form(
+                    page,
+                    row,
+                    status_column=parse.SYSLOG_HOST_ROW_STATUS,
+                    button=_XUI_SYSLOG_DELETE,
+                ),
+            )
+        with write.read_back():
+            after = parse.parse_xui_syslog(self.session.get_page(self._syslog_path()))
         if any(s.host == host for s in after.servers):
             raise WriteVerificationError(
                 f"syslog collector {host!r} is still configured after delete",
@@ -2187,11 +2457,14 @@ class AsyncHttpWriter:
 
     async def _goahead_poe_admin(self, port: int, on: bool) -> None:
         before = await self._poe_admin(port)
-        await self._goahead_write(
-            goahead.poe_admin_body(goahead.port_interface_name(port), on),
-            f"PoE port {port} admin -> {on}",
-        )
-        after = await self._poe_admin(port)
+        write = SentWrite(f"PoE admin of port {port} -> {on}", before)
+        with write.step():
+            await self._goahead_write(
+                goahead.poe_admin_body(goahead.port_interface_name(port), on),
+                f"PoE port {port} admin -> {on}",
+            )
+        with write.read_back():
+            after = await self._poe_admin(port)
         if after != on:
             raise WriteVerificationError(
                 f"PoE port {port} did not read back as on={on}",
@@ -2211,18 +2484,35 @@ class AsyncHttpWriter:
 
         limits = timeouts or PoeCycleTimeouts()
         before = await self._poe_status(port)
-        await self._goahead_poe_admin(port, on=False)
-        await self._goahead_poe_admin(port, on=True)
-        deadline = clock() + limits.on_timeout
-        while not poe_cycle_complete(before, await self._poe_status(port)):
-            if clock() >= deadline:
-                raise WriteVerificationError(
-                    f"PoE port {port} did not come back after the power cycle "
-                    f"within {limits.on_timeout}s",
-                    before=before,
-                    after=await self._poe_status(port),
-                )
-            await sleep(limits.poll_interval)
+        write = SentWrite(f"PoE power cycle of port {port}", before)
+
+        async def restore(on: bool) -> None:
+            await self._goahead_write(
+                goahead.poe_admin_body(goahead.port_interface_name(port), on),
+                f"PoE port {port} admin -> {on}",
+            )
+
+        async def status() -> PoEStatus | None:
+            with write.read_back():
+                return await self._poe_status(port)
+
+        cycle = PoeCycle(self.model.key, port, before, write)
+        async with async_restoring(cycle, restore):
+            with write.step("PoE off"):
+                await self._goahead_poe_admin(port, on=False)
+            cycle.on_sent = True
+            with write.step("PoE on"):
+                await self._goahead_poe_admin(port, on=True)
+            deadline = clock() + limits.on_timeout
+            while not poe_cycle_complete(before, await status()):
+                if clock() >= deadline:
+                    raise WriteVerificationError(
+                        f"PoE port {port} did not come back after the power cycle "
+                        f"within {limits.on_timeout}s",
+                        before=before,
+                        after=await status(),
+                    )
+                await sleep(limits.poll_interval)
 
     async def _goahead_membership(
         self,
@@ -2261,13 +2551,16 @@ class AsyncHttpWriter:
             return next((p.description for p in rows if p.port == port), None)
 
         before = described(await self.session.get_page(path))
-        await self._goahead_write(
-            goahead.port_config_body(
-                goahead.port_interface_name(port), port, description=description
-            ),
-            f"port {port} description",
-        )
-        after = described(await self.session.get_page(path))
+        write = description_write(port, description, before)
+        with write.step():
+            await self._goahead_write(
+                goahead.port_config_body(
+                    goahead.port_interface_name(port), port, description=description
+                ),
+                f"port {port} description",
+            )
+        with write.read_back():
+            after = described(await self.session.get_page(path))
         want = description or None
         if after != want:
             raise WriteVerificationError(
@@ -2280,11 +2573,16 @@ class AsyncHttpWriter:
         self, vlan: int, port: int, mode: VlanMode
     ) -> None:
         before = await self._goahead_mode_of(vlan, port)
-        await self._goahead_write(
-            goahead.vlan_membership_body(vlan, goahead.port_interface_name(port), mode),
-            f"VLAN {vlan} membership for port {port} -> {mode.value}",
-        )
-        after = await self._goahead_mode_of(vlan, port)
+        write = membership_write(vlan, port, mode, before)
+        with write.step():
+            await self._goahead_write(
+                goahead.vlan_membership_body(
+                    vlan, goahead.port_interface_name(port), mode
+                ),
+                f"VLAN {vlan} membership for port {port} -> {mode.value}",
+            )
+        with write.read_back():
+            after = await self._goahead_mode_of(vlan, port)
         if after is not mode:
             raise WriteVerificationError(
                 f"VLAN {vlan} port {port} did not read back as {mode.value}",
@@ -2304,13 +2602,16 @@ class AsyncHttpWriter:
             return next((p.admin_enabled for p in rows if p.port == port), None)
 
         before = admin_of(await self.session.get_page(path))
-        await self._goahead_write(
-            goahead.port_config_body(
-                goahead.port_interface_name(port), port, admin_enabled=enabled
-            ),
-            f"port {port} admin -> {enabled}",
-        )
-        after = admin_of(await self.session.get_page(path))
+        write = SentWrite(f"admin state of port {port} -> {enabled}", before)
+        with write.step():
+            await self._goahead_write(
+                goahead.port_config_body(
+                    goahead.port_interface_name(port), port, admin_enabled=enabled
+                ),
+                f"port {port} admin -> {enabled}",
+            )
+        with write.read_back():
+            after = admin_of(await self.session.get_page(path))
         if after is not enabled:
             raise WriteVerificationError(
                 f"port {port} did not read back as enabled={enabled}",
@@ -2335,8 +2636,11 @@ class AsyncHttpWriter:
         form = forms.poe_apply_form(
             port=port, on=on, is_epx=self._spec.is_epx_poe, csrf_hash=_csrf(page)
         )
-        await self.session.post_form(path, form)
-        after = await self._poe_admin(port)
+        write = SentWrite(f"PoE admin of port {port} -> {on}", before)
+        with write.step():
+            await self.session.post_form(path, form)
+        with write.read_back():
+            after = await self._poe_admin(port)
         if after != on:
             raise WriteVerificationError(
                 f"PoE port {port} did not read back as on={on}",
@@ -2349,18 +2653,21 @@ class AsyncHttpWriter:
         page = parse.parse_xui_list_page(await self.session.get_page(path), page=path)
         row = _find_xui_row(page, port, _XUI_POE_IFNAME, f"{self.model.key!r} PoE")
         before = row.field(_XUI_POE_ADMIN)
-        applied = await self.session.post_form(
-            page.action,
-            forms.xui_row_apply_form(
-                page,
-                row,
-                {_XUI_POE_ADMIN: _xui_enabled(on)},
-                button="v_2_1_2",
-                omit=_XUI_POE_APPLY_OMITS,
-            ),
-        )
-        _raise_on_fastpath_err_flag(applied, f"PoE port {port} admin -> {on}")
-        after = await self._poe_admin(port)
+        write = SentWrite(f"PoE admin of port {port} -> {on}", before)
+        with write.step():
+            applied = await self.session.post_form(
+                page.action,
+                forms.xui_row_apply_form(
+                    page,
+                    row,
+                    {_XUI_POE_ADMIN: _xui_enabled(on)},
+                    button="v_2_1_2",
+                    omit=_XUI_POE_APPLY_OMITS,
+                ),
+            )
+            _raise_on_fastpath_err_flag(applied, f"PoE port {port} admin -> {on}")
+        with write.read_back():
+            after = await self._poe_admin(port)
         if after != on:
             raise WriteVerificationError(
                 f"PoE port {port} did not read back as on={on} on {path}",
@@ -2388,9 +2695,11 @@ class AsyncHttpWriter:
             await self._xui_poe_reset(path, port)
             return
         page = await self.session.get_page(path)
-        await self.session.post_form(
-            path, forms.poe_reset_form(port=port, csrf_hash=_csrf(page))
-        )
+        write = SentWrite(f"PoE power cycle of port {port}")
+        with write.step():
+            await self.session.post_form(
+                path, forms.poe_reset_form(port=port, csrf_hash=_csrf(page))
+            )
 
     async def clear_poe_fault(
         self,
@@ -2413,25 +2722,29 @@ class AsyncHttpWriter:
             await self._xui_poe_reset(path, port)
             return
         page = await self.session.get_page(path)
-        await self.session.post_form(
-            path, forms.poe_reset_form(port=port, csrf_hash=_csrf(page))
-        )
+        write = SentWrite(f"PoE fault clear on port {port}")
+        with write.step():
+            await self.session.post_form(
+                path, forms.poe_reset_form(port=port, csrf_hash=_csrf(page))
+            )
 
     async def _xui_poe_reset(self, path: str, port: int) -> None:
         """Async twin of ``HttpWriter._xui_poe_reset`` (see its docs)."""
         page = parse.parse_xui_list_page(await self.session.get_page(path), page=path)
         row = _find_xui_row(page, port, _XUI_POE_IFNAME, f"{self.model.key!r} PoE")
-        applied = await self.session.post_form(
-            page.action,
-            forms.xui_row_apply_form(
-                page,
-                row,
-                {_XUI_POE_RESET: _XUI_POE_RESET_VALUE},
-                button=_poe_reset_button(page, self.model.key),
-                omit=_XUI_POE_RESET_OMITS,
-            ),
-        )
-        _raise_on_fastpath_err_flag(applied, f"PoE reset of port {port}")
+        write = SentWrite(f"PoE reset of port {port}")
+        with write.step():
+            applied = await self.session.post_form(
+                page.action,
+                forms.xui_row_apply_form(
+                    page,
+                    row,
+                    {_XUI_POE_RESET: _XUI_POE_RESET_VALUE},
+                    button=_poe_reset_button(page, self.model.key),
+                    omit=_XUI_POE_RESET_OMITS,
+                ),
+            )
+            _raise_on_fastpath_err_flag(applied, f"PoE reset of port {port}")
 
     async def _require_vlan_exists(self, vlan: int) -> None:
         """Async twin of ``HttpWriter._require_vlan_exists`` (see its docs)."""
@@ -2454,11 +2767,14 @@ class AsyncHttpWriter:
         await self._require_vlan_exists(vlan)
         if _is_xml_api_dialect(self._spec):
             before = dict(parse.parse_goahead_pvids(await self.session.get_page(path)))
-            await self._goahead_write(
-                goahead.pvid_body(goahead.port_interface_name(port), vlan),
-                f"PVID for port {port} -> {vlan}",
-            )
-            now = dict(parse.parse_goahead_pvids(await self.session.get_page(path)))
+            write = SentWrite(f"PVID of port {port} -> {vlan}", before.get(port))
+            with write.step():
+                await self._goahead_write(
+                    goahead.pvid_body(goahead.port_interface_name(port), vlan),
+                    f"PVID for port {port} -> {vlan}",
+                )
+            with write.read_back():
+                now = dict(parse.parse_goahead_pvids(await self.session.get_page(path)))
             if now.get(port) != vlan:
                 raise WriteVerificationError(
                     f"PVID for port {port} did not read back as {vlan}",
@@ -2470,10 +2786,13 @@ class AsyncHttpWriter:
             await self._set_gs110emx_pvid(path, port, vlan)
             return
         page = await self.session.get_page(path)
-        await self.session.post_form(
-            path, forms.pvid_form(port=port, vlan=vlan, csrf_hash=_csrf(page))
-        )
-        after = dict(parse.parse_pvids(await self.session.get_page(path)))
+        write = SentWrite(f"PVID of port {port} -> {vlan}")
+        with write.step():
+            await self.session.post_form(
+                path, forms.pvid_form(port=port, vlan=vlan, csrf_hash=_csrf(page))
+            )
+        with write.read_back():
+            after = dict(parse.parse_pvids(await self.session.get_page(path)))
         if after.get(port) != vlan:
             raise WriteVerificationError(
                 f"PVID for port {port} did not read back as {vlan}",
@@ -2490,24 +2809,19 @@ class AsyncHttpWriter:
                 f"{page}: port {port} is not one of this switch's ports "
                 f"({sorted(before)})"
             )
-        reply = await self.session.post_form(
-            path, forms.gs110emx_pvid_form(port=port, vlan=vlan)
-        )
-        err = parse.parse_gs110emx_err_msg(reply)
-        if err:
-            raise HttpError(
-                f"{page}: switch refused PVID for port {port} -> {vlan}; "
-                f"it said: {err!r}"
+        write = SentWrite(f"PVID of port {port} -> {vlan}", before[port])
+        with write.step():
+            reply = await self.session.post_form(
+                path, forms.gs110emx_pvid_form(port=port, vlan=vlan)
             )
-        try:
+            err = parse.parse_gs110emx_err_msg(reply)
+            if err:
+                raise HttpError(
+                    f"{page}: switch refused PVID for port {port} -> {vlan}; "
+                    f"it said: {err!r}"
+                )
+        with write.read_back():
             after = dict(parse.parse_gs110emx_pvids(await self.session.get_page(path)))
-        except HttpError as exc:
-            raise WriteVerificationError(
-                f"PVID for port {port} was sent as {vlan}, but could not be read "
-                f"back, so whether it took effect is unknown: {exc}",
-                before=before[port],
-                after=None,
-            ) from exc
         if after.get(port) != vlan:
             raise WriteVerificationError(
                 f"PVID for port {port} did not read back as {vlan} on {page}",
@@ -2536,21 +2850,59 @@ class AsyncHttpWriter:
         before = states.get(port)
         states[port] = mode
         hidden = forms.membership_hidden_mem(states, self.model.port_count)
-        await self.session.post_form(
-            path,
-            forms.membership_form(vlan=vlan, hidden_mem=hidden, csrf_hash=_csrf(html)),
-        )
-        try:
+        write = membership_write(vlan, port, mode, before)
+        with write.step():
+            await self.session.post_form(
+                path,
+                forms.membership_form(
+                    vlan=vlan, hidden_mem=hidden, csrf_hash=_csrf(html)
+                ),
+            )
+        with write.read_back():
             verify = await self._read_plus_membership(path, vlan)
             after = parse.parse_membership(verify, self.model.port_count)
-        except HttpError as exc:
-            raise _sent_but_unverified(vlan, port, mode, before, exc) from exc
         if after.get(port) is not mode:
             raise WriteVerificationError(
                 f"VLAN {vlan} port {port} did not read back as {mode.value}",
                 before=before,
                 after=after.get(port),
             )
+
+    async def _create_gs110emx_vlan(self, vlan: int) -> None:
+        """Async twin of ``HttpWriter._create_gs110emx_vlan`` (see its docs)."""
+        path = _require_path(self.model.key, self._spec.vlan_rows_path, "VLAN rows")
+        _require_gs110emx_vlan_id(vlan)
+        before = parse.parse_gs110emx_vlan_page(await self.session.get_page(path))
+        what = f"create VLAN {vlan}"
+        body = _gs110emx_vlan_add_body(before, vlan)
+        expected = {**before.vlans, vlan: ""}
+        write = SentWrite(what, (before.status, before.vlans))
+        with write.step():
+            reply = await self.session.post_form(path, body)
+        with write.read_back():
+            write.hint = _gs110emx_said(reply)
+            after = parse.parse_gs110emx_vlan_page(await self.session.get_page(path))
+        _check_gs110emx_vlan_write(before, after, expected, what, reply)
+
+    async def _delete_gs110emx_vlan(self, vlan: int) -> None:
+        """Async twin of ``HttpWriter._delete_gs110emx_vlan`` (see its docs)."""
+        path = _require_path(self.model.key, self._spec.vlan_rows_path, "VLAN rows")
+        pvid_path = _require_path(self.model.key, self._spec.pvid_path, "PVID")
+        _require_gs110emx_vlan_id(vlan)
+        _require_no_gs110emx_pvid(
+            await self.session.get_page(pvid_path), vlan, self.model.port_count
+        )
+        before = parse.parse_gs110emx_vlan_page(await self.session.get_page(path))
+        what = f"delete VLAN {vlan}"
+        body = _gs110emx_vlan_delete_body(before, vlan)
+        expected = {vid: ports for vid, ports in before.vlans.items() if vid != vlan}
+        write = SentWrite(what, (before.status, before.vlans))
+        with write.step():
+            reply = await self.session.post_form(path, body)
+        with write.read_back():
+            write.hint = _gs110emx_said(reply)
+            after = parse.parse_gs110emx_vlan_page(await self.session.get_page(path))
+        _check_gs110emx_vlan_write(before, after, expected, what, reply)
 
     async def _set_gs110emx_membership(
         self, path: str, vlan: int, port: int, mode: VlanMode
@@ -2562,15 +2914,15 @@ class AsyncHttpWriter:
         before, hidden = _gs110emx_hidden_mem_with(
             before_html, port, mode, self.model.port_count, page
         )
-        applied = await self.session.post_form(
-            path, forms.gs110emx_membership_apply_form(vlan=vlan, hidden_mem=hidden)
-        )
-        _check_gs110emx_membership_apply(applied, vlan, port, mode, page)
-        try:
+        write = membership_write(vlan, port, mode, before)
+        with write.step():
+            applied = await self.session.post_form(
+                path, forms.gs110emx_membership_apply_form(vlan=vlan, hidden_mem=hidden)
+            )
+            _check_gs110emx_membership_apply(applied, vlan, port, mode, page)
+        with write.read_back():
             after_html = await self._read_gs110emx_membership(path, vlan)
             after = parse.parse_membership(after_html, self.model.port_count, page=page)
-        except HttpError as exc:
-            raise _sent_but_unverified(vlan, port, mode, before, exc) from exc
         if after.get(port) is not mode:
             raise WriteVerificationError(
                 f"VLAN {vlan} port {port} did not read back as {mode.value} on {page}"
@@ -2600,19 +2952,22 @@ class AsyncHttpWriter:
         get_path, post_path = fastpath_membership_paths(self._spec, self.model.key)
         before = await self._read_fastpath_membership(vlan, get_path, post_path)
         hidden = parse.fastpath_hidden_mem_with(before, port, mode)
-        applied = await self.session.post_form(
-            post_path,
-            forms.fastpath_membership_form(
-                before, vlan=vlan, hidden_mem=hidden, apply=True
-            ),
+        write = SentWrite(
+            f"VLAN {vlan} membership of port {port} -> {mode.value}",
+            before.configured.get(port),
         )
-        _raise_on_fastpath_err_flag(applied, f"VLAN {vlan} port {port} -> {mode.value}")
-        try:
+        with write.step():
+            applied = await self.session.post_form(
+                post_path,
+                forms.fastpath_membership_form(
+                    before, vlan=vlan, hidden_mem=hidden, apply=True
+                ),
+            )
+            _raise_on_fastpath_err_flag(
+                applied, f"VLAN {vlan} port {port} -> {mode.value}"
+            )
+        with write.read_back():
             after = await self._read_fastpath_membership(vlan, get_path, post_path)
-        except HttpError as exc:
-            raise _sent_but_unverified(
-                vlan, port, mode, before.configured.get(port), exc
-            ) from exc
         if after.configured.get(port) is not mode:
             raise WriteVerificationError(
                 f"VLAN {vlan} port {port} did not read back as {mode.value} on "
@@ -2642,14 +2997,13 @@ class AsyncHttpWriter:
         page = await self._xui_vlan_page(path)
         before = _xui_vlan_state(page)
         what = f"create VLAN {vlan}"
-        applied = await self.session.post_form(
-            page.action, _xui_vlan_add_body(page, vlan, name)
-        )
-        _raise_on_fastpath_err_flag(applied, what)
-        try:
+        body = _xui_vlan_add_body(page, _xui_vlan_layout(self._spec), vlan, name)
+        write = SentWrite(what, before)
+        with write.step():
+            applied = await self.session.post_form(page.action, body)
+            _raise_on_fastpath_err_flag(applied, what)
+        with write.read_back():
             after = _xui_vlan_state(await self._xui_vlan_page(path))
-        except HttpError as exc:
-            raise _xui_vlans_unread(before, what, exc) from exc
         created = {str(vlan): (name, "Static")}
         expected = before._replace(vlans=before.vlans | created)
         _verify_xui_vlans(before, after, expected, what, applied)
@@ -2659,14 +3013,13 @@ class AsyncHttpWriter:
         page = await self._xui_vlan_page(path)
         before = _xui_vlan_state(page)
         what = f"delete VLAN {vlan}"
-        applied = await self.session.post_form(
-            page.action, _xui_vlan_delete_body(page, vlan)
-        )
-        _raise_on_fastpath_err_flag(applied, what)
-        try:
+        body = _xui_vlan_delete_body(page, _xui_vlan_layout(self._spec), vlan)
+        write = SentWrite(what, before)
+        with write.step():
+            applied = await self.session.post_form(page.action, body)
+            _raise_on_fastpath_err_flag(applied, what)
+        with write.read_back():
             after = _xui_vlan_state(await self._xui_vlan_page(path))
-        except HttpError as exc:
-            raise _xui_vlans_unread(before, what, exc) from exc
         rest = {vid: cells for vid, cells in before.vlans.items() if vid != str(vlan)}
         expected = before._replace(vlans=rest)
         _verify_xui_vlans(before, after, expected, what, applied)
@@ -2686,13 +3039,22 @@ class AsyncHttpWriter:
         return html
 
     async def create_vlan(self, vlan: int, name: str, *, force: bool = False) -> None:
+        if self._spec.html_dialect is HtmlDialect.GS110EMX:
+            # No name field on the page, and NSDP cannot store one either: the
+            # name is ignored, as NsdpWriter.create_vlan ignores it.
+            del name, force  # an empty VLAN disturbs no port
+            await self._create_gs110emx_vlan(vlan)
+            return
         if _is_xml_api_dialect(self._spec):
             del force
             before = await self._goahead_vlan_ids()
-            await self._goahead_write(
-                goahead.vlan_create_body(vlan, name), f"create VLAN {vlan}"
-            )
-            after_ids = await self._goahead_vlan_ids()
+            write = SentWrite(f"creation of VLAN {vlan}", sorted(before))
+            with write.step():
+                await self._goahead_write(
+                    goahead.vlan_create_body(vlan, name), f"create VLAN {vlan}"
+                )
+            with write.read_back():
+                after_ids = await self._goahead_vlan_ids()
             if vlan not in after_ids:
                 raise WriteVerificationError(
                     f"VLAN {vlan} was not created",
@@ -2708,23 +3070,33 @@ class AsyncHttpWriter:
         del name, force
         path = _require_path(self.model.key, self._spec.vlan_config_path, "VLAN config")
         page = await self.session.get_page(path)
-        await self.session.post_form(
-            path, forms.vlan_add_form(vlan=vlan, csrf_hash=_csrf(page))
-        )
-        after = parse.parse_vlan_ids(await self.session.get_page(path))
+        write = SentWrite(f"creation of VLAN {vlan}")
+        with write.step():
+            await self.session.post_form(
+                path, forms.vlan_add_form(vlan=vlan, csrf_hash=_csrf(page))
+            )
+        with write.read_back():
+            after = parse.parse_vlan_ids(await self.session.get_page(path))
         if vlan not in after:
             raise WriteVerificationError(
                 f"VLAN {vlan} was not created", before=None, after=after
             )
 
     async def delete_vlan(self, vlan: int, *, force: bool = False) -> None:
+        if self._spec.html_dialect is HtmlDialect.GS110EMX:
+            del force  # the facade guards protected member ports
+            await self._delete_gs110emx_vlan(vlan)
+            return
         if _is_xml_api_dialect(self._spec):
             del force
             before = await self._goahead_vlan_ids()
-            await self._goahead_write(
-                goahead.vlan_delete_body(vlan), f"delete VLAN {vlan}"
-            )
-            after_ids = await self._goahead_vlan_ids()
+            write = SentWrite(f"deletion of VLAN {vlan}", sorted(before))
+            with write.step():
+                await self._goahead_write(
+                    goahead.vlan_delete_body(vlan), f"delete VLAN {vlan}"
+                )
+            with write.read_back():
+                after_ids = await self._goahead_vlan_ids()
             if vlan in after_ids:
                 raise WriteVerificationError(
                     f"VLAN {vlan} was not deleted",
@@ -2743,13 +3115,16 @@ class AsyncHttpWriter:
         idx = _vlan_checkbox_index(page, vlan)
         if idx is None:
             raise HttpUnexpectedPageError(f"VLAN {vlan} not present to delete")
-        await self.session.post_form(
-            path,
-            forms.vlan_delete_form(
-                vlan=vlan, checkbox_index=idx, csrf_hash=_csrf(page)
-            ),
-        )
-        after = parse.parse_vlan_ids(await self.session.get_page(path))
+        write = SentWrite(f"deletion of VLAN {vlan}")
+        with write.step():
+            await self.session.post_form(
+                path,
+                forms.vlan_delete_form(
+                    vlan=vlan, checkbox_index=idx, csrf_hash=_csrf(page)
+                ),
+            )
+        with write.read_back():
+            after = parse.parse_vlan_ids(await self.session.get_page(path))
         if vlan in after:
             raise WriteVerificationError(
                 f"VLAN {vlan} was not deleted", before=None, after=after
@@ -2793,22 +3168,25 @@ class AsyncHttpWriter:
             page, port, _XUI_PORT_IFNAME, f"{self.model.key!r} port configuration"
         )
         before = row.field(_XUI_PORT_ADMIN)
-        applied = await self.session.post_form(
-            page.action,
-            forms.xui_row_apply_form(
-                page,
-                row,
-                {_XUI_PORT_ADMIN: _xui_enabled(enabled)},
-                button="v_2_1_2",
-            ),
-        )
-        _raise_on_fastpath_err_flag(applied, f"port {port} admin mode -> {enabled}")
-        after = _find_xui_row(
-            parse.parse_xui_list_page(await self.session.get_page(path), page=path),
-            port,
-            _XUI_PORT_IFNAME,
-            f"{self.model.key!r} port configuration",
-        ).field(_XUI_PORT_ADMIN)
+        write = SentWrite(f"admin state of port {port} -> {enabled}", before)
+        with write.step():
+            applied = await self.session.post_form(
+                page.action,
+                forms.xui_row_apply_form(
+                    page,
+                    row,
+                    {_XUI_PORT_ADMIN: _xui_enabled(enabled)},
+                    button="v_2_1_2",
+                ),
+            )
+            _raise_on_fastpath_err_flag(applied, f"port {port} admin mode -> {enabled}")
+        with write.read_back():
+            after = _find_xui_row(
+                parse.parse_xui_list_page(await self.session.get_page(path), page=path),
+                port,
+                _XUI_PORT_IFNAME,
+                f"{self.model.key!r} port configuration",
+            ).field(_XUI_PORT_ADMIN)
         if after != _xui_enabled(enabled):
             raise WriteVerificationError(
                 f"port {port} admin mode did not read back as "
@@ -2831,30 +3209,37 @@ class AsyncHttpWriter:
                 "leave the switch unreachable; pass force=True"
             )
         page = parse.parse_xui_form_page(await self.session.get_page(path), page=path)
-        applied = await self.session.post_form(
-            page.action,
-            forms.xui_form_apply_form(
-                page,
-                _mgmt_ip_changes(fields, address, netmask, gateway),
-                button=fields.apply_button,
-            ),
+        was = tuple(
+            page.fields.get(name)
+            for name in (fields.address, fields.netmask, fields.gateway)
         )
-        _raise_on_fastpath_err_flag(applied, f"management IP -> {address}/{netmask}")
-        after = parse.parse_xui_form_page(await self.session.get_page(path), page=path)
-        got = (
-            after.fields.get(fields.address),
-            after.fields.get(fields.netmask),
-            after.fields.get(fields.gateway),
-        )
+        write = mgmt_ip_write(address, netmask, gateway, was)
+        with write.step():
+            applied = await self.session.post_form(
+                page.action,
+                forms.xui_form_apply_form(
+                    page,
+                    _mgmt_ip_changes(fields, address, netmask, gateway),
+                    button=fields.apply_button,
+                ),
+            )
+            _raise_on_fastpath_err_flag(
+                applied, f"management IP -> {address}/{netmask}"
+            )
+        with write.read_back():
+            after = parse.parse_xui_form_page(
+                await self.session.get_page(path), page=path
+            )
+            got = (
+                after.fields.get(fields.address),
+                after.fields.get(fields.netmask),
+                after.fields.get(fields.gateway),
+            )
         if got != (address, netmask, gateway):
             raise WriteVerificationError(
                 f"management IP did not read back as {address}/{netmask} via "
                 f"{gateway} on {path}",
-                before=(
-                    page.fields.get(fields.address),
-                    page.fields.get(fields.netmask),
-                    page.fields.get(fields.gateway),
-                ),
+                before=was,
                 after=got,
             )
 
@@ -2871,7 +3256,9 @@ class AsyncHttpWriter:
                     "SSL-certificate upload replaces the switch's running "
                     "certificate and is disruptive; pass force=True"
                 )
-            _check_goahead_upload_response(await self.session.post_xml(path, body))
+            write = SentWrite("HTTPS certificate upload")
+            with write.step():
+                _check_goahead_upload_response(await self.session.post_xml(path, body))
             return
         path, fields, payload = _cert_upload_multipart(self._spec, cert_pem, key_pem)
         if not force:
@@ -2879,9 +3266,11 @@ class AsyncHttpWriter:
                 "SSL-certificate upload replaces the switch's running "
                 "certificate and is disruptive; pass force=True"
             )
-        _check_multipart_cert_response(
-            await self.session.post_multipart(path, fields, payload)
-        )
+        write = SentWrite("HTTPS certificate upload")
+        with write.step():
+            _check_multipart_cert_response(
+                await self.session.post_multipart(path, fields, payload)
+            )
 
     async def set_hostname(self, name: str, *, force: bool = False) -> None:
         """This backend does not serve a host-name write.
@@ -2922,11 +3311,14 @@ class AsyncHttpWriter:
             return next((p.speed_config for p in rows if p.port == port), None)
 
         before = configured(await self.session.get_page(path))
-        await self._goahead_write(
-            goahead.port_speed_body(goahead.port_interface_name(port), port, speed),
-            f"port {port} speed -> {speed}",
-        )
-        after = configured(await self.session.get_page(path))
+        write = SentWrite(f"speed of port {port} -> {speed}", before)
+        with write.step():
+            await self._goahead_write(
+                goahead.port_speed_body(goahead.port_interface_name(port), port, speed),
+                f"port {port} speed -> {speed}",
+            )
+        with write.read_back():
+            after = configured(await self.session.get_page(path))
         if after != speed:
             raise WriteVerificationError(
                 f"speed for port {port} did not read back as {speed}",

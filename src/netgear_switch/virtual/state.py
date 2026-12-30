@@ -609,6 +609,9 @@ class VirtualSwitchState:
     ports: dict[int, PortSim] = field(default_factory=dict)
     vlans: dict[int, VlanSim] = field(default_factory=dict)
     pvids: dict[int, int] = field(default_factory=dict)
+    #: The GS110EMX web UI's "Advanced 802.1Q VLAN" radio button. Only that page
+    #: reads or sets it.
+    advanced_dot1q: bool = True
     poe: dict[int, PoeSim] = field(default_factory=dict)
     #: PSE group -> its power budget row.
     main_pse: dict[int, MainPseSim] = field(default_factory=dict)
@@ -1476,6 +1479,11 @@ class VirtualSwitchState:
         # what makes the reader report None rather than "". That round trip is
         # the one the live transport could not do until an empty OCTET STRING
         # learned to travel as an empty hex string.
+        if oid == oids.SYS_NAME:
+            raw = value if isinstance(value, bytes) else str(value).encode("utf-8")
+            self.hostname = raw.decode("utf-8", errors="replace")
+            return
+
         port = _tail(oids.IF_ALIAS)
         if port is not None and port in self.ports:
             text = value.decode("latin-1") if isinstance(value, bytes) else str(value)
@@ -1612,6 +1620,16 @@ class VirtualSwitchState:
                 self._refuse_vlan_creation_if_unsupported(oid)
                 if int(value) == oids.ROW_STATUS_CREATE_AND_GO:
                     self.vlans[vid] = VlanSim(name="")
+            elif int(value) in (
+                oids.ROW_STATUS_CREATE_AND_GO,
+                oids.ROW_STATUS_CREATE_AND_WAIT,
+            ):
+                # ASSUMED from RFC 2579 (RowStatus): creating a row that exists is
+                # refused. No switch was measured. A SET sent again because its
+                # reply was lost runs into this.
+                raise InconsistentValueError(
+                    f"VLAN {vid} exists already (inconsistentValue at {oid})"
+                )
             return
 
         # dot1qVlanStaticName.<vid>
@@ -1878,6 +1896,9 @@ class VirtualSwitchState:
             if sim is not None:
                 text = value[1:].decode("utf-8", errors="replace").rstrip("\x00")
                 sim.description = text or None
+        elif tag == Tag.HOSTNAME:
+            # ASSUMED from the read's shape: no NSDP rename was ever captured.
+            self.hostname = value.decode("ascii").rstrip("\x00")
         elif tag == Tag.IP_ADDRESS:
             self.mgmt.address = socket.inet_ntoa(value)
         elif tag == Tag.NETMASK:
@@ -1916,6 +1937,10 @@ class VirtualSwitchState:
         # 2026-08-03) -- a SET was accepted and read straight back through
         # get_ports, and an empty value cleared it again.
         if _is_col(oids.IF_ALIAS):
+            return True
+        # sysName accepted a SET on all five SNMP models (2026-08-02): the hosts
+        # are listed at ``oids.SYS_NAME``.
+        if oid == oids.SYS_NAME:
             return True
         poe_prefix = f"{oids.PETH_PSE_PORT_TABLE}.3.1."
         if oid.startswith(poe_prefix) and oid[len(poe_prefix) :].isdigit():

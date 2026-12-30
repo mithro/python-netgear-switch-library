@@ -20,7 +20,8 @@ from __future__ import annotations
 import pytest
 
 from netgear_switch.cli_write import deploy_certificate_scp
-from netgear_switch.transport.cli.session import CliTransportError, ShellDriver
+from netgear_switch.errors import WriteVerificationError
+from netgear_switch.transport.cli.session import ShellDriver
 
 _PROMPT = "\r\n(M4300-24X) #"
 
@@ -209,7 +210,10 @@ def test_deploy_gsm_prestuffs_write_memory() -> None:
 
 def test_copy_failure_raises() -> None:
     shell = _FakeDeployShell(fail_copy=True)
-    with pytest.raises(CliTransportError):
+    with pytest.raises(
+        WriteVerificationError,
+        match=r"not undone: 'no ip http secure-server'.*'copy .* failed trans",
+    ):
         _run_deploy(shell, chain=False, writemem_stuff=False)
     # The failure happened on the server copy, before HTTPS was re-enabled.
     assert shell.https_disabled

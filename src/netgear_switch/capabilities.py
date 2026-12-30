@@ -104,14 +104,17 @@ class Operation:
 _CLI_BACKENDS = frozenset({Backend.SSH, Backend.TELNET, Backend.CONSOLE})
 
 #: HTTP writes implemented by scraping the Plus dialect's CSRF token. A dialect
-#: without that token needs a writer of its own: gsm7252ps has one
-#: (``HttpModelSpec.vlan_rows_path``), the other FASTPATH models do not yet. See
+#: without that token needs a writer of its own: gsm7252ps and gsm7228ps have one
+#: (``HttpModelSpec.vlan_rows_path``), the M4300s do not yet. See
 #: ``endpoints.dialect_has_csrf_hash`` for the measurement.
 #:
 #: The XML-API dialect is exempt, and not as a special case: its writer posts an
 #: XML body and never scrapes a token, so "does this UI carry an <input
 #: name='hash'>" is not a question about it. Both ops are LIVE-VERIFIED there
 #: (GS728TPP 10.2.5.10, VLAN 4001 created with its name, then deleted).
+#:
+#: So is a model whose spec sets ``HttpModelSpec.vlan_rows_path``: it has a writer
+#: built for its own page (the GS110EMX).
 _CSRF_HTTP_WRITES = frozenset({"create_vlan", "delete_vlan"})
 
 READ_OPERATIONS: tuple[Operation, ...] = (

@@ -20,6 +20,7 @@ import asyncio
 import logging
 import re
 import threading
+import time
 from dataclasses import dataclass, field
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 from typing import TYPE_CHECKING
@@ -27,7 +28,7 @@ from urllib.parse import quote
 
 import httpx
 
-from ...errors import HttpAuthError, HttpError, HttpUnexpectedPageError
+from ...errors import HttpAuthError, HttpError, HttpUnexpectedPageError, reason
 from ...protocols.http.crypt import merge_hash_md5
 from ...protocols.http.endpoints import LoginScheme
 from ...protocols.http.parse import (
@@ -501,7 +502,7 @@ def _raise_if_closed(host: str, exc: RuntimeError) -> None:
 def _post_unsent(path: str, exc: httpx.HTTPError) -> HttpError:
     """The error for a POST whose own connection failed."""
     if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)):
-        return HttpError(f"POST {path} was not sent, transport error: {exc}")
+        return HttpError(f"POST {path} was not sent, transport error: {reason(exc)}")
     return _post_unknown(path, exc)
 
 
@@ -510,7 +511,7 @@ def _post_unknown(path: str, exc: Exception) -> HttpError:
     if isinstance(exc, _ClosedError):
         why = "the client was closed before the page it redirected to was read"
     else:
-        why = f"transport error: {exc or repr(exc)}"
+        why = f"transport error: {reason(exc)}"
     return _outcome_unknown(path, why)
 
 
@@ -646,6 +647,12 @@ class WebSession:
 class HttpClient(WebSession):
     """Synchronous httpx web-UI session (implements ``HttpSession``).
 
+    The first request logs in. One that finds the session lost raises, and the next
+    logs in again (a GS728TPP read does so by itself). On gsm7228ps (measured on
+    10.1.5.11, firmware 6.6.4.26) EVERY web login makes the switch save its running
+    configuration, so even a read makes all unsaved changes permanent. SNMP reads and
+    telnet logins do not. SNMP writes and other models have not been checked.
+
     Safe to share between threads: they use one session on the switch. The lock
     is held while logging in or out, never while an ordinary request waits.
     """
@@ -662,6 +669,8 @@ class HttpClient(WebSession):
     ) -> None:
         super().__init__(host, password, spec)
         self._lock = threading.Lock()
+        #: ``end``: when the call of this thread has to be over, if it has a limit.
+        self._limit = threading.local()
         scheme = "https" if secure else "http"
         self._client = httpx.Client(
             base_url=f"{scheme}://{host}",
@@ -701,7 +710,16 @@ class HttpClient(WebSession):
             self._login = login
         return login
 
+    def _time_left(self) -> float | None:
+        end: float | None = getattr(self._limit, "end", None)
+        return None if end is None else max(end - time.monotonic(), 0)
+
     def _send_one(self, request: httpx.Request) -> httpx.Response:
+        left = self._time_left()
+        if left is not None:
+            if not left:
+                raise httpx.ConnectTimeout("no time left to send it", request=request)
+            request.extensions["timeout"] = httpx.Timeout(left).as_dict()
         try:
             return self._client.send(request)
         except RuntimeError as exc:
@@ -743,7 +761,7 @@ class HttpClient(WebSession):
             resp = self._fetch(login, "POST", post_path, data=body)
             _validate_response(resp, context=f"POST {post_path}")
         except httpx.HTTPError as exc:
-            raise HttpError(f"web-UI login transport error: {exc}") from exc
+            raise HttpError(f"web-UI login transport error: {reason(exc)}") from exc
         if self._spec.session_token_field is not None:
             login.token = _extract_session_token(self._spec, resp.text)
         else:
@@ -762,7 +780,7 @@ class HttpClient(WebSession):
             resp = self._fetch(login, "GET", url)
             _validate_response(resp, context="GET System.xml?action=login")
         except httpx.HTTPError as exc:
-            raise HttpError(f"web-UI login transport error: {exc}") from exc
+            raise HttpError(f"web-UI login transport error: {reason(exc)}") from exc
         _apply_xml_api_login(self._spec, resp, login.cookies)
         return login
 
@@ -772,9 +790,14 @@ class HttpClient(WebSession):
         """A session, and the request built with that session's cookie and token.
 
         Both under the lock, so another thread's new login cannot come between."""
-        with self._lock:
+        left = self._time_left()
+        if not self._lock.acquire(timeout=-1 if left is None else left):
+            raise HttpError(f"{self._host}: nothing was sent: a login is in progress")
+        try:
             login = self._logged_in()
             return login, build(login)
+        finally:
+            self._lock.release()
 
     def _read(self, path: str) -> tuple[_Login, httpx.Response]:
         login, request = self._start(
@@ -791,7 +814,7 @@ class HttpClient(WebSession):
                 lambda: self._send_and_follow(login, request), f"GET {path}"
             )
         except httpx.HTTPError as exc:
-            raise HttpError(f"GET {path} transport error: {exc}") from exc
+            raise HttpError(f"GET {path} transport error: {reason(exc)}") from exc
         self._check_read(login, resp, path)
         return login, resp
 
@@ -853,20 +876,27 @@ class HttpClient(WebSession):
             ),
         )
 
-    def post_xml(self, path: str, body: str) -> str:
+    def post_xml(self, path: str, body: str, *, within: float | None = None) -> str:
+        """``within`` limits each wait for the switch, a login included, to what is
+        left of that many seconds. Then nothing more is sent."""
         # Every GS728TPP write POSTs a raw XML body to the session-path-prefixed
         # ``wcd`` endpoint (``_read_url`` adds the ``/<sess>/`` prefix, exactly
         # like the reads).
-        return self._post(
-            path,
-            lambda login: self._client.build_request(
-                "POST",
-                self._read_url(login, path),
-                content=body.encode("utf-8"),
-                headers={"Content-Type": "application/xml; charset=utf-8"},
-                cookies=login.cookies_now(),
-            ),
-        )
+        if within is not None:
+            self._limit.end = time.monotonic() + within
+        try:
+            return self._post(
+                path,
+                lambda login: self._client.build_request(
+                    "POST",
+                    self._read_url(login, path),
+                    content=body.encode("utf-8"),
+                    headers={"Content-Type": "application/xml; charset=utf-8"},
+                    cookies=login.cookies_now(),
+                ),
+            )
+        finally:
+            self._limit.end = None
 
     def logout(self) -> None:
         """End this session ON THE SWITCH, freeing the slot it holds.
@@ -899,7 +929,7 @@ class HttpClient(WebSession):
                 login, "GET", path, params=_token_params(self._spec, login.token)
             )
         except httpx.HTTPError as exc:
-            raise HttpError(f"GET {path} transport error: {exc}") from exc
+            raise HttpError(f"GET {path} transport error: {reason(exc)}") from exc
         _validate_response(resp, context=f"GET {path}")
 
     def close(self) -> None:
@@ -916,6 +946,8 @@ class HttpClient(WebSession):
 
 class AsyncHttpClient(WebSession):
     """Asynchronous httpx web-UI session (implements ``AsyncHttpSession``).
+
+    See ``HttpClient`` for what a login does on gsm7228ps.
 
     Safe to share between tasks: they use one session on the switch. The lock is
     held while logging in or out, never while an ordinary request waits.
@@ -1024,7 +1056,7 @@ class AsyncHttpClient(WebSession):
             resp = await self._fetch(login, "POST", post_path, data=body)
             _validate_response(resp, context=f"POST {post_path}")
         except httpx.HTTPError as exc:
-            raise HttpError(f"web-UI login transport error: {exc}") from exc
+            raise HttpError(f"web-UI login transport error: {reason(exc)}") from exc
         if self._spec.session_token_field is not None:
             login.token = _extract_session_token(self._spec, resp.text)
         else:
@@ -1043,7 +1075,7 @@ class AsyncHttpClient(WebSession):
             resp = await self._fetch(login, "GET", url)
             _validate_response(resp, context="GET System.xml?action=login")
         except httpx.HTTPError as exc:
-            raise HttpError(f"web-UI login transport error: {exc}") from exc
+            raise HttpError(f"web-UI login transport error: {reason(exc)}") from exc
         _apply_xml_api_login(self._spec, resp, login.cookies)
         return login
 
@@ -1072,7 +1104,7 @@ class AsyncHttpClient(WebSession):
                 lambda: self._send_and_follow(login, request), f"GET {path}"
             )
         except httpx.HTTPError as exc:
-            raise HttpError(f"GET {path} transport error: {exc}") from exc
+            raise HttpError(f"GET {path} transport error: {reason(exc)}") from exc
         self._check_read(login, resp, path)
         return login, resp
 
@@ -1180,7 +1212,7 @@ class AsyncHttpClient(WebSession):
                 login, "GET", path, params=_token_params(self._spec, login.token)
             )
         except httpx.HTTPError as exc:
-            raise HttpError(f"GET {path} transport error: {exc}") from exc
+            raise HttpError(f"GET {path} transport error: {reason(exc)}") from exc
         _validate_response(resp, context=f"GET {path}")
 
     async def aclose(self) -> None:

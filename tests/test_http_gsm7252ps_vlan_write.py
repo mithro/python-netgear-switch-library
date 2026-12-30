@@ -39,7 +39,7 @@ from netgear_switch.virtual.seed import seed_gsm7252ps
 from netgear_switch.virtual.state import VlanSim
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
 
     from netgear_switch.protocols.http.types import XuiListPage
 
@@ -47,6 +47,7 @@ KEY = "gsm7252ps"
 PATH = "/vlanConfiguration.html"
 VLAN = 4007
 PROTECTED = 7
+_LAYOUT = endpoints.http_spec(get_model(KEY)).vlan_rows_layout
 _FIX = Path(__file__).parent / "fixtures" / "http"
 
 
@@ -124,7 +125,7 @@ def test_no_request_carries_the_reset_field(
 
 
 def test_emulator_punishes_a_form_with_the_reset_field(live: _Live) -> None:
-    body = forms.xui_vlan_add_form(live.page(), vlan=VLAN, name="x")
+    body = forms.xui_vlan_add_form(live.page(), layout=_LAYOUT, vlan=VLAN, name="x")
     before = live.names()
     answer = live.client.post_form(f"{PATH}/a1", {**body, "v_1_1_1": "Disable"})
     assert answer == "/index.html "
@@ -146,7 +147,7 @@ def test_emulator_punishes_a_form_with_the_reset_field(live: _Live) -> None:
 def test_emulator_ignores_a_create_the_page_would_not_send(
     live: _Live, change: dict[str, str]
 ) -> None:
-    body = forms.xui_vlan_add_form(live.page(), vlan=VLAN, name="x")
+    body = forms.xui_vlan_add_form(live.page(), layout=_LAYOUT, vlan=VLAN, name="x")
     before = live.names()
     live.client.post_form(f"{PATH}/a1", {**body, **change})
     assert live.names() == before
@@ -157,7 +158,7 @@ def test_emulator_ignores_a_create_the_page_would_not_send(
 )
 def test_emulator_ignores_an_incomplete_delete(live: _Live, missing: str) -> None:
     page = live.page()
-    body = forms.xui_vlan_delete_form(page, page.rows[1])
+    body = forms.xui_vlan_delete_form(page, page.rows[1], layout=_LAYOUT)
     del body[missing]
     before = live.names()
     live.client.post_form(f"{PATH}/a1", body)
@@ -166,7 +167,7 @@ def test_emulator_ignores_an_incomplete_delete(live: _Live, missing: str) -> Non
 
 def test_the_switch_refusal_is_reported(live: _Live) -> None:
     """The page's own message reaches the caller through ``err_msg``."""
-    body = forms.xui_vlan_add_form(live.page(), vlan=5000, name="x")
+    body = forms.xui_vlan_add_form(live.page(), layout=_LAYOUT, vlan=5000, name="x")
     answer = live.client.post_form(f"{PATH}/a1", body)
     assert parse.parse_fastpath_err(answer) == (
         "Error! Value 5000 is out of range for VLAN ID. The valid range is 1 to 4093."
@@ -217,7 +218,7 @@ def test_an_unreadable_read_back_says_the_write_was_sent(
         return respond(state, path, form)  # type: ignore[arg-type]
 
     monkeypatch.setattr(web_gsm7252ps_vlan, "respond", lost_after_the_write)
-    with pytest.raises(WriteVerificationError, match="was sent, but the VLAN table"):
+    with pytest.raises(WriteVerificationError, match="was sent, but could not be read"):
         live.run(op, *args, use_async=use_async)
     assert sent == [True]
 
@@ -576,26 +577,14 @@ def test_the_vlan_page_may_take_longer_than_other_pages(
     assert waits[len(login) :] == [(PATH, 60.0), (f"{PATH}/a1", 60.0), (PATH, 60.0)]
 
 
-def _count_posts(monkeypatch: pytest.MonkeyPatch, page: str) -> list[str]:
-    """Every POST to ``page`` that a client sends, as it is sent. The emulator sees
-    one only after it has finished the one before."""
-    posts: list[str] = []
-    for client in (httpx.Client, httpx.AsyncClient):
-        real = client.send
-
-        def send(self, request, *args, real=real, **kw):  # type: ignore[no-untyped-def]
-            if request.method == "POST" and request.url.path == page:
-                posts.append(page)
-            return real(self, request, *args, **kw)
-
-        monkeypatch.setattr(client, "send", send)
-    return posts
-
-
 @pytest.mark.parametrize("use_async", [False, True])
 @pytest.mark.parametrize("op", ["create_vlan", "delete_vlan"])
 def test_a_write_that_times_out_was_sent_with_an_unknown_outcome(
-    live: _Live, op: str, use_async: bool, monkeypatch: pytest.MonkeyPatch
+    live: _Live,
+    op: str,
+    use_async: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    count_posts: Callable[..., list[str]],
 ) -> None:
     """The switch has done it, but its answer comes too late to be seen."""
     if op == "delete_vlan":
@@ -609,13 +598,15 @@ def test_a_write_that_times_out_was_sent_with_an_unknown_outcome(
         return answer
 
     monkeypatch.setattr(web_gsm7252ps_vlan, "respond", late)
-    posts = _count_posts(monkeypatch, f"{PATH}/a1")
+    posts = count_posts(f"{PATH}/a1")
     monkeypatch.setattr(
         "netgear_switch.transport.http.client._VLAN_ROWS_TIMEOUT",
         httpx.Timeout(15.0, read=0.5),
     )
     args = (VLAN, "x") if op == "create_vlan" else (VLAN,)
-    with pytest.raises(HttpError, match=f"POST {PATH}/a1 was sent, outcome unknown"):
+    with pytest.raises(
+        WriteVerificationError, match=f"POST {PATH}/a1 was sent, outcome unknown"
+    ):
         live.run(op, *args, use_async=use_async)
     assert len(posts) == 1  # never sent twice
     assert (VLAN in live.names()) is (op == "create_vlan")

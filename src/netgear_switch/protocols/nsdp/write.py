@@ -137,12 +137,11 @@ def vlan_destroy_tlv(vlan: int) -> TLVEntry:
     ``lib/src/vlan.c::ngadmin_VLANDestroy`` builds exactly
     ``newShortAttr(ATTR_VLAN_DESTROY, vlan)`` and sends it as a write request.
     That is the evidence that replaced this library's previous unproven claim
-    that "NSDP has no VLAN create/destroy tag". It is still NOT confirmed
-    against hardware: authenticated NSDP writes DO work on the reachable
-    GS110EMX (fw 1.0.2.8) now that v2 auth is implemented -- PORT_PVID and
-    VLAN_MEMBERS were written and read back live -- but destroying a VLAN on a
-    production switch was out of scope for that session, so this tag stayed
-    un-exercised. Verify-after-write in ``nsdp_write.py`` is the runtime guard.
+    that "NSDP has no VLAN create/destroy tag". Confirmed on hardware
+    2026-10-14: throwaway VLAN 4001 was deleted this way on a GS110EMX (10.1.5.25,
+    firmware 1.0.2.8), and the switch then equalled its recorded prior state
+    (commits 7631854 and 717b1ef). Not tried on the other NSDP models.
+    Verify-after-write in ``nsdp_write.py`` is the runtime guard.
     """
     return TLVEntry(Tag.VLAN_DESTROY, struct.pack(">H", vlan))
 
@@ -151,8 +150,8 @@ def port_name_tlv(port: int, name: str) -> TLVEntry:
     """Per-port description write TLV (tag 0xB000), mirroring the read shape.
 
     The READ encoding is measured (port byte + description bytes, see
-    ``Tag.PORT_NAME``); the write is the same shape and, like
-    ``vlan_destroy_tlv``, was never exercised against hardware.
+    ``Tag.PORT_NAME``); the write is the same shape and was never
+    exercised against hardware.
     """
     return TLVEntry(Tag.PORT_NAME, bytes([port]) + name.encode("utf-8"))
 

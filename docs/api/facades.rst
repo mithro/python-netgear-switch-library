@@ -39,3 +39,13 @@ Internal: the readers and writers of SNMP, the web UI and the CLI refuse a PoE
 table without every PoE port of the model.
 
 .. automodule:: netgear_switch._poe_ports
+
+Internal: what a PoE write raises when it was sent, but reading it back failed.
+
+.. automodule:: netgear_switch._read_back
+   :members:
+
+Internal: what becomes of a port whose power cycle fails or is interrupted.
+
+.. automodule:: netgear_switch._poe_cycle
+   :members:

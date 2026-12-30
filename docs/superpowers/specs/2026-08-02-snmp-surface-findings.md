@@ -678,23 +678,62 @@ forms, and the reply with most rows left out, are in
 Not measured: a refusal by the switch, a blank name, deleting a VLAN that has
 member ports, and the concurrent change described above.
 
-**gsm7228ps (10.1.5.11) sends a different form and stays refused.** Its
-`_xe_vlanConfiguration.js` is captured, and it differs:
+**gsm7228ps (10.1.5.11) sends a different form, now built, and stays refused.**
+**NO form has been sent to a real S3300**: the verdict is UNVERIFIED
+(`vlan_rows_verified` is False) until a live run. The page and the scripts it loads
+were captured on 2026-12-30, when the switch had 53 VLANs. The page was then opened
+in a browser from a local web server and its buttons pressed
+(`tests/browser_vlan_forms_gsm7228ps.py`; results in
+`gsm7228ps_vlan_submitted_forms.json`). The outer frame and nine of the scripts the
+page loads were never captured, so stand-ins took their place, and
+`_xeobj_jsvars.js` is the M4300-24X's. That the real ones change no field is
+ASSUMED.
 
-* ADD disables nothing, so what goes with it, including the reset control's
-  section, depends on the values the page renders.
-* ADD runs `addDefaultVlanName`, which turns a blank name into `VLAN4007`.
-* DELETE runs `storeLastVlanToDelete`, which fills in `2_2_1`, "Last VLAN To
-  Delete". Where the page renders that field, and under what name, is unknown.
-* Its `xui_*.js` scripts match the gsm7252ps ones, apart from a comment in
-  `xui_shed.js` and extra `id` and `aid` attributes on the controls `xui_load.js`
-  draws. They cannot replace the page: they act on whatever inputs it renders.
+Besides the fields gsm7252ps sends, without its two allocation settings:
 
-The lines behind this, from its `_xe_vlanConfiguration.js`:
+* ADD sends `v_g_2_1_6=Disable` ("Make Static") and `v_1_1_1=Disable`. **That
+  second one is the Reset Configuration control, which erases every VLAN when set.**
+  "Disable" is its "no": it is a checkbox with the values `["Enable","Disable"]`,
+  `xui_submit.js` sends the first if ticked and the second if not, and only
+  "Enable" asks "Are you sure you want to reset all the VLAN Configuration?". With
+  the box ticked, the browser sent `Enable`, and `v_6_1_5` in place of `v_6_1_4`.
+* DELETE sends `v_2_2_1`, "Last VLAN To Delete": the id of the VLAN, or of the last
+  one ticked. It does not send `v_1_1_1`.
+* A blank name is sent as `VLAN4007` (id 7: `VLAN0007`). The writer refuses a blank
+  name and names that default, so the caller always knows the name.
 
-    xeData.xa_6_1_1 = ["","","","","","","","","","","","","","","","","",[]];
-    xeData["js_6_1_1_button"]=["addDefaultVlanName","2_1_2|2_1_1"]
-    xeData["js_6_1_2_button"]=["storeLastVlanToDelete","2_2_1||2_1_2|2_1_3|2_1_5|2_1_6"]
+The writer sends nothing if the page shows the reset control as anything but
+"Disable", for DELETE too, and never sends `v_6_1_5`. The emulator erases every VLAN
+if either rule is broken. Still ASSUMED: every reply of the switch, and that a new
+VLAN has no member ports.
+
+**gsm7228ps: every web login saves the running configuration.** Measured on
+10.1.5.11, firmware 6.6.4.26, on 2026-12-30, from `show logging buffered` and
+`show startup-config`:
+
+| Login (UTC) | How | Configuration saved? |
+|---|---|---|
+| 05:10:41, 05:22:04, 05:51:38, 05:51:42 | web, all to read only | yes, at once |
+| 05:22:32, 06:02:14, 06:09:23, 06:09:57 | telnet | no |
+
+Each web login is followed at once by "UNITMGR[emWeb] ... Configuration propagation
+successful for config type 0". Afterwards the header of the saved configuration
+said "Current SNTP Synchronized Time: Dec 30 05:51:42 2026 UTC".
+
+SNMP reads did not save: `pethMainPseTable` was walked over SNMP v2c at about 05:52,
+after the last web login, and at 06:10 that header still said 05:51:42. SNMP writes
+are not measured.
+
+So on this model even an HTTP read makes unsaved changes permanent, and so does
+`upload_certificate`, which always logs in over the web. It also weakens a reload as the way back from a bad write: after the next
+web login, the saved configuration holds the bad write too. Not known: whether a web
+APPLY saves as well, and whether other models do this. There will be no live HTTP
+run on this switch unless its owner agrees.
+
+The same line, dated Aug 3 02:21:02, was once read as an operator's change to the
+syslog settings. INFERRED now: a web login made it. Not explained: it was the only
+one in the buffer. Older ones may have been overwritten, but that capture was not
+kept, so this cannot be checked.
 
 **M4300: still refused.** `/v1/scripts/_xe_vlanConfiguration.js` is a 404 on the
 -24X (10.1.5.13), whose pages carry their own cell metadata. Its handlers are
@@ -706,7 +745,6 @@ Still needed, all read-only GETs with a login:
 
 | Model | Capture |
 |---|---|
-| gsm7228ps | `/vlanConfiguration.html` |
 | m4300-24x | its VLAN Configuration page (URL assumed: `/v1/vlanConfiguration.html`) |
 | m4300-16x | the same page, plus its `NetGearAppJS.js` and `NetGearGlobalJS.js` |
 

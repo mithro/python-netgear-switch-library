@@ -1,5 +1,5 @@
 {
- "note": "Scripts of three switches' web UIs, fetched with plain GETs and no login. They are NETGEAR's and are not in this repository; tests/browser_vlan_forms.py finds them by SHA-256 in a directory you give it.",
+ "note": "Scripts of three switches' web UIs, fetched with plain GETs and no login. They are NETGEAR's and are not in this repository; tests/browser_vlan_forms.py and tests/browser_vlan_forms_gsm7228ps.py find them by SHA-256 in a directory you give them.",
  "scripts": [
   {"model": "gsm7252ps", "host": "10.1.5.22", "path": "/scripts/NetGearAppJS.js", "fetched": "2026-12-30", "bytes": 63746, "sha256": "8c4d224136ce9b69d78af9790abe77cb8399460d5d2e0866751868c78cdb1dda"},
   {"model": "gsm7252ps", "host": "10.1.5.22", "path": "/scripts/NetGearGlobalJS.js", "fetched": "2026-12-30", "bytes": 41595, "sha256": "f30bada3b8192478301cfcda8cb63a80df46b5b6a2b0a6d071d0ef3ab6a5e45f"},
@@ -12,6 +12,12 @@
   {"model": "gsm7252ps", "host": "10.1.5.22", "path": "/scripts/xui_oem_util.js", "fetched": "2026-12-30", "bytes": 11493, "sha256": "b760c6a381106cc03ec2da17f1c8f723b58467137a358337cd85399863ffc3b3"},
   {"model": "gsm7252ps", "host": "10.1.5.22", "path": "/scripts/xui_shed.js", "fetched": "2026-12-30", "bytes": 48304, "sha256": "0fd7b497f066becaf0ddd771ac96440c28a4843300a812dc141489439f60f1c0"},
   {"model": "gsm7252ps", "host": "10.1.5.22", "path": "/scripts/xui_submit.js", "fetched": "2026-12-30", "bytes": 11917, "sha256": "0575c44c898fd94b3aa1987e6346e4f6674b0728f5e7f4907ad1e76ed9d42fc6"},
+  {"model": "gsm7228ps", "host": "10.1.5.11", "path": "/base/js/chosen.jquery.js", "fetched": "2026-12-30", "bytes": 39696, "sha256": "a6f239842c24457c4bd4f0d09778f71d312d116e4b80ebde57fa7aa4bdc541a4"},
+  {"model": "gsm7228ps", "host": "10.1.5.11", "path": "/base/js/jquery-3.5.1.min.js", "fetched": "2026-12-30", "bytes": 89476, "sha256": "f7f6a5894f1d19ddad6fa392b2ece2c5e578cbf7da4ea805b6885eb6985b6e3d"},
+  {"model": "gsm7228ps", "host": "10.1.5.11", "path": "/base/js/jquery-ui-1.12.1.min.js", "fetched": "2026-12-30", "bytes": 253669, "sha256": "28ce75d953678c4942df47a11707a15e3c756021cf89090e3e6aa7ad6b6971c3"},
+  {"model": "gsm7228ps", "host": "10.1.5.11", "path": "/base/js/jquery.nanoscroller.min.js", "fetched": "2026-12-30", "bytes": 33094, "sha256": "69ea08d5d36fb38ba414924b495730f2f2c2c2834876db9c8ebb22bc71713f39"},
+  {"model": "gsm7228ps", "host": "10.1.5.11", "path": "/base/js/rollover.js", "fetched": "2026-12-30", "bytes": 102591, "sha256": "8f036171f1e8e592d6cc40d3616b809be064d1f7e55243f8d80723b6c7a12952"},
+  {"model": "gsm7228ps", "host": "10.1.5.11", "path": "/base/js/xui_enhancements.js", "fetched": "2026-12-30", "bytes": 32365, "sha256": "51eb4b89f75e0d1d63a43a7124eb73678a84fd5793dab87213ef1a8c01d15523"},
   {"model": "gsm7228ps", "host": "10.1.5.11", "path": "/scripts/NetGearAppJS.js", "fetched": "2026-12-30", "bytes": 151069, "sha256": "397d4ea1a251e71294081d53663f02159b996f2d55993da613de8716b7abe535"},
   {"model": "gsm7228ps", "host": "10.1.5.11", "path": "/scripts/NetGearGlobalJS.js", "fetched": "2026-12-30", "bytes": 46462, "sha256": "e74bcb2d51cd3a9c58c566f3f3ce7800523b7c7f76719e058dfb479dc2c973fc"},
   {"model": "gsm7228ps", "host": "10.1.5.11", "path": "/scripts/_xeobj_enum.js", "fetched": "2026-12-30", "bytes": 32945, "sha256": "ca113d62416445ebc3592e518cf3dfd1cbdcba3b25535035394a91dfa54642b2"},

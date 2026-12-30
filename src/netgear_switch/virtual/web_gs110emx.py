@@ -22,6 +22,7 @@ exactly those 2 bytes.
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING
 
 from . import web_gs110emx_templates as _t
@@ -82,6 +83,19 @@ def render_sysinfo(state: VirtualSwitchState, token: str) -> str:
         .replace("__NETMASK__", state.mgmt.netmask)
         .replace("__GATEWAY__", state.mgmt.gateway)
     )
+
+
+def apply_sysinfo(state: VirtualSwitchState, form: dict[str, str]) -> None:
+    """The same page's Apply: the name AND the addressing, all in one form.
+
+    LIVE-VERIFIED 2026-08-05 on gs110emx3 (10.1.5.27, firmware 1.0.2.8) that a
+    rename takes effect and an echoed address stays. The page that answers the
+    Apply was not captured; ASSUMED to be this one again."""
+    state.hostname = form["switch_name"]
+    state.mgmt.mode = "dhcp" if form["dhcp_mode"] == "1" else "static"
+    state.mgmt.address = form["IP_ADDRESS"]
+    state.mgmt.netmask = form["SUBNET_MASK"]
+    state.mgmt.gateway = form["GATEWAY_ADDRESS"]
 
 
 def _speed_mbps_to_text(mbps: int) -> str:
@@ -199,21 +213,113 @@ def apply_pvid(state: VirtualSwitchState, token: str, form: dict[str, str]) -> s
     return render_pvid(state, token)
 
 
-def render_cf8021q(state: VirtualSwitchState, token: str) -> str:
-    """GET Cf8021q.html -- the VLAN list (with member ports) from state,
+def render_cf8021q(state: VirtualSwitchState, token: str, err_msg: str = "") -> str:
+    """Cf8021q.html -- the VLAN list (with member ports) from state,
     byte-identical to the real page (``gs110emx_cf8021q.html``) for the same
-    values."""
+    values. How the page looks with 802.1Q VLANs off is ASSUMED: the page's own
+    ``selectObj()`` reads its state from the attribute set here."""
     rows = "".join(
         _t.CF8021Q_ROW.replace("__VID__", str(vid)).replace(
             "__MEMBERS__", " ".join(str(p) for p in sorted(vsim.member))
         )
         for vid, vsim in sorted(state.vlans.items())
     )
+    status = "Enable" if state.advanced_dot1q else "Disable"
     return (
-        _t.CF8021Q_PREFIX.replace("__GAMBIT__", token).replace("__STATUS__", "Enable")
+        _t.CF8021Q_PREFIX.replace("__GAMBIT__", token).replace("__STATUS__", status)
         + rows
-        + _t.CF8021Q_SUFFIX.replace("__ERRMSG__", "")
+        + _t.CF8021Q_SUFFIX.replace("__ERRMSG__", err_msg)
     )
+
+
+_VLAN_ADD_FIELDS = {"Gambit", "status", "ADD_VLANID", "selectedVLANs", "ACTION"}
+
+
+def handle_cf8021q(state: VirtualSwitchState, token: str, form: dict[str, str]) -> str:
+    """GET or POST Cf8021q.html; returns the reply BODY.
+
+    The fields come from ``gs110emx_vlan_submitted_forms.json``, what the captured
+    page sent when its buttons were pressed in a browser, and not from the
+    library's form builders, so the two can disagree.
+
+    EVERY ANSWER TO A POST HERE IS ASSUMED: none was ever sent to a real switch.
+
+    * ``status`` other than the current one: every VLAN setting is erased. The
+      page's script warns that this "will erase all current VLAN settings"; that
+      VLAN 1 with every port is what remains is a guess.
+    * A form that is not exactly what the page's own buttons submit changes
+      nothing and gets a 0-byte body, which is what this switch's membership page
+      was measured to send for a POST it cannot use. Real firmware may be more
+      lenient.
+    * A refusal re-renders the page with ``errMsg``, as measured on this switch's
+      membership and PVID pages. The texts are invented, except that two follow
+      the measured wording of those pages.
+    * A new VLAN has no ports, as measured for one created over NSDP.
+    """
+    from ..registry import get_model
+    from .state import VlanSim
+
+    if not form:
+        return render_cf8021q(state, token)
+    status = form.get("status")
+    if status not in ("Enable", "Disable"):
+        return ""
+    if (status == "Enable") != state.advanced_dot1q:
+        state.advanced_dot1q = status == "Enable"
+        ports = set(range(1, get_model(state.model_key).port_count + 1))
+        state.vlans = {1: VlanSim(name="", member=ports, untagged=set(ports))}
+        state.pvids = dict.fromkeys(state.pvids, 1)
+        return render_cf8021q(state, token)
+    if not state.advanced_dot1q:
+        return render_cf8021q(state, token)  # the page hides Add and Delete
+    if form.get("ACTION") == "Add":
+        return _add_vlan(state, token, form)
+    if form.get("ACTION") == "Delete":
+        return _delete_vlans(state, token, form)
+    return ""
+
+
+def _add_vlan(state: VirtualSwitchState, token: str, form: dict[str, str]) -> str:
+    from .state import VlanSim
+
+    vid = form.get("ADD_VLANID", "")
+    if set(form) != _VLAN_ADD_FIELDS or form["selectedVLANs"] or not vid.isdecimal():
+        return ""
+    if not 1 <= int(vid) <= 4094:
+        return render_cf8021q(state, token, f"VLAN {vid} is out of range.")
+    if int(vid) in state.vlans:
+        return render_cf8021q(state, token, f"VLAN {vid} already exists.")
+    state.vlans[int(vid)] = VlanSim(name="")
+    return render_cf8021q(state, token)
+
+
+def _delete_vlans(state: VirtualSwitchState, token: str, form: dict[str, str]) -> str:
+    # Each ticked row adds a ``checkbox`` with an empty value; which rows they were
+    # is said only by ``selectedVLANs``, "99;121;".
+    if (
+        set(form) != _VLAN_ADD_FIELDS | {"checkbox"}
+        or form["ADD_VLANID"]
+        or form["checkbox"]
+        or not re.fullmatch(r"(\d+;)+", form["selectedVLANs"])
+    ):
+        return ""
+    vids = [int(vid) for vid in form["selectedVLANs"].split(";") if vid]
+    for vid in vids:
+        if vid not in state.vlans:
+            return render_cf8021q(state, token, f"VLAN {vid} does not exist.")
+        if vid == 1:
+            return render_cf8021q(state, token, "VLAN 1 can not be removed.")
+        for port, pvid in sorted(state.pvids.items()):
+            if pvid == vid:
+                return render_cf8021q(
+                    state,
+                    token,
+                    f"You can not remove VLAN {vid}. Change the PVID of port "
+                    f"{port} first!",
+                )
+    for vid in vids:
+        state.vlans.pop(vid, None)
+    return render_cf8021q(state, token)
 
 
 # hiddenMem wire code -> the CSS class the page paints that port with.

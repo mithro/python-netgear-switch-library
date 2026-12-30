@@ -193,8 +193,8 @@ All errors derive from :py:obj:`~netgear_switch.errors.NetgearSwitchError`. The 
        unauthorised request, so a wrong write community looks exactly like an
        unreachable host.
    * - :py:obj:`~netgear_switch.errors.WriteVerificationError`
-     - The write was sent and accepted, but reading back did not show the
-       intended value.
+     - The write was sent, but was not seen to work: it read back as another
+       value or not at all, its answer was lost, or it stopped partway.
    * - :py:obj:`~netgear_switch.errors.ProtectedPortError`
      - The port is in this switch's ``protected_ports`` set. Pass ``force=True``
        to override.

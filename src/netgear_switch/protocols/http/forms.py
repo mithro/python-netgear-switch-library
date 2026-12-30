@@ -11,12 +11,20 @@ from __future__ import annotations
 import dataclasses
 from typing import TYPE_CHECKING
 
+from ...errors import HttpUnexpectedPageError
 from ...models import VlanMode
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Mapping
 
-    from .types import FastpathMembership, XuiFormPage, XuiListPage, XuiRow
+    from .types import (
+        FastpathMembership,
+        Gs110emxVlanPage,
+        XuiFormPage,
+        XuiListPage,
+        XuiRow,
+        XuiVlanLayout,
+    )
 
 _WIRE = {VlanMode.UNTAGGED: "1", VlanMode.TAGGED: "2", VlanMode.EXCLUDED: "3"}
 
@@ -88,6 +96,96 @@ def gs110emx_membership_apply_form(*, vlan: int, hidden_mem: str) -> dict[str, s
         "hiddenMem": hidden_mem,
         "ACTION": "",
     }
+
+
+# --- GS110EMX VLAN Configuration page (``Cf8021q.html``) ----------------------
+#
+# These are the forms the captured page sent when its buttons were pressed in a
+# browser with the switch's own scripts; ``tests/test_http_gs110emx_vlan_evidence.py``
+# compares them with that record. The session adds ``Gambit``. Never sent to a
+# real switch.
+#
+# ``status`` is the page's radio button. Its other value turns 802.1Q VLANs off,
+# and changing it EITHER way "will erase all current VLAN settings" (function.js,
+# ``alertOnClick``). The browser sends it with every form, so it is sent here too,
+# but only as ``Enable`` and only from a page that already shows ``Enable``.
+_EMX_VLANS_ON = "Enable"
+# Every control on the captured page. ``checkALL`` is sent only when ticked, and
+# ``errMsg`` never: it is disabled.
+_EMX_VLAN_CONTROLS = frozenset(
+    {
+        "Gambit",
+        "status",
+        "ADD_VLANID",
+        "checkALL",
+        "checkbox",
+        "selectedVLANs",
+        "errMsg",
+        "ACTION",
+    }
+)
+
+
+def _checked_gs110emx_vlan_form(
+    page: Gs110emxVlanPage, body: dict[str, str], fields: Collection[str]
+) -> dict[str, str]:
+    """``body``, if nothing in it can change the switch's VLAN mode, or raise.
+
+    The last step of both builders. A control the capture does not show is refused
+    too: it could be another switch-wide action, and what a browser would send for
+    it is not known.
+    """
+    if page.status != _EMX_VLANS_ON:
+        raise HttpUnexpectedPageError(
+            f"{page.action}: Advanced 802.1Q VLANs are {page.status!r}, not "
+            f"{_EMX_VLANS_ON!r}. This form would turn them on, which erases the "
+            "VLAN settings; refusing to send it"
+        )
+    if page.fields != _EMX_VLAN_CONTROLS:
+        raise HttpUnexpectedPageError(
+            f"{page.action}: the page's controls are not the ones captured "
+            f"(differing: {sorted(page.fields ^ _EMX_VLAN_CONTROLS)}); refusing to "
+            "build a VLAN write from it"
+        )
+    if set(body) != set(fields) or body.get("status") != _EMX_VLANS_ON:
+        raise HttpUnexpectedPageError(
+            f"{page.action}: refusing to send a VLAN write with fields "
+            f"{sorted(body)} and status {body.get('status')!r}"
+        )
+    return body
+
+
+def gs110emx_vlan_add_form(page: Gs110emxVlanPage, *, vlan: int) -> dict[str, str]:
+    """The POST body of the Add button. The page has no field for a name."""
+    return _checked_gs110emx_vlan_form(
+        page,
+        {
+            "status": page.status,
+            "ADD_VLANID": str(vlan),
+            "selectedVLANs": "",
+            "ACTION": "Add",
+        },
+        ("status", "ADD_VLANID", "selectedVLANs", "ACTION"),
+    )
+
+
+def gs110emx_vlan_delete_form(page: Gs110emxVlanPage, *, vlan: int) -> dict[str, str]:
+    """The POST body of the Delete button with only ``vlan``'s row ticked.
+
+    ``selectedVLANs`` names the VLAN by its id. The ticked ``checkbox`` has an
+    empty value on every row, so it does not say which one.
+    """
+    return _checked_gs110emx_vlan_form(
+        page,
+        {
+            "status": page.status,
+            "ADD_VLANID": "",
+            "checkbox": "",
+            "selectedVLANs": f"{vlan};",
+            "ACTION": "Delete",
+        },
+        ("status", "ADD_VLANID", "checkbox", "selectedVLANs", "ACTION"),
+    )
 
 
 # FASTPATH VLAN Membership (switching/dot1q/vlan_port_cfg_rw.html) submit flag.
@@ -430,13 +528,18 @@ def xui_row_add_form(
     return body
 
 
-# --- VLAN Configuration page (gsm7252ps ``/vlanConfiguration.html``) ----------
+# --- VLAN Configuration page (``/vlanConfiguration.html``) --------------------
 #
 # These are the forms the captured page sent when its buttons were pressed in a
 # browser with the switch's own scripts; ``tests/test_http_fastpath_vlan_evidence.py``
 # compares them with that record. A browser also repeats four fields, from the
 # visible control beside each hidden input, and adds the click position. Neither
 # is sent here, and 10.1.5.23 (firmware 10.0.0.53) accepted both forms without.
+#
+# gsm7252ps and gsm7228ps send different forms: ``types.XuiVlanLayout``. The
+# gsm7228ps ones are recorded the same way
+# (``tests/test_http_gsm7228ps_vlan_evidence.py``), but were NEVER SENT TO A REAL
+# SWITCH.
 _VLAN_ID = "2_1_1"
 _VLAN_NAME = "2_1_2"
 _VLAN_TYPE = "2_1_3"
@@ -454,15 +557,19 @@ _VLAN_BUTTON_LABELS = {
     _VLAN_DELETE_BUTTON: "DELETE",
     _VLAN_APPLY_BUTTON: "APPLY",
 }
-#: The page's "Reset Configuration" control. Enabled, it erases every VLAN on the
-#: switch. ADD and DELETE disable its section, so no request built here may
-#: contain it.
+#: The page's "Reset Configuration" control. Set, it erases every VLAN on the
+#: switch. On gsm7252ps ADD and DELETE disable its section, so neither sends it.
+#: On gsm7228ps ADD does send it.
 XUI_VLAN_RESET_FIELD = "v_1_1_1"
-# The internal VLAN allocation settings. A browser sends them back unchanged.
-XUI_VLAN_PAGE_SETTINGS = ("v_4_1_1", "v_4_2_1")
+# The control's "no". It is a checkbox whose values are ["Enable","Disable"]
+# (``_xe_vlanConfiguration.js``); ``xui_submit.js`` sends the first when it is
+# ticked and the second when it is not, and only "Enable" asks "Are you sure you
+# want to reset all the VLAN Configuration?". Recorded both ways on gsm7228ps.
+_XUI_OFF = "Disable"
+# The APPLY that a ticked reset control enables, in place of ``_VLAN_APPLY_BUTTON``.
+_VLAN_RESET_APPLY_BUTTON = "v_6_1_5"
 # What every form of this page carries, whichever button is pressed.
 _VLAN_COMMON_FIELDS = {
-    *XUI_VLAN_PAGE_SETTINGS,
     _VLAN_APPLY_BUTTON,
     "submit_flag",
     "submit_target",
@@ -473,25 +580,45 @@ _VLAN_COMMON_FIELDS = {
 
 
 def _checked_vlan_form(
-    page: XuiListPage, body: dict[str, str], fields: Collection[str]
+    page: XuiListPage,
+    body: dict[str, str],
+    fields: Collection[str],
+    *,
+    layout: XuiVlanLayout,
+    off: Collection[str] = (),
 ) -> dict[str, str]:
     """``body``, if it holds exactly ``fields`` and the common ones, or raise.
 
     The last step of both builders, so that whatever a malformed page put in a
-    row or a block, no other field can be sent: above all not the reset control,
-    and no cell of a row that was not selected.
+    row or a block, no other field can be sent: above all not the reset control
+    (unless it is in ``off``) or its own APPLY, and no cell of a row that was not
+    selected. The fields in ``off`` are sent too, and must each say "Disable".
     """
-    expected = {*_VLAN_COMMON_FIELDS, *page.tokens, *fields}
-    if set(body) != expected or XUI_VLAN_RESET_FIELD in body:
+    expected = {
+        *_VLAN_COMMON_FIELDS,
+        *layout.settings,
+        *page.tokens,
+        *fields,
+        *off,
+    }
+    never = {_VLAN_RESET_APPLY_BUTTON, XUI_VLAN_RESET_FIELD} - set(off)
+    if set(body) != expected or never & set(body):
         raise KeyError(
             f"page {page.action!r}: refusing to send a VLAN write with unexpected "
             f"fields {sorted(set(body) - expected)} and without "
             f"{sorted(expected - set(body))}"
         )
+    on = {name: body[name] for name in off if body[name] != _XUI_OFF}
+    if on:
+        raise KeyError(
+            f"page {page.action!r}: refusing to send a VLAN write with {on}; each "
+            f"must be {_XUI_OFF!r}, and {XUI_VLAN_RESET_FIELD} set to anything else "
+            "could erase every VLAN"
+        )
     return body
 
 
-def _vlan_page_without_reset(page: XuiListPage) -> XuiListPage:
+def _vlan_page_without_reset(page: XuiListPage, layout: XuiVlanLayout) -> XuiListPage:
     """``page`` with the reset control removed from the fields to echo.
 
     Also refuses a page whose buttons are not the ones captured: a label is what
@@ -500,10 +627,20 @@ def _vlan_page_without_reset(page: XuiListPage) -> XuiListPage:
     An allowlist, not a filter: a page-level field the capture does not show
     could be another switch-wide action, so it raises instead of riding along.
     """
-    if set(page.nav) != {XUI_VLAN_RESET_FIELD, *XUI_VLAN_PAGE_SETTINGS}:
+    if set(page.nav) != {XUI_VLAN_RESET_FIELD, *layout.settings} or (
+        layout.delete_id_field is not None
+        and page.nav_disabled != (layout.delete_id_field,)
+    ):
         raise KeyError(
             f"page {page.action!r} renders page-level fields {sorted(page.nav)}, "
+            f"and {sorted(page.nav_disabled)} disabled, "
             "not the ones captured; refusing to build a VLAN write from it"
+        )
+    if layout.add_sends_reset and page.nav[XUI_VLAN_RESET_FIELD] != _XUI_OFF:
+        raise KeyError(
+            f"page {page.action!r} shows Reset Configuration as "
+            f"{page.nav[XUI_VLAN_RESET_FIELD]!r}, not {_XUI_OFF!r}; refusing to build "
+            "a VLAN write from it, since it could erase every VLAN"
         )
     labels = {name: page.buttons.get(name) for name in _VLAN_BUTTON_LABELS}
     if labels != _VLAN_BUTTON_LABELS:
@@ -512,11 +649,13 @@ def _vlan_page_without_reset(page: XuiListPage) -> XuiListPage:
             f"{_VLAN_BUTTON_LABELS}; refusing to build a VLAN write from it"
         )
     return dataclasses.replace(
-        page, nav={name: page.nav[name] for name in XUI_VLAN_PAGE_SETTINGS}
+        page, nav={name: page.nav[name] for name in layout.settings}
     )
 
 
-def xui_vlan_add_form(page: XuiListPage, *, vlan: int, name: str) -> dict[str, str]:
+def xui_vlan_add_form(
+    page: XuiListPage, *, layout: XuiVlanLayout, vlan: int, name: str
+) -> dict[str, str]:
     """The POST body of the ADD button on the VLAN Configuration page.
 
     A new VLAN goes in the page's template row. The page's submit code drops a
@@ -531,9 +670,13 @@ def xui_vlan_add_form(page: XuiListPage, *, vlan: int, name: str) -> dict[str, s
             f"page {page.action!r}: the template row's status cell is {status!r}, "
             "not 'Add'; refusing to build a VLAN create from it"
         )
-    page = _vlan_page_without_reset(page)
+    off = {name: page.template.get(name, "") for name in layout.add_disabled_options}
+    if layout.add_sends_reset:
+        off[XUI_VLAN_RESET_FIELD] = page.nav.get(XUI_VLAN_RESET_FIELD, "")
+    page = _vlan_page_without_reset(page, layout)
     body = dict(page.tokens)
     body.update(page.nav)
+    body.update(off)
     body[f"v_g_{_VLAN_ID}"] = str(vlan)
     body[f"v_g_{_VLAN_NAME}"] = name
     body[f"v_g_{_VLAN_STATUS}"] = status
@@ -552,10 +695,14 @@ def xui_vlan_add_form(page: XuiListPage, *, vlan: int, name: str) -> dict[str, s
             f"v_g_{_VLAN_STATUS}",
             _VLAN_ADD_BUTTON,
         },
+        layout=layout,
+        off=off,
     )
 
 
-def xui_vlan_delete_form(page: XuiListPage, row: XuiRow) -> dict[str, str]:
+def xui_vlan_delete_form(
+    page: XuiListPage, row: XuiRow, *, layout: XuiVlanLayout
+) -> dict[str, str]:
     """The POST body of the DELETE button with only ``row`` selected.
 
     Valid for a row of type ``Static``. For any other type the page's handler
@@ -573,7 +720,7 @@ def xui_vlan_delete_form(page: XuiListPage, row: XuiRow) -> dict[str, str]:
             "it cannot be selected; refusing to send a DELETE that selects nothing"
         )
     body = xui_row_apply_form(
-        _vlan_page_without_reset(page),
+        _vlan_page_without_reset(page, layout),
         row,
         {f"v_{_VLAN_STATUS}": XUI_ROW_STATUS_DELETE},
         button=_VLAN_DELETE_BUTTON,
@@ -581,6 +728,11 @@ def xui_vlan_delete_form(page: XuiListPage, row: XuiRow) -> dict[str, str]:
     )
     body[_VLAN_APPLY_BUTTON] = page.buttons[_VLAN_APPLY_BUTTON]
     cells = (_VLAN_ID, _VLAN_NAME, _VLAN_TYPE, _VLAN_STATUS)
+    extra = set()
+    if layout.delete_id_field is not None:
+        # With several rows ticked the page puts the last one's id here.
+        body[layout.delete_id_field] = row.fields[f"{row.prefix}v_{_VLAN_ID}"]
+        extra.add(layout.delete_id_field)
     return _checked_vlan_form(
         page,
         body,
@@ -588,7 +740,9 @@ def xui_vlan_delete_form(page: XuiListPage, row: XuiRow) -> dict[str, str]:
             row.checkbox,
             *(f"{row.prefix}v_{cell}" for cell in cells),
             _VLAN_DELETE_BUTTON,
+            *extra,
         },
+        layout=layout,
     )
 
 

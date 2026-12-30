@@ -262,7 +262,7 @@ def test_verify_does_not_accept_another_vlans_page(key: str, flavour: str) -> No
     )
     assert session.applied == [{"VLAN_ID": "90", "hiddenMem": "33122", "hash": "18007"}]
     assert isinstance(session.error, WriteVerificationError)
-    assert "was sent as tagged" in str(session.error)
+    assert "-> tagged was sent" in str(session.error)
     assert "shows VLAN 41" in str(session.error)
     assert session.error.before is VlanMode.EXCLUDED
     assert session.error.after is None
@@ -295,7 +295,7 @@ def test_any_failed_read_back_says_the_write_was_sent(
     )
     assert len(session.applied) == 1
     assert isinstance(session.error, WriteVerificationError)
-    assert "was sent as tagged" in str(session.error)
+    assert "-> tagged was sent" in str(session.error)
     assert isinstance(session.error.__cause__, HttpError)
 
 
