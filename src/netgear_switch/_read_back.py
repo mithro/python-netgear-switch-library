@@ -5,7 +5,7 @@ from __future__ import annotations
 import contextlib
 from typing import TYPE_CHECKING
 
-from .errors import WriteVerificationError
+from .errors import WriteVerificationError, reason
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -45,12 +45,12 @@ class SentWrite:
                 which = f" ({name!r})" if name else ""
                 raise self._error(
                     f"was sent{which}, but no usable answer came, so whether it took "
-                    f"effect is unknown{self._sent('sent before that')}: {exc}"
+                    f"effect is unknown{self._sent('sent before that')}: {reason(exc)}"
                 ) from exc
             if self.steps:
                 raise self._error(
                     f"was sent only in part{self._sent('sent, and not undone')}, "
-                    f"then {name!r} failed: {exc}"
+                    f"then {name!r} failed: {reason(exc)}"
                 ) from exc
             raise
         self.steps.append(name)
@@ -66,7 +66,7 @@ class SentWrite:
             sent = self._sent("sent") if len(self.steps) > 1 else ""
             raise self._error(
                 "was sent, but could not be read back, so whether it took effect is "
-                f"unknown{sent}: {exc}"
+                f"unknown{sent}: {reason(exc)}"
             ) from exc
 
     def _sent(self, label: str) -> str:
@@ -117,7 +117,7 @@ def poe_left_off(
     port: int, exc: WriteVerificationError, again: Exception | None = None
 ) -> WriteVerificationError:
     """A power cycle that could not switch PoE on again."""
-    why = f": switching it on again failed too: {again}" if again else ""
+    why = f": switching it on again failed too: {reason(again)}" if again else ""
     return WriteVerificationError(
         f"{exc}. PoE on port {port} was switched off and MAY STILL BE OFF{why}",
         before=exc.before,

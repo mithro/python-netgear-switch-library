@@ -27,7 +27,7 @@ from urllib.parse import quote
 
 import httpx
 
-from ...errors import HttpAuthError, HttpError, HttpUnexpectedPageError
+from ...errors import HttpAuthError, HttpError, HttpUnexpectedPageError, reason
 from ...protocols.http.crypt import merge_hash_md5
 from ...protocols.http.endpoints import LoginScheme
 from ...protocols.http.parse import (
@@ -485,7 +485,7 @@ def _raise_if_closed(host: str, exc: RuntimeError) -> None:
 def _post_unsent(path: str, exc: httpx.HTTPError) -> HttpError:
     """The error for a POST whose own connection failed."""
     if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)):
-        return HttpError(f"POST {path} was not sent, transport error: {exc}")
+        return HttpError(f"POST {path} was not sent, transport error: {reason(exc)}")
     return _post_unknown(path, exc)
 
 
@@ -494,7 +494,7 @@ def _post_unknown(path: str, exc: Exception) -> HttpError:
     if isinstance(exc, _ClosedError):
         why = "the client was closed before the page it redirected to was read"
     else:
-        why = f"transport error: {exc or repr(exc)}"
+        why = f"transport error: {reason(exc)}"
     return _outcome_unknown(path, why)
 
 
@@ -727,7 +727,7 @@ class HttpClient(WebSession):
             resp = self._fetch(login, "POST", post_path, data=body)
             _validate_response(resp, context=f"POST {post_path}")
         except httpx.HTTPError as exc:
-            raise HttpError(f"web-UI login transport error: {exc}") from exc
+            raise HttpError(f"web-UI login transport error: {reason(exc)}") from exc
         if self._spec.session_token_field is not None:
             login.token = _extract_session_token(self._spec, resp.text)
         else:
@@ -746,7 +746,7 @@ class HttpClient(WebSession):
             resp = self._fetch(login, "GET", url)
             _validate_response(resp, context="GET System.xml?action=login")
         except httpx.HTTPError as exc:
-            raise HttpError(f"web-UI login transport error: {exc}") from exc
+            raise HttpError(f"web-UI login transport error: {reason(exc)}") from exc
         _apply_xml_api_login(self._spec, resp, login.cookies)
         return login
 
@@ -774,7 +774,7 @@ class HttpClient(WebSession):
                 lambda: self._send_and_follow(login, request), f"GET {path}"
             )
         except httpx.HTTPError as exc:
-            raise HttpError(f"GET {path} transport error: {exc}") from exc
+            raise HttpError(f"GET {path} transport error: {reason(exc)}") from exc
         self._check_read(login, resp, path)
         return login, resp
 
@@ -881,7 +881,7 @@ class HttpClient(WebSession):
                 login, "GET", path, params=_token_params(self._spec, login.token)
             )
         except httpx.HTTPError as exc:
-            raise HttpError(f"GET {path} transport error: {exc}") from exc
+            raise HttpError(f"GET {path} transport error: {reason(exc)}") from exc
         _validate_response(resp, context=f"GET {path}")
 
     def close(self) -> None:
@@ -1006,7 +1006,7 @@ class AsyncHttpClient(WebSession):
             resp = await self._fetch(login, "POST", post_path, data=body)
             _validate_response(resp, context=f"POST {post_path}")
         except httpx.HTTPError as exc:
-            raise HttpError(f"web-UI login transport error: {exc}") from exc
+            raise HttpError(f"web-UI login transport error: {reason(exc)}") from exc
         if self._spec.session_token_field is not None:
             login.token = _extract_session_token(self._spec, resp.text)
         else:
@@ -1025,7 +1025,7 @@ class AsyncHttpClient(WebSession):
             resp = await self._fetch(login, "GET", url)
             _validate_response(resp, context="GET System.xml?action=login")
         except httpx.HTTPError as exc:
-            raise HttpError(f"web-UI login transport error: {exc}") from exc
+            raise HttpError(f"web-UI login transport error: {reason(exc)}") from exc
         _apply_xml_api_login(self._spec, resp, login.cookies)
         return login
 
@@ -1053,7 +1053,7 @@ class AsyncHttpClient(WebSession):
                 lambda: self._send_and_follow(login, request), f"GET {path}"
             )
         except httpx.HTTPError as exc:
-            raise HttpError(f"GET {path} transport error: {exc}") from exc
+            raise HttpError(f"GET {path} transport error: {reason(exc)}") from exc
         self._check_read(login, resp, path)
         return login, resp
 
@@ -1160,7 +1160,7 @@ class AsyncHttpClient(WebSession):
                 login, "GET", path, params=_token_params(self._spec, login.token)
             )
         except httpx.HTTPError as exc:
-            raise HttpError(f"GET {path} transport error: {exc}") from exc
+            raise HttpError(f"GET {path} transport error: {reason(exc)}") from exc
         _validate_response(resp, context=f"GET {path}")
 
     async def aclose(self) -> None:

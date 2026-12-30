@@ -3,6 +3,14 @@
 from __future__ import annotations
 
 
+def reason(exc: BaseException) -> str:
+    """What ``exc`` says, or its ``repr`` if it says nothing.
+
+    Many errors have no text: most timeouts of async httpx, a bare ``EOFError``. An
+    exception is always true, so ``exc or repr(exc)`` does not find those."""
+    return str(exc) or repr(exc)
+
+
 class NetgearSwitchError(Exception):
     """Base class for every error raised by this library.
 

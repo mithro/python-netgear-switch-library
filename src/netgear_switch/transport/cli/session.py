@@ -22,7 +22,7 @@ import time
 from abc import abstractmethod
 from typing import TYPE_CHECKING, Any, Protocol, TypeVar
 
-from ...errors import CliCommandError
+from ...errors import CliCommandError, reason
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -371,7 +371,7 @@ class ShellDriver:
             if isinstance(exc, TimeoutError) and is_question(line):
                 raise CliUnansweredError(command, line) from exc
             kind = TimeoutError if isinstance(exc, TimeoutError) else CliTransportError
-            raise kind(unknown(exc or repr(exc))) from exc
+            raise kind(unknown(reason(exc))) from exc
         raise CliTransportError(unknown("the switch kept sending"))
 
     @staticmethod
@@ -450,7 +450,7 @@ class ShellTransport(CliSession):
             self._failure = self._connect_text
             if not isinstance(exc, Exception):
                 raise
-            raise CliConnectError(f"{self._connect_text}: {exc or repr(exc)}") from exc
+            raise CliConnectError(f"{self._connect_text}: {reason(exc)}") from exc
         finally:
             self._connect_deadline = None
         self._driver = driver
@@ -478,9 +478,7 @@ class ShellTransport(CliSession):
             kind = (
                 CliTimeoutError if isinstance(exc, TimeoutError) else CliTransportError
             )
-            raise kind(
-                f"no complete answer to {command!r}: {exc or repr(exc)}"
-            ) from exc
+            raise kind(f"no complete answer to {command!r}: {reason(exc)}") from exc
 
     def run(self, command: str) -> str:
         return self._do(command, lambda driver: driver.run(command))

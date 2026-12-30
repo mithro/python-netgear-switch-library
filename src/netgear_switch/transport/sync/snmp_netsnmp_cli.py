@@ -12,6 +12,7 @@ import shutil
 import subprocess
 from typing import TYPE_CHECKING, Any, Protocol
 
+from ...errors import reason
 from ...protocols.snmp.client import SnmpError, SnmpNoReplyError, SnmpRow
 
 if TYPE_CHECKING:
@@ -301,7 +302,7 @@ class NetsnmpCliClient:
         try:
             proc = self._runner(list(argv), **kwargs)
         except OSError as exc:  # binary vanished between _which and run
-            raise SnmpError(f"failed to run {argv[0]!r}: {exc}") from exc
+            raise SnmpError(f"failed to run {argv[0]!r}: {reason(exc)}") from exc
         stderr = (proc.stderr or "").strip()
         if proc.returncode != 0 or stderr:
             raise SnmpError(

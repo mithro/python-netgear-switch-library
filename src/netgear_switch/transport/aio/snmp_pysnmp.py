@@ -19,6 +19,7 @@ from __future__ import annotations
 import importlib
 from typing import TYPE_CHECKING, Any
 
+from ...errors import reason
 from ...protocols.snmp.client import ABSENT_TYPES, SnmpError, SnmpNoReplyError, SnmpRow
 
 if TYPE_CHECKING:
@@ -209,7 +210,7 @@ class PysnmpClient:
         except SnmpError:
             raise
         except Exception as exc:
-            raise SnmpError(f"GET {oids} on {self.host} failed: {exc}") from exc
+            raise SnmpError(f"GET {oids} on {self.host} failed: {reason(exc)}") from exc
         rows: list[SnmpRow] = []
         for oid, value, typ in raw:
             if typ.upper() in ABSENT_TYPES:
@@ -225,7 +226,9 @@ class PysnmpClient:
         except SnmpError:
             raise
         except Exception as exc:
-            raise SnmpError(f"WALK {base_oid} on {self.host} failed: {exc}") from exc
+            raise SnmpError(
+                f"WALK {base_oid} on {self.host} failed: {reason(exc)}"
+            ) from exc
         return [
             SnmpRow(oid, value, typ)
             for oid, value, typ in raw
@@ -270,5 +273,6 @@ class PysnmpClient:
             raise
         except Exception as exc:
             raise SnmpError(
-                f"SET {[vb.oid for vb in varbinds]} on {self.host} failed: {exc}"
+                f"SET {[vb.oid for vb in varbinds]} on {self.host} failed: "
+                f"{reason(exc)}"
             ) from exc
