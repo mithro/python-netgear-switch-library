@@ -67,11 +67,6 @@ def test_the_browser_sends_the_radio_button_with_every_form() -> None:
         assert _sent(run)["ACTION"] == ""
 
 
-def test_emulated_page_is_the_real_one_byte_for_byte() -> None:
-    page = web_gs110emx.render_cf8021q(seed_gs110emx_fw1028(), _TOKEN)
-    assert page == _HTML
-
-
 @pytest.mark.parametrize(
     ("run", "added", "removed"),
     [

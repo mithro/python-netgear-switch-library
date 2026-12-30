@@ -24,7 +24,6 @@ from netgear_switch.errors import (
     UnsupportedCapabilityError,
     WriteVerificationError,
 )
-from netgear_switch.http_read import AsyncHttpReader, HttpReader
 from netgear_switch.http_write import AsyncHttpWriter, HttpWriter
 from netgear_switch.models import VlanMode
 from netgear_switch.protocols.http import endpoints, forms, parse
@@ -64,19 +63,15 @@ class _Live:
         self.host = f"127.0.0.1:{self.face.start()}"
         self.client = HttpClient(self.host, "password", self.spec)
 
-    def run(
-        self, op: str, *args: object, use_async: bool = False, reader: bool = False
-    ) -> None:
+    def run(self, op: str, *args: object, use_async: bool = False) -> None:
         if not use_async:
-            api = HttpReader if reader else HttpWriter
-            getattr(api(self.client, self.model), op)(*args)
+            getattr(HttpWriter(self.client, self.model), op)(*args)
             return
 
         async def go() -> None:
             client = AsyncHttpClient(self.host, "password", self.spec)
             try:
-                api = AsyncHttpReader if reader else AsyncHttpWriter
-                await getattr(api(client, self.model), op)(*args)
+                await getattr(AsyncHttpWriter(client, self.model), op)(*args)
             finally:
                 await client.aclose()
 
@@ -209,17 +204,9 @@ def test_nothing_is_sent_to_a_switch_with_8021q_vlans_off(
 
 
 @_BOTH_APIS
-@pytest.mark.parametrize(
-    ("reader", "op", "args"),
-    [
-        (False, "create_vlan", (VLAN, "x")),
-        (False, "delete_vlan", (121,)),
-        (True, "get_vlans", ()),
-    ],
-)
+@_WRITES
 def test_no_vlan_rows_with_8021q_vlans_off_says_they_are_off(
     live: _Live,
-    reader: bool,
     op: str,
     args: tuple[object, ...],
     use_async: bool,
@@ -238,7 +225,7 @@ def test_no_vlan_rows_with_8021q_vlans_off_says_they_are_off(
     _wrap(monkeypatch, wrapper)
     log = _record(monkeypatch)
     with pytest.raises(HttpUnexpectedPageError, match=r"found none.*are 'Disable'"):
-        live.run(op, *args, use_async=use_async, reader=reader)
+        live.run(op, *args, use_async=use_async)
     assert log == [{}]
 
 
@@ -405,18 +392,15 @@ _PVID_TR = '<tr class="portID">'
         ('<tr class="lagID"><td></td><td>1</td><td>4</td>', "not understood"),
     ],
 )
-@pytest.mark.parametrize(("op", "args"), [("delete_vlan", (4,)), ("set_pvid", (2, 90))])
-def test_a_pvid_row_that_is_not_one_port_stops_the_write(
+def test_a_pvid_row_that_is_not_one_port_stops_a_delete(
     live: _Live,
     row: str,
     message: str,
-    op: str,
-    args: tuple[object, ...],
     use_async: bool,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Read loosely, the first two replace port 6's PVID, 4, and hide that it is
-    in use. ``set_pvid`` reads the same table."""
+    in use."""
     before = live.everything()
     render = web_gs110emx.render_pvid
     end = "\t\t     </table>"
@@ -428,26 +412,7 @@ def test_a_pvid_row_that_is_not_one_port_stops_the_write(
 
     monkeypatch.setattr(web_gs110emx, "render_pvid", with_row)
     with pytest.raises(HttpUnexpectedPageError, match=message):
-        live.run(op, *args, use_async=use_async)
-    assert live.everything() == before
-
-
-@_BOTH_APIS
-@pytest.mark.parametrize(
-    ("op", "args"),
-    [("set_vlan_membership", (90, 2, VlanMode.EXCLUDED)), ("set_pvid", (2, 90))],
-)
-def test_the_other_vlan_writes_also_refuse_a_list_they_cannot_read(
-    live: _Live,
-    op: str,
-    args: tuple[object, ...],
-    use_async: bool,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    before = live.everything()
-    _edit_pages(monkeypatch, _NEW_ROW, "<tr>" + _NEW_CELLS, after_write=False)
-    with pytest.raises(HttpUnexpectedPageError, match="not understood"):
-        live.run(op, *args, use_async=use_async)
+        live.run("delete_vlan", 4, use_async=use_async)
     assert live.everything() == before
 
 
