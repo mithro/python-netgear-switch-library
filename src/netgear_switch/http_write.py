@@ -1120,7 +1120,15 @@ class HttpWriter:
                 f"{page}: switch refused PVID for port {port} -> {vlan}; "
                 f"it said: {err!r}"
             )
-        after = dict(parse.parse_gs110emx_pvids(self.session.get_page(path)))
+        try:
+            after = dict(parse.parse_gs110emx_pvids(self.session.get_page(path)))
+        except HttpError as exc:
+            raise WriteVerificationError(
+                f"PVID for port {port} was sent as {vlan}, but could not be read "
+                f"back, so whether it took effect is unknown: {exc}",
+                before=before[port],
+                after=None,
+            ) from exc
         if after.get(port) != vlan:
             raise WriteVerificationError(
                 f"PVID for port {port} did not read back as {vlan} on {page}",
@@ -2228,7 +2236,15 @@ class AsyncHttpWriter:
                 f"{page}: switch refused PVID for port {port} -> {vlan}; "
                 f"it said: {err!r}"
             )
-        after = dict(parse.parse_gs110emx_pvids(await self.session.get_page(path)))
+        try:
+            after = dict(parse.parse_gs110emx_pvids(await self.session.get_page(path)))
+        except HttpError as exc:
+            raise WriteVerificationError(
+                f"PVID for port {port} was sent as {vlan}, but could not be read "
+                f"back, so whether it took effect is unknown: {exc}",
+                before=before[port],
+                after=None,
+            ) from exc
         if after.get(port) != vlan:
             raise WriteVerificationError(
                 f"PVID for port {port} did not read back as {vlan} on {page}",

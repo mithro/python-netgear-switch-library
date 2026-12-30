@@ -264,3 +264,56 @@ def test_async_apply_the_switch_ignores_fails_verification(
 
     asyncio.run(go())
     assert sw.state.pvids == before
+
+
+def test_failed_read_back_says_the_apply_was_sent(
+    emx: tuple[VirtualSwitch, HttpClient, _Recording],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The Apply works but the page cannot be read afterwards: the caller must
+    hear that the write went out, not only that a read failed."""
+    sw, _, session = emx
+    real_get = session.get_page
+
+    def get_page(path: str) -> str:
+        if sw.state.pvids[2] == 90:
+            raise HttpError("session lost")
+        return real_get(path)
+
+    monkeypatch.setattr(session, "get_page", get_page)
+    with pytest.raises(
+        WriteVerificationError, match=r"was sent as 90.*session lost"
+    ) as exc:
+        HttpWriter(session, _MODEL).set_pvid(2, 90)
+    assert (exc.value.before, exc.value.after) == (1, None)
+    assert sw.state.pvids[2] == 90
+
+
+def test_async_failed_read_back_says_the_apply_was_sent(
+    emx: tuple[VirtualSwitch, HttpClient, _Recording],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sw, _, _ = emx
+
+    async def go() -> None:
+        client = AsyncHttpClient(f"127.0.0.1:{sw.http_port}", "password", _SPEC)
+        try:
+            await client.login()
+            real_get = client.get_page
+
+            async def get_page(path: str) -> str:
+                if sw.state.pvids[2] == 90:
+                    raise HttpError("session lost")
+                return await real_get(path)
+
+            monkeypatch.setattr(client, "get_page", get_page)
+            with pytest.raises(
+                WriteVerificationError, match=r"was sent as 90.*session lost"
+            ) as exc:
+                await AsyncHttpWriter(client, _MODEL).set_pvid(2, 90)
+            assert (exc.value.before, exc.value.after) == (1, None)
+        finally:
+            await client.aclose()
+
+    asyncio.run(go())
+    assert sw.state.pvids[2] == 90
