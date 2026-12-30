@@ -89,8 +89,8 @@ jobs:
       # uv.lock holds one major version of the MCP SDK; the server supports both.
       - name: MCP server tests on MCP SDK 1 and 2
         run: |
-          uv run --with 'mcp>=1.2,<2' pytest --no-cov tests/test_mcp_server.py
-          uv run --with 'mcp>=2,<3' pytest --no-cov tests/test_mcp_server.py
+          uv run --with 'mcp>=1.2,<2' pytest --no-cov tests/test_mcp*.py
+          uv run --with 'mcp>=2,<3' pytest --no-cov tests/test_mcp*.py
 
       # The published documentation generates its model/backend support tables
       # from the library itself and links every file reference to the file, so

@@ -67,6 +67,7 @@ from .http_read import (
     _parse_vlan_ids,
     _require_csrf_hash,
     fastpath_membership_paths,
+    vlan_select,
 )
 from .models import IpMode, VlanMode, poe_cycle_complete
 from .protocols.http import forms, goahead, parse
@@ -297,6 +298,15 @@ def _require_csrf_dialect(spec: HttpModelSpec, model_key: str, op: str) -> None:
             f"model {model_key!r} web UI carries no CSRF 'hash' token, which "
             f"the HTTP {op} writer requires"
         )
+
+
+def _reboot_outcome_unknown(path: str, reply: str) -> HttpUnexpectedPageError:
+    """The error for any reply to a reboot: see ``HttpWriter.reboot``."""
+    return HttpUnexpectedPageError(
+        f"POST {path} was sent, outcome unknown: no reply to a reboot was ever "
+        f"captured from this model to compare with. The switch answered: "
+        f"{reply[:300]!r}"
+    )
 
 
 def _csrf(html: str) -> str:
@@ -1223,9 +1233,9 @@ class HttpWriter:
         html = self.session.get_page(path)
         shown = parse.parse_gs110emx_shown_vlan(html)
         if shown != vlan:
-            html = self.session.post_form(
-                path, _membership_form(self._spec, vlan, shown=shown)
-            )
+            form = _membership_form(self._spec, vlan, shown=shown)
+            with vlan_select(self._spec, path):
+                html = self.session.post_form(path, form)
         # An empty reply is named by the parser; a wrong VLAN is caught here.
         parse.parse_hidden_mem(html, page=_membership_page_name(path))
         _check_membership_is_for(self._spec, html, vlan)
@@ -1266,7 +1276,12 @@ class HttpWriter:
             ),
         )
         _raise_on_fastpath_err_flag(applied, f"VLAN {vlan} port {port} -> {mode.value}")
-        after = self._read_fastpath_membership(vlan, get_path, post_path)
+        try:
+            after = self._read_fastpath_membership(vlan, get_path, post_path)
+        except HttpError as exc:
+            raise _sent_but_unverified(
+                vlan, port, mode, before.configured.get(port), exc
+            ) from exc
         if after.configured.get(port) is not mode:
             raise WriteVerificationError(
                 f"VLAN {vlan} port {port} did not read back as {mode.value} on "
@@ -1283,7 +1298,9 @@ class HttpWriter:
         if page.vlan_id == vlan:
             return page
         body = forms.fastpath_membership_form(page, vlan=vlan)
-        shown = parse.parse_fastpath_membership(self.session.post_form(post_path, body))
+        with vlan_select(self._spec, post_path):
+            html = self.session.post_form(post_path, body)
+        shown = parse.parse_fastpath_membership(html)
         _require_fastpath_membership_for(shown, vlan, post_path)
         return shown
 
@@ -1303,7 +1320,8 @@ class HttpWriter:
             shown = parse.parse_selected_vlan(html)
         if shown != vlan:
             form = _membership_form(self._spec, vlan, csrf)
-            html = self.session.post_form(path, form)
+            with vlan_select(self._spec, path):
+                html = self.session.post_form(path, form)
         _require_membership_is_for(self._spec, html, vlan)
         return html
 
@@ -1350,6 +1368,14 @@ class HttpWriter:
             )
 
     def reboot(self, *, force: bool = False) -> None:
+        """Ask the web UI to reboot the switch. ALWAYS raises, once it was sent.
+
+        No model's reply to this POST was ever captured, so there is no page that
+        shows the reboot was accepted, and none is guessed at. The error says "was
+        sent, outcome unknown" and quotes the reply, or names the transport error
+        if the connection dropped (as a reboot itself may cause). The POST is never
+        sent twice. Once a reply is captured, return on that page.
+        """
         # Capability check BEFORE the force gate: a model with no reboot endpoint
         # must raise the (accurate) UnsupportedCapabilityError, not ProtectedPortError.
         reboot_path = _require_path(
@@ -1361,7 +1387,10 @@ class HttpWriter:
         page = self.session.get_page(
             _require_path(self.model.key, landing, "web reboot")
         )
-        self.session.post_form(reboot_path, forms.reboot_form(csrf_hash=_csrf(page)))
+        reply = self.session.post_form(
+            reboot_path, forms.reboot_form(csrf_hash=_csrf(page))
+        )
+        raise _reboot_outcome_unknown(reboot_path, reply)
 
     def set_port_enabled(
         self, port: int, enabled: bool, *, force: bool = False
@@ -2329,9 +2358,9 @@ class AsyncHttpWriter:
         html = await self.session.get_page(path)
         shown = parse.parse_gs110emx_shown_vlan(html)
         if shown != vlan:
-            html = await self.session.post_form(
-                path, _membership_form(self._spec, vlan, shown=shown)
-            )
+            form = _membership_form(self._spec, vlan, shown=shown)
+            with vlan_select(self._spec, path):
+                html = await self.session.post_form(path, form)
         # An empty reply is named by the parser; a wrong VLAN is caught here.
         parse.parse_hidden_mem(html, page=_membership_page_name(path))
         _check_membership_is_for(self._spec, html, vlan)
@@ -2352,7 +2381,12 @@ class AsyncHttpWriter:
             ),
         )
         _raise_on_fastpath_err_flag(applied, f"VLAN {vlan} port {port} -> {mode.value}")
-        after = await self._read_fastpath_membership(vlan, get_path, post_path)
+        try:
+            after = await self._read_fastpath_membership(vlan, get_path, post_path)
+        except HttpError as exc:
+            raise _sent_but_unverified(
+                vlan, port, mode, before.configured.get(port), exc
+            ) from exc
         if after.configured.get(port) is not mode:
             raise WriteVerificationError(
                 f"VLAN {vlan} port {port} did not read back as {mode.value} on "
@@ -2368,9 +2402,9 @@ class AsyncHttpWriter:
         if page.vlan_id == vlan:
             return page
         body = forms.fastpath_membership_form(page, vlan=vlan)
-        shown = parse.parse_fastpath_membership(
-            await self.session.post_form(post_path, body)
-        )
+        with vlan_select(self._spec, post_path):
+            html = await self.session.post_form(post_path, body)
+        shown = parse.parse_fastpath_membership(html)
         _require_fastpath_membership_for(shown, vlan, post_path)
         return shown
 
@@ -2383,7 +2417,8 @@ class AsyncHttpWriter:
             shown = parse.parse_selected_vlan(html)
         if shown != vlan:
             form = _membership_form(self._spec, vlan, csrf)
-            html = await self.session.post_form(path, form)
+            with vlan_select(self._spec, path):
+                html = await self.session.post_form(path, form)
         _require_membership_is_for(self._spec, html, vlan)
         return html
 
@@ -2460,9 +2495,10 @@ class AsyncHttpWriter:
         page = await self.session.get_page(
             _require_path(self.model.key, landing, "web reboot")
         )
-        await self.session.post_form(
+        reply = await self.session.post_form(
             reboot_path, forms.reboot_form(csrf_hash=_csrf(page))
         )
+        raise _reboot_outcome_unknown(reboot_path, reply)
 
     async def set_port_enabled(
         self, port: int, enabled: bool, *, force: bool = False

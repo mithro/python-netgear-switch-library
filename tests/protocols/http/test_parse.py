@@ -178,11 +178,6 @@ def test_parse_pvids_and_vlan_ids() -> None:
     assert parse.parse_vlan_ids(_read("gs305ep_vlancfg.html")) == [1, 90]
 
 
-def test_parse_reboot_ok() -> None:
-    assert parse.parse_reboot_ok("<html>Rebooting now</html>") is True
-    assert parse.parse_reboot_ok("<html>error: bad hash</html>") is False
-
-
 # --- malformed/unexpected page -> HttpUnexpectedPageError (never silent/empty) ---
 
 _MALFORMED = "<html><body>Not Found</body></html>"

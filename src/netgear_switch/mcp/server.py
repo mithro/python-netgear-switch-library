@@ -24,6 +24,7 @@ import dataclasses
 import enum
 import functools
 import os
+import threading
 import tomllib
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -138,6 +139,35 @@ def _resolve(
     return resolve_switch(ns, env=env, prompt=_no_prompt)
 
 
+# Switches built for the tool call running on this thread. Every tool resolves
+# a FRESH ``SyncSwitch``; the wrapper around every tool (see ``_sdk_server``)
+# closes it when the call ends, however it ends -- a bad ``backend`` raises
+# before the op even starts. Unclosed, each HTTP-backed call left a logged-in
+# web session (and each CLI-backed one an SSH or telnet login) behind on the
+# switch -- and a GS110EMX answers "Maximum number of sessions reached... Try
+# After Some Time" once a handful have piled up (measured 2026-10-14, 10.1.5.25,
+# firmware 1.0.2.8), locking out this long-lived server and the web UI alike.
+_OPEN = threading.local()
+
+
+def _track(sw: SyncSwitch) -> SyncSwitch:
+    """Remember ``sw`` so the tool call that built it closes it when done."""
+    opened: list[SyncSwitch] = getattr(_OPEN, "switches", [])
+    opened.append(sw)
+    _OPEN.switches = opened
+    return sw
+
+
+def _close_tracked() -> None:
+    """Close every switch this thread's tool call built, ending the web-UI and
+    CLI sessions it opened. ``SyncSwitch.close`` logs a failure and never
+    raises."""
+    opened: list[SyncSwitch] = getattr(_OPEN, "switches", [])
+    _OPEN.switches = []
+    for sw in opened:
+        sw.close()
+
+
 def _read(op_name: str, run):  # type: ignore[no-untyped-def]
     """Run a read op, converting library errors into a structured result.
 
@@ -220,6 +250,8 @@ def _sdk_server(  # type: ignore[no-untyped-def]
                         raise ToolError(
                             f"the inventory is not valid TOML: {exc}"
                         ) from exc
+                    finally:
+                        _close_tracked()
 
                 register(call)
                 return fn
@@ -258,15 +290,17 @@ def build_server(  # type: ignore[no-untyped-def]
         http_password: str | None,
         nsdp_interface: str | None,
     ) -> SyncSwitch:
-        return _resolve(
-            switch=switch,
-            host=host,
-            model=model,
-            config=config,
-            community=community,
-            http_password=http_password,
-            nsdp_interface=nsdp_interface,
-            env=env,
+        return _track(
+            _resolve(
+                switch=switch,
+                host=host,
+                model=model,
+                config=config,
+                community=community,
+                http_password=http_password,
+                nsdp_interface=nsdp_interface,
+                env=env,
+            )
         )
 
     @mcp.tool()

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from typing import TYPE_CHECKING, Any, TypeVar
 
@@ -24,6 +25,8 @@ from .nsdp_write import AsyncNsdpWriter
 from .registry import Backend
 from .snmp_read import AsyncSnmpReader, async_read_system_info
 from .snmp_write import AsyncSnmpWriter, PoeCycleTimeouts
+
+_log = logging.getLogger(__name__)
 
 _DEFAULT_POE_TIMEOUTS = PoeCycleTimeouts()
 
@@ -169,9 +172,9 @@ class AsyncSwitch:
         self._http_password = http_password
         self._http_password_resolver = http_password_resolver
         self._resolved_http_password: str | None | _Unset = _UNSET
-        # A self-built AsyncHttpClient is the ONLY backend that holds a
-        # persistent connection worth closing (SNMP/NSDP clients are built
-        # fresh per call and need no equivalent teardown). Tracked separately
+        # A self-built AsyncHttpClient is the ONLY session this facade can hold:
+        # SNMP and NSDP hold no connection, and the CLI transports (which do)
+        # are synchronous, so only SyncSwitch builds them. Tracked separately
         # from `_http_client` so `aclose()` only ever tears down a client THIS
         # facade built -- never one the caller injected and therefore owns.
         self._built_http_client: AsyncHttpClient | None = None
@@ -195,11 +198,23 @@ class AsyncSwitch:
         await self.aclose()
 
     async def aclose(self) -> None:
-        """Release the HTTP client THIS facade built (never one injected by
-        the caller). Safe to call even when no HTTP op was ever dispatched."""
-        if self._built_http_client is not None:
-            await self._built_http_client.aclose()
-            self._built_http_client = None
+        """Close the web-UI session THIS facade built (never one the caller
+        injected). Safe to call twice, or when nothing was ever opened; an op
+        after it opens a new session. Does not raise: a failure is logged with
+        the host and model -- see ``SyncSwitch.close``."""
+        session, self._built_http_client = self._built_http_client, None
+        if session is None:
+            return
+        try:
+            await session.aclose()
+        except Exception:
+            _log.warning(
+                "%s (%s): closing the %s failed",
+                self.host,
+                self.model.key,
+                type(session).__name__,
+                exc_info=True,
+            )
 
     @classmethod
     def from_config(

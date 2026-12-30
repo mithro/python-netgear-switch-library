@@ -29,6 +29,10 @@ class _Switch:
         self.host = "192.0.2.1"
         self._events = events
         self.calls: list[str] = []
+        self.closed = 0
+
+    def close(self) -> None:
+        self.closed += 1
 
     def resolve_backend(self, backend=None):
         return Backend.SNMP
@@ -156,3 +160,11 @@ def test_a_backend_that_cannot_serve_it_is_refused_before_the_port_is_looked_up(
     assert code != context.EXIT_OK
     assert "cannot serve get_event_log" in err
     assert "password" not in err
+
+
+@pytest.mark.parametrize("extra", [[], ["--port", "99"]])
+def test_the_switch_is_closed_whether_or_not_the_read_worked(extra: list[str]) -> None:
+    switch = _Switch()
+    code, _, _ = _run(["events", *extra], switch)
+    assert (code == context.EXIT_OK) is (not extra)
+    assert switch.closed == 1

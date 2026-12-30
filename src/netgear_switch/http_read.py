@@ -29,16 +29,19 @@ differ only in whether ``session.get_page``/``post_form`` is awaited.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 from typing import TYPE_CHECKING
 
 from ._poe_ports import require_every_poe_port
-from .errors import HttpUnexpectedPageError, UnsupportedCapabilityError
+from .errors import HttpError, HttpUnexpectedPageError, UnsupportedCapabilityError
 from .models import MgmtIpConfig, VLANInfo, VlanMode
 from .protocols.http import forms, parse
-from .protocols.http.endpoints import dialect_has_csrf_hash, http_spec
+from .protocols.http.endpoints import HtmlDialect, dialect_has_csrf_hash, http_spec
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from .models import (
         EventLog,
         LLDPNeighbor,
@@ -332,6 +335,26 @@ def _membership_form(
     if _is_gs105pe_dialect(spec) and csrf_hash:
         data["hash"] = csrf_hash
     return data
+
+
+@contextlib.contextmanager
+def vlan_select(spec: HttpModelSpec, path: str) -> Iterator[None]:
+    """Around a POST that only selects the VLAN a page shows.
+
+    If its result is never seen, the error says that nothing was changed instead
+    of "outcome unknown", which is for writes. Every such page was read this way
+    on real switches (``_membership_form``, ``forms.fastpath_membership_form``)
+    but the GS305EP's, whose select is an assumption: it keeps "outcome unknown".
+    """
+    try:
+        yield
+    except HttpError as exc:
+        if not exc.unknown_because or spec.html_dialect is HtmlDialect.STANDARD:
+            raise
+        raise type(exc)(
+            f"POST {path} only selects which VLAN to show, so it changed nothing; "
+            f"no usable answer came: {exc.unknown_because}"
+        ) from exc
 
 
 def _membership_page_name(member_path: str) -> str:
@@ -676,7 +699,8 @@ class HttpReader:
                 html = member_page  # already shown; re-POSTing it drops the link
             else:
                 form = _membership_form(self._spec, vid, csrf, shown=selected)
-                html = self.session.post_form(member_path, form)
+                with vlan_select(self._spec, member_path):
+                    html = self.session.post_form(member_path, form)
             _check_membership_is_for(self._spec, html, vid)
             result.append(_vlan_info(vid, html, self.model.port_count, page_name))
         return result
@@ -695,9 +719,10 @@ class HttpReader:
         if page.vlan_id == vlan:
             return page
         body = forms.fastpath_membership_form(page, vlan=vlan)
+        with vlan_select(self._spec, post_path):
+            html = self.session.post_form(post_path, body)
         return _check_fastpath_membership_is_for(
-            parse.parse_fastpath_membership(self.session.post_form(post_path, body)),
-            vlan,
+            parse.parse_fastpath_membership(html), vlan
         )
 
     def _fastpath_membership(
@@ -716,11 +741,10 @@ class HttpReader:
                 pages[v.vlan_id] = base
                 continue
             body = forms.fastpath_membership_form(base, vlan=v.vlan_id)
+            with vlan_select(self._spec, post_path):
+                html = self.session.post_form(post_path, body)
             pages[v.vlan_id] = _check_fastpath_membership_is_for(
-                parse.parse_fastpath_membership(
-                    self.session.post_form(post_path, body)
-                ),
-                v.vlan_id,
+                parse.parse_fastpath_membership(html), v.vlan_id
             )
         return pages
 
@@ -902,7 +926,8 @@ class AsyncHttpReader:
                 html = member_page  # already shown; re-POSTing it drops the link
             else:
                 form = _membership_form(self._spec, vid, csrf, shown=selected)
-                html = await self.session.post_form(member_path, form)
+                with vlan_select(self._spec, member_path):
+                    html = await self.session.post_form(member_path, form)
             _check_membership_is_for(self._spec, html, vid)
             result.append(_vlan_info(vid, html, self.model.port_count, page_name))
         return result
@@ -914,11 +939,10 @@ class AsyncHttpReader:
         if page.vlan_id == vlan:
             return page
         body = forms.fastpath_membership_form(page, vlan=vlan)
+        with vlan_select(self._spec, post_path):
+            html = await self.session.post_form(post_path, body)
         return _check_fastpath_membership_is_for(
-            parse.parse_fastpath_membership(
-                await self.session.post_form(post_path, body)
-            ),
-            vlan,
+            parse.parse_fastpath_membership(html), vlan
         )
 
     async def _fastpath_membership(
@@ -933,11 +957,10 @@ class AsyncHttpReader:
                 pages[v.vlan_id] = base
                 continue
             body = forms.fastpath_membership_form(base, vlan=v.vlan_id)
+            with vlan_select(self._spec, post_path):
+                html = await self.session.post_form(post_path, body)
             pages[v.vlan_id] = _check_fastpath_membership_is_for(
-                parse.parse_fastpath_membership(
-                    await self.session.post_form(post_path, body)
-                ),
-                v.vlan_id,
+                parse.parse_fastpath_membership(html), v.vlan_id
             )
         return pages
 

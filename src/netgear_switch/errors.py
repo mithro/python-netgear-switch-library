@@ -59,7 +59,17 @@ class CliCommandError(NetgearSwitchError):
 
 
 class HttpError(NetgearSwitchError):
-    """An HTTP web-UI transport operation failed (connect, HTTP status, page shape)."""
+    """An HTTP web-UI transport operation failed (connect, HTTP status, page shape).
+
+    ``unknown_because`` is set only when a POST was sent and its result never seen:
+    why, without the "was sent, outcome unknown" that the message starts with. The
+    transport cannot tell a write from a POST that only selects a page to show, so
+    a caller that can uses this to say that nothing was changed.
+    """
+
+    def __init__(self, *args: object, unknown_because: str = "") -> None:
+        super().__init__(*args)
+        self.unknown_because = unknown_because
 
 
 class HttpAuthError(HttpError):
