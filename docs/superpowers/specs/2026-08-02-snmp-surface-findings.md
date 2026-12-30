@@ -666,8 +666,8 @@ forms, and the reply with most rows left out, are in
 * The new VLAN is the last row, 102 of 0 to 102, with type `Static`. Its id was the
   highest, so this does not show whether the table is sorted.
 * In SNMP it has no egress or forbidden port, and every port and LAG in the untagged
-  set. Nothing else changed: other VLANs, PVIDs, port admin state, descriptions and
-  PoE. After the delete everything equalled the start. Nothing was saved.
+  set. The rest of what was compared did not change: other VLANs, PVIDs, port admin
+  state, descriptions and PoE admin state. After the delete all of it equalled the start. Nothing was saved.
 * The writes took 11.2 s and 17.3 s (sync), 17.8 s and 8.5 s (async), each with a
   read of the page before and after; the first of each pair also logged in. The
   requests were not timed one by one, so one could have come close to the client's

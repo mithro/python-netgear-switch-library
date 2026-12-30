@@ -1405,8 +1405,9 @@ class HttpWriter:
 
         LIVE-VERIFIED 2026-12-30 on gsm7252ps 10.1.5.23, firmware 10.0.0.53:
         VLAN 4001 was created and then deleted, once by each writer. SNMP showed
-        no other VLAN, PVID or port setting change. The new VLAN is ``Static`` and
-        has no member port, and it must read back as ``Static`` here.
+        no change to any other VLAN, to the PVIDs, or to the ports' admin state,
+        descriptions and PoE admin state; nothing else was compared. The new VLAN is
+        ``Static`` and has no member port, and it must read back as ``Static`` here.
 
         Not measured: how the switch reports a refusal, and a blank name. That is
         sent blank, and must read back blank or this raises.
