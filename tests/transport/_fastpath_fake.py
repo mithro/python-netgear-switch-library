@@ -105,7 +105,7 @@ class FastpathShell:
 class _IacStripper:
     """Filter telnet IAC control sequences out of a client byte stream.
 
-    telnetlib will not initiate option negotiation against a server that sends
+    The transport does not initiate option negotiation against a server that sends
     none (this fake sends none), but a stray IAC would corrupt line framing, so
     strip them defensively across chunk boundaries.
     """
