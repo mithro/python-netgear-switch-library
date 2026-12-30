@@ -78,9 +78,11 @@ which steps went out; the original error is its ``__cause__``. Any other error
 means that nothing was changed, with one exception: ``reboot`` raises the
 transport's own error, which says that the command was sent.
 
-If a power cycle fails after PoE was switched off, or may have been, it is
-switched on again before the error is raised. The error says so, or warns that
-the port may still be off.
+A power cycle that succeeds ends with PoE on, even if it was off before. If one
+fails part way, the port is restored to what it was: PoE is switched on again, or
+left off if it was off. The error says which, or warns that restoring it failed
+too. An interrupted cycle (Ctrl-C, a cancelled task) is restored the same way, for
+at most five seconds; a failure of that is logged, as a warning.
 
 .. tab-set::
 

@@ -51,13 +51,12 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING
 from xml.sax.saxutils import escape as _xml_escape
 
+from ._poe_cycle import PoeCycle, async_restoring, restoring
 from ._read_back import (
     SentWrite,
     description_write,
     membership_write,
     mgmt_ip_write,
-    poe_left_off,
-    poe_on_again,
 )
 from .errors import (
     HttpError,
@@ -788,47 +787,44 @@ class HttpWriter:
 
         Two SEPARATE writes, each verified, then a poll for the port to come
         back, using the same recovery rule as every other backend
-        (``models.poe_cycle_complete``).
+        (``models.poe_cycle_complete``). A cycle that succeeds ends with PoE on,
+        even if it was off before. One that fails or is interrupted restores what
+        was there: see ``_poe_cycle``.
         """
         from .snmp_write import PoeCycleTimeouts
 
         limits = timeouts or PoeCycleTimeouts()
         before = self._poe_status(port)
         write = SentWrite(f"PoE power cycle of port {port}", before)
-        try:
-            with write.step("PoE off"):
-                self._goahead_poe_admin(port, on=False)
-        except WriteVerificationError as exc:
-            # The port is off, or may be. Only the write itself: nothing is read
-            # first, as reading may be what failed.
-            try:
-                self._goahead_write(
-                    goahead.poe_admin_body(goahead.port_interface_name(port), True),
-                    f"PoE port {port} admin -> True",
-                )
-            except Exception as again:
-                raise poe_left_off(port, exc, again) from exc.__cause__ or exc
-            raise poe_on_again(port, exc) from exc.__cause__ or exc
-        try:
-            with write.step("PoE on"):
-                self._goahead_poe_admin(port, on=True)
-        except WriteVerificationError as exc:
-            raise poe_left_off(port, exc) from exc.__cause__ or exc
+
+        def switch(on: bool) -> None:
+            self._goahead_write(
+                goahead.poe_admin_body(goahead.port_interface_name(port), on),
+                f"PoE port {port} admin -> {on}",
+            )
 
         def status() -> PoEStatus | None:
             with write.read_back():
                 return self._poe_status(port)
 
-        deadline = clock() + limits.on_timeout
-        while not poe_cycle_complete(before, status()):
-            if clock() >= deadline:
-                raise WriteVerificationError(
-                    f"PoE port {port} did not come back after the power cycle "
-                    f"within {limits.on_timeout}s",
-                    before=before,
-                    after=status(),
-                )
-            sleep(limits.poll_interval)
+        cycle = PoeCycle(self.model.key, port, before)
+        with restoring(cycle, switch):
+            with write.step("PoE off"):
+                self._goahead_poe_admin(port, on=False)
+            cycle.on_sent = True
+            with write.step("PoE on"):
+                self._goahead_poe_admin(port, on=True)
+            cycle.on_accepted = True
+            deadline = clock() + limits.on_timeout
+            while not poe_cycle_complete(before, status()):
+                if clock() >= deadline:
+                    raise WriteVerificationError(
+                        f"PoE port {port} did not come back after the power cycle "
+                        f"within {limits.on_timeout}s",
+                        before=before,
+                        after=status(),
+                    )
+                sleep(limits.poll_interval)
 
     def _poe_status(self, port: int) -> PoEStatus | None:
         path = _require_path(self.model.key, self._spec.poe_status_path, "PoE status")
@@ -2079,40 +2075,35 @@ class AsyncHttpWriter:
         limits = timeouts or PoeCycleTimeouts()
         before = await self._poe_status(port)
         write = SentWrite(f"PoE power cycle of port {port}", before)
-        try:
-            with write.step("PoE off"):
-                await self._goahead_poe_admin(port, on=False)
-        except WriteVerificationError as exc:
-            # The port is off, or may be. Only the write itself: nothing is read
-            # first, as reading may be what failed.
-            try:
-                await self._goahead_write(
-                    goahead.poe_admin_body(goahead.port_interface_name(port), True),
-                    f"PoE port {port} admin -> True",
-                )
-            except Exception as again:
-                raise poe_left_off(port, exc, again) from exc.__cause__ or exc
-            raise poe_on_again(port, exc) from exc.__cause__ or exc
-        try:
-            with write.step("PoE on"):
-                await self._goahead_poe_admin(port, on=True)
-        except WriteVerificationError as exc:
-            raise poe_left_off(port, exc) from exc.__cause__ or exc
+
+        async def switch(on: bool) -> None:
+            await self._goahead_write(
+                goahead.poe_admin_body(goahead.port_interface_name(port), on),
+                f"PoE port {port} admin -> {on}",
+            )
 
         async def status() -> PoEStatus | None:
             with write.read_back():
                 return await self._poe_status(port)
 
-        deadline = clock() + limits.on_timeout
-        while not poe_cycle_complete(before, await status()):
-            if clock() >= deadline:
-                raise WriteVerificationError(
-                    f"PoE port {port} did not come back after the power cycle "
-                    f"within {limits.on_timeout}s",
-                    before=before,
-                    after=await status(),
-                )
-            await sleep(limits.poll_interval)
+        cycle = PoeCycle(self.model.key, port, before)
+        async with async_restoring(cycle, switch):
+            with write.step("PoE off"):
+                await self._goahead_poe_admin(port, on=False)
+            cycle.on_sent = True
+            with write.step("PoE on"):
+                await self._goahead_poe_admin(port, on=True)
+            cycle.on_accepted = True
+            deadline = clock() + limits.on_timeout
+            while not poe_cycle_complete(before, await status()):
+                if clock() >= deadline:
+                    raise WriteVerificationError(
+                        f"PoE port {port} did not come back after the power cycle "
+                        f"within {limits.on_timeout}s",
+                        before=before,
+                        after=await status(),
+                    )
+                await sleep(limits.poll_interval)
 
     async def _goahead_membership(
         self,
