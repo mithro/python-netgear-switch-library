@@ -90,17 +90,45 @@ def ports_table(ports: Sequence[PortStatus]) -> str:
     return _table(("Port", "Name", "Link", "Admin", "Speed", "Description"), rows)
 
 
+def _poe_cell(value: enum.Enum | str | int | None) -> str:
+    if value is None:
+        return "-"
+    return str(value.value if isinstance(value, enum.Enum) else value)
+
+
 def poe_table(entries: Sequence[PoEStatus]) -> str:
     rows = [
         [
             str(e.port),
             "enabled" if e.admin_enabled else "disabled",
             e.detect.value,
-            "-" if e.power_mw is None else str(e.power_mw),
+            _poe_cell(e.power_mw),
+            _poe_cell(e.pd_class),
+            _poe_cell(e.priority),
+            _poe_cell(e.power_mode),
+            _poe_cell(e.limit_type),
+            _poe_cell(e.power_limit_mw),
+            _poe_cell(e.max_power_mw),
+            _poe_cell(e.detection_type),
         ]
         for e in entries
     ]
-    return _table(("Port", "Admin", "Detect", "Power(mW)"), rows)
+    return _table(
+        (
+            "Port",
+            "Admin",
+            "Detect",
+            "Power(mW)",
+            "Class",
+            "Priority",
+            "Mode",
+            "LimitType",
+            "Limit(mW)",
+            "Max(mW)",
+            "Detection",
+        ),
+        rows,
+    )
 
 
 def vlans_table(vlans: Sequence[VLANInfo]) -> str:

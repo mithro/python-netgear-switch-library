@@ -5,12 +5,16 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from ._poe_ports import require_every_poe_port
 from .errors import UnsupportedCapabilityError
 from .models import DetectedModel
 from .protocols.snmp import oids, parse
+from .protocols.snmp.client import SnmpError
 from .registry import MODELS, Backend
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     # Only used in type annotations (return types / parameter types), never
     # instantiated or referenced at runtime here -- kept behind
     # TYPE_CHECKING so ruff's TC rules stay clean (see oids.py for the same
@@ -20,6 +24,7 @@ if TYPE_CHECKING:
         LLDPNeighbor,
         MacEntry,
         MgmtIpConfig,
+        PoEPriority,
         PoEStatus,
         PortStats,
         PortStatus,
@@ -39,6 +44,13 @@ if TYPE_CHECKING:
 #: (a GS728TPP answered a ``-Cr25`` walk with truncated rows and no error). Here
 #: a short or mixed table raises in ``parse_event_log``.
 _EVENT_LOG_MAX_REPETITIONS = 50
+
+#: GETBULK max-repetitions for the async walks of the PoE table. It is net-snmp's
+#: default, with which the sync client reads this table on every PoE model. The
+#: async client's own default, 25, is too many for the GS728TPP: see the note on
+#: ``oids.PETH_PSE_PORT_ADMIN``. With 10, and ``SwitchModel.snmp_async_timeout``,
+#: ``get_poe`` read all 24 ports of 10.2.5.10 in 43 s (2026-12-30).
+_ASYNC_POE_MAX_REPETITIONS = 10
 
 #: Why the event log is refused, as constants so ``capabilities`` states the
 #: same reason the reader raises.
@@ -100,6 +112,23 @@ async def async_read_system_info(client: AsyncSnmpClient) -> DetectedModel:
         sys_object_id, MODELS
     ) or parse.detect_model_from_sysdescr(sys_descr, MODELS)
     return DetectedModel(key=key, sys_descr=sys_descr, sys_object_id=sys_object_id)
+
+
+def _poe_priority_codes(model: SwitchModel) -> Mapping[int, PoEPriority]:
+    """How this model numbers its PoE priorities. Every FASTPATH switch here has a
+    Netgear vendor subtree; the GS728TPP, which answers in the standard's
+    numbers, has none."""
+    if oids.has_vendor_oids(model):
+        return parse.FASTPATH_POE_PRIORITY
+    return parse.STANDARD_POE_PRIORITY
+
+
+def _require_every_poe_port(
+    model: SwitchModel, poe: list[PoEStatus]
+) -> list[PoEStatus]:
+    """All four models here answered exactly ports 1 to ``poe_port_count``
+    (gs728tpp 24, gsm7252ps 48, gsm7228ps 48, m4300-16x 16; 2026-12-30)."""
+    return require_every_poe_port(model, poe, oids.PETH_PSE_PORT_TABLE, SnmpError)
 
 
 class SnmpReader:
@@ -173,6 +202,22 @@ class SnmpReader:
         )
 
     def get_poe(self) -> list[PoEStatus]:
+        """Per-port PoE status, with priority and class."""
+        try:
+            return self._read_poe(config=True)
+        except parse.PoeClassRowMissingError:
+            # The port may have stopped delivering between the status walk and
+            # the class walk. Read everything once more: a second time, it raises.
+            return self._read_poe(config=True)
+
+    def get_poe_state(self) -> list[PoEStatus]:
+        """``get_poe`` without priority and class, for a write's read-back.
+
+        Half the walks: some 23 seconds a poll on the GS728TPP, not 44 (see
+        ``oids.PETH_PSE_PORT_ADMIN``)."""
+        return self._read_poe(config=False)
+
+    def _read_poe(self, *, config: bool) -> list[PoEStatus]:
         # A model with zero PSE ports (m4300-24x) has no PoE at all: raise
         # UnsupportedCapabilityError BEFORE walking, mirroring CliReader.get_poe
         # and HttpReader.get_poe, so PoE is reported unsupported CONSISTENTLY
@@ -190,13 +235,22 @@ class SnmpReader:
         power = (
             w(oids.vendor_oids(self.model).poe_power_mw)
             if oids.has_vendor_oids(self.model)
-            else []
+            else None
         )
-        # Two column-scoped walks, not the whole table: parse_poe honours only
-        # columns 3 and 6, and this table is very slow on real hardware (see
-        # oids.PETH_PSE_PORT_ADMIN for the measurement).
+        # Column-scoped walks, not the whole table, which is very slow on real
+        # hardware (see oids.PETH_PSE_PORT_ADMIN for the measurement).
         status = w(oids.PETH_PSE_PORT_ADMIN) + w(oids.PETH_PSE_PORT_DETECT)
-        return parse.parse_poe(status, power)
+        if not config:
+            poe = parse.parse_poe(status, power)
+            return _require_every_poe_port(self.model, poe)
+        status = status + w(oids.PETH_PSE_PORT_PRIORITY) + w(oids.PETH_PSE_PORT_CLASS)
+        poe = parse.parse_poe(
+            status,
+            power,
+            priority_codes=_poe_priority_codes(self.model),
+            class_on_every_port=not oids.has_vendor_oids(self.model),
+        )
+        return _require_every_poe_port(self.model, poe)
 
     def get_sensors(self) -> list[Sensor]:
         w = self.client.walk
@@ -427,7 +481,18 @@ class AsyncSnmpReader:
         )
 
     async def get_poe(self) -> list[PoEStatus]:
-        # See SnmpReader.get_poe: zero-PSE models raise (consistent with CLI/
+        """Per-port PoE status, with priority and class."""
+        try:
+            return await self._read_poe(config=True)
+        except parse.PoeClassRowMissingError:  # see SnmpReader.get_poe
+            return await self._read_poe(config=True)
+
+    async def get_poe_state(self) -> list[PoEStatus]:
+        """See ``SnmpReader.get_poe_state``."""
+        return await self._read_poe(config=False)
+
+    async def _read_poe(self, *, config: bool) -> list[PoEStatus]:
+        # See SnmpReader._read_poe: zero-PSE models raise (consistent with CLI/
         # HTTP) BEFORE walking; standard pethPsePortTable otherwise; per-port mW
         # is a vendor column, absent (-> None) on a model with no vendor subtree.
         if self.model.poe_port_count == 0:
@@ -438,11 +503,25 @@ class AsyncSnmpReader:
         power = (
             await w(oids.vendor_oids(self.model).poe_power_mw)
             if oids.has_vendor_oids(self.model)
-            else []
+            else None
         )
-        # Column-scoped walks -- see SnmpReader.get_poe.
-        status = await w(oids.PETH_PSE_PORT_ADMIN) + await w(oids.PETH_PSE_PORT_DETECT)
-        return parse.parse_poe(status, power)
+        # Column-scoped walks -- see SnmpReader._read_poe.
+        columns = [oids.PETH_PSE_PORT_ADMIN, oids.PETH_PSE_PORT_DETECT]
+        if config:
+            columns += [oids.PETH_PSE_PORT_PRIORITY, oids.PETH_PSE_PORT_CLASS]
+        status: list[SnmpRow] = []
+        for column in columns:
+            status += await w(column, max_repetitions=_ASYNC_POE_MAX_REPETITIONS)
+        if not config:
+            poe = parse.parse_poe(status, power)
+            return _require_every_poe_port(self.model, poe)
+        poe = parse.parse_poe(
+            status,
+            power,
+            priority_codes=_poe_priority_codes(self.model),
+            class_on_every_port=not oids.has_vendor_oids(self.model),
+        )
+        return _require_every_poe_port(self.model, poe)
 
     async def get_sensors(self) -> list[Sensor]:
         w = self.client.walk

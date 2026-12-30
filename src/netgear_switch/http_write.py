@@ -807,7 +807,7 @@ class HttpWriter:
 
     def _poe_status(self, port: int) -> PoEStatus | None:
         path = _require_path(self.model.key, self._spec.poe_status_path, "PoE status")
-        rows = _parse_poe(self._spec, self.session.get_page(path))
+        rows = _parse_poe(self.model, self._spec, self.session.get_page(path))
         return next((r for r in rows if r.port == port), None)
 
     def _goahead_poe_admin(self, port: int, on: bool) -> None:
@@ -1588,7 +1588,7 @@ class HttpWriter:
         # is an XE grid, not a Plus ``portID``-row CGI, so hard-coding
         # parse_poe_status here made verify-after-write raise
         # HttpUnexpectedPageError on every managed model.
-        rows = _parse_poe(self._spec, self.session.get_page(path))
+        rows = _parse_poe(self.model, self._spec, self.session.get_page(path))
         for r in rows:
             if r.port == port:
                 return r.admin_enabled
@@ -1937,7 +1937,7 @@ class AsyncHttpWriter:
 
     async def _poe_admin(self, port: int) -> bool:
         path = _require_path(self.model.key, self._spec.poe_status_path, "PoE status")
-        rows = _parse_poe(self._spec, await self.session.get_page(path))
+        rows = _parse_poe(self.model, self._spec, await self.session.get_page(path))
         for r in rows:
             if r.port == port:
                 return r.admin_enabled
@@ -1956,7 +1956,7 @@ class AsyncHttpWriter:
 
     async def _poe_status(self, port: int) -> PoEStatus | None:
         path = _require_path(self.model.key, self._spec.poe_status_path, "PoE status")
-        rows = _parse_poe(self._spec, await self.session.get_page(path))
+        rows = _parse_poe(self.model, self._spec, await self.session.get_page(path))
         return next((r for r in rows if r.port == port), None)
 
     async def _goahead_poe_admin(self, port: int, on: bool) -> None:

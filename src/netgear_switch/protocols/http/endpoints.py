@@ -367,6 +367,69 @@ class HttpModelSpec:
     https_service_path: str | None = None
     ssh_service_path: str | None = None
     telnet_service_path: str | None = None
+    # Words the PoE page's own script displays differently, for a page that keeps
+    # that table in a separate file: {(column, carried word): displayed word}.
+    poe_labels: Mapping[tuple[str, str], str] = dataclasses.field(
+        default_factory=lambda: MappingProxyType({})
+    )
+    # The PoE page's column headings, {column: heading}, for a page whose cells are
+    # found by column number. ``parse.parse_xe_poe`` refuses any other heading.
+    poe_headers: Mapping[str, str] = dataclasses.field(
+        default_factory=lambda: MappingProxyType({})
+    )
+
+
+# The headings of the columns ``parse.parse_xe_poe`` reads, from
+# tests/fixtures/http/*_poeInterfaceConfiguration.html. "Ouput" is the switch's
+# own spelling. The M4300's is from the m4300-16x; the m4300-24x has no PoE.
+_GSM7252PS_POE_HEADERS = MappingProxyType(
+    {
+        "1_2_1": "Port",
+        "1_2_2": "Admin Mode",
+        "1_2_4": "Max Power (mW)",
+        "1_2_5": "Port Priority",
+        "1_2_6": "High Power Mode",
+        "1_2_7": "Power Limit Type",
+        "1_2_8": "Power Limit (mW)",
+        "1_2_9": "Detection Type",
+        "1_2_12": "Class",
+        "1_2_15": "Ouput Power (mW)",
+        "1_2_17": "Status",
+    }
+)
+_GSM7228PS_POE_HEADERS = MappingProxyType(
+    {
+        "1_2_1": "Port",
+        "1_2_2": "Port Power",
+        "1_2_4": "Max Power (mW)",
+        "1_2_5": "Port Priority",
+        "1_2_6": "Power Mode",
+        "1_2_7": "Power Limit Type",
+        "1_2_8": "Power Limit (mW)",
+        "1_2_9": "Detection Type",
+        "1_2_12": "Class",
+        "1_2_15": "Output Power (mW)",
+        "1_2_17": "Status",
+    }
+)
+_M4300_16X_POE_HEADERS = MappingProxyType(
+    dict(_GSM7228PS_POE_HEADERS)
+    | {
+        "1_2_4": "Max Power (W)",
+        "1_2_8": "Power Limit (W)",
+        "1_2_15": "Output Power (W)",
+    }
+)
+
+
+# From /scripts/_xe_poeInterfaceConfiguration.js, read 2026-12-30 from 10.1.5.22
+# (gsm7252ps) and 10.1.5.11 (gsm7228ps) and kept in tests/fixtures/http. The
+# gsm7252ps script has no label for the mode "Disable", so that word stays as it
+# is there. The M4300 page carries its table itself.
+_GSM7252PS_POE_LABELS = MappingProxyType({("1_2_7", "Dot3AF"): "Class"})
+_GSM7228PS_POE_LABELS = MappingProxyType(
+    {("1_2_6", "Disable"): "802.3af", ("1_2_7", "Dot3AF"): "Class"}
+)
 
 
 # The managed (FASTPATH/Cheetah) "VLAN Membership" page, shared by every managed
@@ -654,6 +717,8 @@ _GSM7228PS = HttpModelSpec(
     mac_table_path="/basicAddressTable.html",
     lldp_path="/lldpRemoteInventory.html",
     poe_config_path="/poeInterfaceConfiguration.html",
+    poe_labels=_GSM7228PS_POE_LABELS,
+    poe_headers=_GSM7228PS_POE_HEADERS,
     poe_status_path="/poeInterfaceConfiguration.html",
     vlan_config_path="/vlanStatus.html",
     # LIVE-DISCOVERED 2026-07-30 on the real S3300-52X (10.1.5.11) -- see
@@ -872,6 +937,7 @@ _M4300_16X = dataclasses.replace(
     # to the gsm7252ps XE page, so _parse_poe routes the M4300 dialect through
     # parse_xe_poe (16 PSE rows, live-verified == pethPsePortTable).
     poe_status_path=f"/v1{_FASTPATH_POE_CONFIG}",
+    poe_headers=_M4300_16X_POE_HEADERS,
     # Same page, and it WRITES: live-proven 2026-07-30 on 10.1.5.20:49152 by
     # setting port 1/0/15's Port Priority Low -> High -> Low through this form
     # and reading each change back (err_flag=0 both times).
@@ -956,6 +1022,8 @@ _GSM7252PS = HttpModelSpec(
     # switch's own portsConfiguration page: only this page needs the scope field.
     # See ``XuiListPage.nav`` / ``forms.xui_row_apply_form``.
     poe_config_path=_FASTPATH_POE_CONFIG,
+    poe_labels=_GSM7252PS_POE_LABELS,
+    poe_headers=_GSM7252PS_POE_HEADERS,
     poe_status_path=_FASTPATH_POE_CONFIG,
     vlan_config_path="/vlanStatus.html",
     # LIVE-DISCOVERED 2026-07-30 on the real GSM7252PS (10.1.5.22) -- see

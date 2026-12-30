@@ -33,6 +33,7 @@ import contextlib
 import dataclasses
 from typing import TYPE_CHECKING
 
+from ._poe_ports import require_every_poe_port
 from .errors import HttpError, HttpUnexpectedPageError, UnsupportedCapabilityError
 from .models import MgmtIpConfig, VLANInfo, VlanMode
 from .protocols.http import forms, parse
@@ -184,15 +185,20 @@ def _parse_macs(spec: HttpModelSpec, html: str) -> list[MacEntry]:
     return parse.parse_m4300_macs(html)
 
 
-def _parse_poe(spec: HttpModelSpec, html: str) -> list[PoEStatus]:
+def _parse_poe(model: SwitchModel, spec: HttpModelSpec, html: str) -> list[PoEStatus]:
     """Dispatch the PoE page: the FASTPATH ``poeInterfaceConfiguration.html``
     cells (XE gsm7252ps *and* the M4300 Cheetah 16X -- byte-identical format)
-    vs gs305ep's ``getPoePortStatus.cgi`` portID rows."""
+    vs gs305ep's ``getPoePortStatus.cgi`` portID rows. A page without every PoE
+    port raises, for a read and for a write's read-back alike."""
     if _is_goahead_dialect(spec):
-        return parse.parse_goahead_poe(html)
-    if _uses_xe_grid(spec) or _is_m4300_dialect(spec):
-        return parse.parse_xe_poe(html)
-    return parse.parse_poe_status(html)
+        poe = parse.parse_goahead_poe(html)
+    elif _uses_xe_grid(spec) or _is_m4300_dialect(spec):
+        poe = parse.parse_xe_poe(html, spec.poe_headers, spec.poe_labels)
+    else:
+        poe = parse.parse_poe_status(html)
+    return require_every_poe_port(
+        model, poe, f"page {spec.poe_status_path}", HttpUnexpectedPageError
+    )
 
 
 def _parse_lldp(spec: HttpModelSpec, html: str) -> list[LLDPNeighbor]:
@@ -645,7 +651,7 @@ class HttpReader:
 
     def get_poe(self) -> list[PoEStatus]:
         path = _require_path(self.model.key, self._spec.poe_status_path, "PoE status")
-        return _parse_poe(self._spec, self.session.get_page(path))
+        return _parse_poe(self.model, self._spec, self.session.get_page(path))
 
     def get_pvids(self) -> list[tuple[int, int]]:
         path = _require_path(self.model.key, self._spec.pvid_path, "port PVIDs")
@@ -871,7 +877,7 @@ class AsyncHttpReader:
 
     async def get_poe(self) -> list[PoEStatus]:
         path = _require_path(self.model.key, self._spec.poe_status_path, "PoE status")
-        return _parse_poe(self._spec, await self.session.get_page(path))
+        return _parse_poe(self.model, self._spec, await self.session.get_page(path))
 
     async def get_pvids(self) -> list[tuple[int, int]]:
         path = _require_path(self.model.key, self._spec.pvid_path, "port PVIDs")

@@ -393,7 +393,7 @@ class SnmpWriter:
             )
 
     def _poe_status(self, port: int) -> PoEStatus | None:
-        return next((p for p in self._reader.get_poe() if p.port == port), None)
+        return next((p for p in self._reader.get_poe_state() if p.port == port), None)
 
     def _port_status(self, port: int) -> PortStatus | None:
         return next((p for p in self._reader.get_ports() if p.port == port), None)
@@ -1041,7 +1041,9 @@ class AsyncSnmpWriter:
             )
 
     async def _poe_status(self, port: int) -> PoEStatus | None:
-        return next((p for p in await self._reader.get_poe() if p.port == port), None)
+        return next(
+            (p for p in await self._reader.get_poe_state() if p.port == port), None
+        )
 
     async def _port_status(self, port: int) -> PortStatus | None:
         return next((p for p in await self._reader.get_ports() if p.port == port), None)

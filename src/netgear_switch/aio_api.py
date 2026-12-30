@@ -282,7 +282,11 @@ class AsyncSwitch:
         if backend is Backend.SNMP:
             client = self._snmp_client
             if client is None:
-                client = build_async_snmp_client(self.host, self._snmp_community)
+                client = build_async_snmp_client(
+                    self.host,
+                    self._snmp_community,
+                    timeout=self.model.snmp_async_timeout,
+                )
             reader = AsyncSnmpReader(client, self.model)
         elif backend is Backend.NSDP:
             nsdp = self._nsdp_client
@@ -328,7 +332,9 @@ class AsyncSwitch:
             client = self._snmp_write_client
             if client is None:
                 client = build_async_snmp_write_client(
-                    self.host, self._resolve_write_community()
+                    self.host,
+                    self._resolve_write_community(),
+                    timeout=self.model.snmp_async_timeout,
                 )
             writer = AsyncSnmpWriter(
                 client, self.model, protected_ports=self.protected_ports
@@ -533,7 +539,9 @@ class AsyncSwitch:
         """Async twin of ``SyncSwitch.identify`` -- see there."""
         client = self._snmp_client
         if client is None:
-            client = build_async_snmp_client(self.host, self._snmp_community)
+            client = build_async_snmp_client(
+                self.host, self._snmp_community, timeout=self.model.snmp_async_timeout
+            )
         return await async_read_system_info(client)
 
     async def snapshot(self, *, backend: Backend | None = None) -> SwitchData:

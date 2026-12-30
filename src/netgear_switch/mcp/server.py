@@ -352,7 +352,12 @@ def build_server(  # type: ignore[no-untyped-def]
     _register_read("get_macs", "get_macs", "The MAC/FDB table (SNMP models).")
     _register_read("get_lldp", "get_lldp", "LLDP neighbours (SNMP models).")
     _register_read("get_sensors", "get_sensors", "Fan/temperature/PSU sensors.")
-    _register_read("get_poe", "get_poe", "Per-port PoE status and delivered power.")
+    _register_read(
+        "get_poe",
+        "get_poe",
+        "Per-port PoE status, delivered power, and configuration (mode, priority, "
+        "limit, detection, class) where this backend carries it.",
+    )
     _register_read("get_mgmt_ip", "get_mgmt_ip", "Management IP config and base MAC.")
     _register_read("get_hostname", "get_hostname", "The switch's configured host name.")
     _register_read(
