@@ -188,7 +188,7 @@ def _parse_poe(spec: HttpModelSpec, html: str) -> list[PoEStatus]:
     if _is_goahead_dialect(spec):
         return parse.parse_goahead_poe(html)
     if _uses_xe_grid(spec) or _is_m4300_dialect(spec):
-        return parse.parse_xe_poe(html)
+        return parse.parse_xe_poe(html, spec.poe_labels)
     return parse.parse_poe_status(html)
 
 

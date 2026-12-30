@@ -364,6 +364,21 @@ class HttpModelSpec:
     https_service_path: str | None = None
     ssh_service_path: str | None = None
     telnet_service_path: str | None = None
+    # Words the PoE page's own script displays differently, for a page that keeps
+    # that table in a separate file: {(column, carried word): displayed word}.
+    poe_labels: Mapping[tuple[str, str], str] = dataclasses.field(
+        default_factory=lambda: MappingProxyType({})
+    )
+
+
+# From /scripts/_xe_poeInterfaceConfiguration.js, read 2026-12-30 from 10.1.5.22
+# (gsm7252ps) and 10.1.5.11 (gsm7228ps) and kept in tests/fixtures/http. The
+# gsm7252ps script has no label for the mode "Disable", so that word stays as it
+# is there. The M4300 page carries its table itself.
+_GSM7252PS_POE_LABELS = MappingProxyType({("1_2_7", "Dot3AF"): "Class"})
+_GSM7228PS_POE_LABELS = MappingProxyType(
+    {("1_2_6", "Disable"): "802.3af", ("1_2_7", "Dot3AF"): "Class"}
+)
 
 
 # The managed (FASTPATH/Cheetah) "VLAN Membership" page, shared by every managed
@@ -650,6 +665,7 @@ _GSM7228PS = HttpModelSpec(
     mac_table_path="/basicAddressTable.html",
     lldp_path="/lldpRemoteInventory.html",
     poe_config_path="/poeInterfaceConfiguration.html",
+    poe_labels=_GSM7228PS_POE_LABELS,
     poe_status_path="/poeInterfaceConfiguration.html",
     vlan_config_path="/vlanStatus.html",
     # LIVE-DISCOVERED 2026-07-30 on the real S3300-52X (10.1.5.11) -- see
@@ -952,6 +968,7 @@ _GSM7252PS = HttpModelSpec(
     # switch's own portsConfiguration page: only this page needs the scope field.
     # See ``XuiListPage.nav`` / ``forms.xui_row_apply_form``.
     poe_config_path=_FASTPATH_POE_CONFIG,
+    poe_labels=_GSM7252PS_POE_LABELS,
     poe_status_path=_FASTPATH_POE_CONFIG,
     vlan_config_path="/vlanStatus.html",
     # LIVE-DISCOVERED 2026-07-30 on the real GSM7252PS (10.1.5.22) -- see

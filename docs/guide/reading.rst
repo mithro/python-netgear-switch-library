@@ -189,62 +189,74 @@ PoE configuration
 -----------------
 
 :py:obj:`~netgear_switch.sync_api.SyncSwitch.get_poe` also reports how each port is configured. The web UI is
-the backend to ask: the CLI table carries only two of the fields, and over SNMP
-none has been captured yet. Power is always in milliwatts, whichever unit the
-switch prints.
+the backend to ask: the CLI table and SNMP each carry only two of
+the fields. Power is always in milliwatts, whichever unit the switch prints.
 
 .. list-table::
    :header-rows: 1
-   :widths: 24 34 21 21
+   :widths: 20 30 20 15 15
 
    * - Field
      - Meaning
      - Web UI
      - CLI
+     - SNMP
    * - ``power_mode``
      - 802.3af, legacy, pre-802.3at, 802.3at or UPOE
        (:py:obj:`~netgear_switch.models.PoEPowerMode`)
      - GSM7252PS, S3300, M4300-16X
+     - none
      - none
    * - ``priority``
      - Low, medium, high or critical
        (:py:obj:`~netgear_switch.models.PoEPriority`)
      - GSM7252PS, S3300, M4300-16X, GS728TPP
      - none
+     - GSM7252PS, S3300, M4300-16X, GS728TPP
    * - ``limit_type``
      - Whether the limit comes from the device's class or from the user
        (:py:obj:`~netgear_switch.models.PoELimitType`)
      - GSM7252PS, S3300, M4300-16X
      - none
+     - none
    * - ``power_limit_mw``
      - The configured limit
      - GSM7252PS, S3300, M4300-16X, GS728TPP
+     - none
      - none
    * - ``max_power_mw``
      - The most the port can deliver
      - GSM7252PS, S3300, M4300-16X
      - GSM7252PS, S3300, M4300-16X
+     - none
    * - ``detection_type``
      - How the port looks for a device
        (:py:obj:`~netgear_switch.models.PoEDetectionType`)
      - GSM7252PS, S3300, M4300-16X
+     - none
      - none
    * - ``pd_class``
      - Class of the attached device
        (:py:obj:`~netgear_switch.models.PoEClass`)
      - GSM7252PS, S3300, M4300-16X, GS728TPP
      - GSM7252PS, S3300, M4300-16X
+     - GSM7252PS, S3300, M4300-16X, GS728TPP
 
 The GS305EP has no captured page with any of these, so all are ``None`` there.
 
 * ``None`` means this backend's answer does not carry the field.
 * A plain ``str`` is the switch's own word where no capture shows its meaning.
-  The GSM7252PS and S3300 web pages say ``"Disable"`` for some ports' mode; only
-  the M4300 page explains that word, as 802.3af, so only there does it become
-  ``PoEPowerMode.DOT3AF``.
+  The web pages carry ``"Disable"`` as a port's mode. The M4300 and S3300 pages
+  display it as 802.3af, so there it becomes ``PoEPowerMode.DOT3AF``; the
+  GSM7252PS page does not, so there it stays ``"Disable"``. Over SNMP, only the
+  number every captured port answered is known to mean low (4 on the FASTPATH
+  switches, 3 on the GS728TPP); any other is returned as a string such as ``"2"``.
 * Read ``pd_class`` only on a port that is ``delivering``. An idle port reads
   ``PoEClass.UNKNOWN`` on the GSM7252PS, S3300 and M4300-16X, but class 0 on the
   GS728TPP.
+
+On the GS728TPP, reading priority and class over SNMP roughly doubles the time
+``get_poe`` takes, to an estimated 45 seconds. Its web UI answers in one request.
 
 These fields are read-only: the library has no operation to change them.
 

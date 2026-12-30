@@ -435,6 +435,9 @@ class PoeSim:
     limit_type: str | None = None
     limit_mw: int | None = None
     detection_type: str | None = None
+    # pethPsePortPowerPriority as the agent answers it, measured apart from the
+    # web page's word: 4 on the FASTPATH switches, 3 on the GS728TPP, both "Low".
+    snmp_priority: int | None = None
     # Class of the device on this port, whether or not it is powered now.
     device_class: int | None = None
 
@@ -1107,6 +1110,22 @@ class VirtualSwitchState:
                 "1" if psim.admin else "2",
             )
             m[f"{oids.PETH_PSE_PORT_TABLE}.6.1.{port}"] = ("INTEGER", str(psim.detect))
+            if psim.snmp_priority is not None:
+                m[f"{oids.PETH_PSE_PORT_PRIORITY}.1.{port}"] = (
+                    "INTEGER",
+                    str(psim.snmp_priority),
+                )
+            # A FASTPATH agent has no class row for a port with no classified
+            # device; the GS728TPP answers 1 (class 0) there instead. Both from
+            # tests/fixtures/snmp/*_poe.txt, 2026-12-30.
+            pd_class = psim.shown_class
+            if pd_class is None and v is None:
+                pd_class = 0
+            if pd_class is not None:
+                m[f"{oids.PETH_PSE_PORT_CLASS}.1.{port}"] = (
+                    "INTEGER",
+                    str(pd_class + 1),
+                )
             # Per-port delivered-power (mW) is a Netgear VENDOR column; a model
             # with no vendor subtree (gs728tpp) exposes no such column at all.
             if v is not None:

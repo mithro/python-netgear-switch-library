@@ -73,8 +73,8 @@ that share no vendor OIDs at all:
    * - PoE
      - ``POWER-ETHERNET-MIB`` (RFC 3621) ``pethPsePortTable``. Delivered power in
        milliwatts is a *vendor* column where one exists. Priority and class are
-       standard columns too (7 and 10), but no capture holds them, so they are
-       not read.
+       columns 7 and 10. The FASTPATH switches answer 4 for low priority, where
+       the standard has 3, and have a class row only for a port with a device.
    * - Management IP
      - ``ipAddrTable`` / ``ipRouteTable``, the base MAC from
        ``dot1dBaseBridgeAddress``, with an RFC 4293 fallback for the M4300.

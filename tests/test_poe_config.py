@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -19,12 +20,22 @@ from netgear_switch.cli_read import CliReader
 from netgear_switch.errors import HttpUnexpectedPageError
 from netgear_switch.http_read import AsyncHttpReader, HttpReader
 from netgear_switch.mcp import server as mcp_server
-from netgear_switch.models import PoEClass, PoEPriority, PoEStatus
+from netgear_switch.models import (
+    PoEClass,
+    PoELimitType,
+    PoEPowerMode,
+    PoEPriority,
+    PoEStatus,
+)
 from netgear_switch.protocols.cli import parse as cli_parse
 from netgear_switch.protocols.http import parse as http_parse
 from netgear_switch.protocols.http.endpoints import http_spec
+from netgear_switch.protocols.snmp import oids
+from netgear_switch.protocols.snmp import parse as snmp_parse
+from netgear_switch.protocols.snmp.client import SnmpError, SnmpRow
 from netgear_switch.registry import get_model
-from netgear_switch.snmp_read import SnmpReader
+from netgear_switch.snmp_read import AsyncSnmpReader, SnmpReader
+from netgear_switch.transport.aio.snmp_pysnmp import PysnmpClient
 from netgear_switch.transport.http.client import AsyncHttpClient, HttpClient
 from netgear_switch.transport.sync.snmp_netsnmp_cli import NetsnmpCliClient
 from netgear_switch.virtual.server import VirtualSwitch
@@ -43,13 +54,20 @@ _ALL = {
     "detection_type",
     "pd_class",
 }
-_FASTPATH = {"http": _ALL, "cli": {"max_power_mw", "pd_class"}, "snmp": set()}
+_FASTPATH = {
+    "http": _ALL,
+    "cli": {"max_power_mw", "pd_class"},
+    "snmp": {"priority", "pd_class"},
+}
 #: model -> backend -> the configuration fields a capture proves it carries.
 CONFIG: dict[str, dict[str, set[str]]] = {
     "gsm7252ps": _FASTPATH,
     "gsm7228ps": _FASTPATH,
     "m4300-16x": _FASTPATH,
-    "gs728tpp": {"http": {"priority", "power_limit_mw", "pd_class"}, "snmp": set()},
+    "gs728tpp": {
+        "http": {"priority", "power_limit_mw", "pd_class"},
+        "snmp": {"priority", "pd_class"},
+    },
     "gs305ep": {"http": set()},
 }
 _PAGES = {
@@ -65,16 +83,32 @@ _CLI = {
 }
 
 
+_SNMP = {
+    "gsm7252ps": "gsm7252ps_poe.txt",
+    "gsm7228ps": "gsm7228ps_poe.txt",
+    "m4300-16x": "m4300_16x_poe.txt",
+    "gs728tpp": "gs728tpp_poe.txt",
+}
+
+
 def _by_port(entries: Iterable[PoEStatus]) -> dict[int, PoEStatus]:
     return {p.port: p for p in entries}
 
 
 def _captured_http(key: str) -> dict[int, PoEStatus]:
     text = (_FIX / "http" / _PAGES[key]).read_text()
-    parser = (
-        http_parse.parse_goahead_poe if key == "gs728tpp" else http_parse.parse_xe_poe
-    )
-    return _by_port(parser(text))
+    if key == "gs728tpp":
+        return _by_port(http_parse.parse_goahead_poe(text))
+    labels = http_spec(get_model(key)).poe_labels
+    return _by_port(http_parse.parse_xe_poe(text, labels))
+
+
+def _captured_snmp(key: str, column: int) -> dict[int, int]:
+    """port -> value of one pethPsePortTable column, from the 2026-12-30 walk."""
+    text = (_FIX / "snmp" / _SNMP[key]).read_text()
+    prefix = re.escape(f".{oids.PETH_PSE_PORT_TABLE}.{column}.1.")
+    row = rf"^{prefix}(\d+) = INTEGER: (\d+)$"
+    return {int(p): int(v) for p, v in re.findall(row, text, re.MULTILINE)}
 
 
 def _captured_cli(key: str) -> dict[int, PoEStatus]:
@@ -106,6 +140,12 @@ async def _read_http_async(sw: VirtualSwitch) -> dict[int, PoEStatus]:
         await http.aclose()
 
 
+async def _read_snmp_async(sw: VirtualSwitch) -> dict[int, PoEStatus]:
+    client = PysnmpClient(sw.host, "public", port=sw.port)
+    reader = AsyncSnmpReader(client, get_model(sw.state.model_key))
+    return _by_port(await reader.get_poe())
+
+
 def _carried(entries: dict[int, PoEStatus]) -> set[str]:
     """The configuration fields filled in, which must be the same on every port."""
     sets = [{f for f in _ALL if getattr(p, f) is not None} for p in entries.values()]
@@ -122,6 +162,8 @@ def test_every_backend_of_the_fake_agrees(key: str) -> None:
         try:
             answers = {b: _read(sw, b) for b in CONFIG[key]}
             assert asyncio.run(_read_http_async(sw)) == answers["http"]
+            if "snmp" in answers:
+                assert asyncio.run(_read_snmp_async(sw)) == answers["snmp"]
         finally:
             sw.stop()
     assert len(answers["http"]) == get_model(key).poe_port_count
@@ -244,3 +286,127 @@ def test_json_and_table_and_mcp_output() -> None:
     # A word no capture explains is printed as the switch spells it.
     raw = _captured_http("gsm7252ps")[1]
     assert json.loads(fmt.to_json(raw))["power_mode"] == "Disable"
+
+
+@pytest.mark.parametrize("key", _SNMP)
+def test_the_fake_agent_answers_as_the_captured_one(key: str) -> None:
+    rows = VirtualSwitch(model=key).state.oid_map()
+
+    def column(number: int) -> dict[int, int]:
+        prefix = f"{oids.PETH_PSE_PORT_TABLE}.{number}.1."
+        return {
+            int(oid.removeprefix(prefix)): int(value)
+            for oid, (_type, value) in rows.items()
+            if oid.startswith(prefix)
+        }
+
+    assert column(7) == _captured_snmp(key, 7)
+    if key == "gs728tpp":
+        assert column(10) == _captured_snmp(key, 10)  # a row for every idle port
+    else:
+        # Rows for some ports only: those delivering power to a known device.
+        assert 0 < len(_captured_snmp(key, 10)) < len(column(7))
+        assert set(column(10)) <= {p for p, d in column(6).items() if d == 3}
+
+
+@pytest.mark.parametrize("key", _SNMP)
+def test_captured_snmp_priority_is_the_web_page_low(key: str) -> None:
+    """The web pages are from July 2026, the walks from 30 December."""
+    code = 3 if key == "gs728tpp" else 4
+    assert set(_captured_snmp(key, 7).values()) == {code}
+    http = _captured_http(key)
+    assert set(_captured_snmp(key, 7)) == set(http)
+    assert {p.priority for p in http.values()} == {PoEPriority.LOW}
+
+
+@pytest.mark.parametrize(
+    ("key", "compared", "changed"),
+    [("gsm7252ps", 25, {7, 22}), ("gsm7228ps", 2, {42}), ("m4300-16x", 1, set())],
+)
+def test_captured_snmp_class_against_the_older_web_page(
+    key: str, compared: int, changed: set[int]
+) -> None:
+    """The captures are months apart, so a few ports hold another device now."""
+    codes = _captured_snmp(key, 10)
+    web = {p: e.pd_class for p, e in _captured_http(key).items() if e.delivering}
+    both = set(codes) & set(web)
+    assert len(both) == compared
+    assert {
+        p for p in both if snmp_parse.POE_CLASS_MAP[codes[p]] is not web[p]
+    } == changed
+
+
+def _status(port: int, **columns: int) -> list[SnmpRow]:
+    table = oids.PETH_PSE_PORT_TABLE
+    numbers = {"admin": 3, "detect": 6, "priority": 7, "pd_class": 10}
+    return [
+        SnmpRow(f"{table}.{numbers[name]}.1.{port}", value, "INTEGER")
+        for name, value in columns.items()
+    ]
+
+
+def test_snmp_priority_without_a_proven_name_stays_a_number() -> None:
+    def read(code: int, codes: object) -> object:
+        rows = _status(1, admin=1, detect=2, priority=code)
+        return snmp_parse.parse_poe(rows, [], priority_codes=codes)[0].priority  # type: ignore[arg-type]
+
+    assert read(4, snmp_parse.FASTPATH_POE_PRIORITY) is PoEPriority.LOW
+    assert read(3, snmp_parse.FASTPATH_POE_PRIORITY) == "3"
+    assert read(3, snmp_parse.STANDARD_POE_PRIORITY) is PoEPriority.LOW
+    assert read(1, snmp_parse.STANDARD_POE_PRIORITY) == "1"
+
+
+def test_snmp_class_rows() -> None:
+    codes = snmp_parse.FASTPATH_POE_PRIORITY
+    rows = _status(1, admin=1, detect=3, pd_class=5) + _status(2, admin=1, detect=2)
+    one, two = snmp_parse.parse_poe(rows, [], priority_codes=codes)
+    assert one.pd_class is PoEClass.CLASS4
+    assert two.pd_class is PoEClass.UNKNOWN
+    assert two.priority is None  # no row at all: not carried
+    with pytest.raises(SnmpError, match="port 1 has class code 6"):
+        snmp_parse.parse_poe(
+            _status(1, admin=1, detect=3, pd_class=6), [], priority_codes=codes
+        )
+
+
+def test_a_write_does_not_walk_the_configuration_columns() -> None:
+    """Its read-back polls, and each column costs the GS728TPP some 12 seconds."""
+    walked: list[str] = []
+
+    class Client:
+        def get(self, oid_list: list[str]) -> list[SnmpRow]:
+            raise AssertionError(oid_list)
+
+        def walk(
+            self, base_oid: str, *, max_repetitions: int | None = None
+        ) -> list[SnmpRow]:
+            walked.append(base_oid)
+            rows = _status(1, admin=1, detect=2, priority=3, pd_class=1)
+            return [r for r in rows if r.oid.startswith(base_oid + ".")]
+
+    reader = SnmpReader(Client(), get_model("gs728tpp"))
+    state = reader.get_poe_state()[0]
+    assert walked == [oids.PETH_PSE_PORT_ADMIN, oids.PETH_PSE_PORT_DETECT]
+    assert (state.priority, state.pd_class) == (None, None)
+    full = reader.get_poe()[0]
+    assert (full.priority, full.pd_class) == (PoEPriority.LOW, PoEClass.CLASS0)
+
+
+@pytest.mark.parametrize("key", ["gsm7252ps", "gsm7228ps"])
+def test_poe_labels_are_the_ones_in_the_page_script(key: str) -> None:
+    script = (_FIX / "http" / f"{key}_xe_poeInterfaceConfiguration.js").read_text()
+    found = {
+        (column, word): label
+        for column, word, label in http_parse._XE_RELABEL_RE.findall(script)
+        if column in ("1_2_6", "1_2_7")
+    }
+    assert http_spec(get_model(key)).poe_labels == found
+
+
+def test_power_mode_of_the_gsm72xx_captures() -> None:
+    s3300 = _captured_http("gsm7228ps")
+    assert s3300[47].power_mode is PoEPowerMode.DOT3AF
+    assert s3300[1].power_mode is PoEPowerMode.DOT3AT
+    assert s3300[1].limit_type is PoELimitType.USER
+    # This switch's script has no label for "Disable".
+    assert {p.power_mode for p in _captured_http("gsm7252ps").values()} == {"Disable"}

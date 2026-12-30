@@ -435,7 +435,7 @@ def test_xe_poe_configuration_gsm7252ps_capture() -> None:
         p.port: p
         for p in parse.parse_xe_poe(_read("gsm7252ps_poeInterfaceConfiguration.html"))
     }
-    # "Disable" stays the switch's own word: this page has no label for it.
+    # "Disable" stays the switch's own word: neither page nor script labels it.
     assert {p.power_mode for p in poe.values()} == {"Disable"}
     assert {p.priority for p in poe.values()} == {PoEPriority.LOW}
     assert {p.limit_type for p in poe.values()} == {PoELimitType.USER}
@@ -459,6 +459,7 @@ def test_xe_poe_configuration_gsm7228ps_capture() -> None:
     assert {n for n, p in poe.items() if p.power_mode is not PoEPowerMode.DOT3AT} == {
         47
     }
+    # As carried. Its label, 802.3af, is in the page's script: test_poe_config.py.
     assert poe[47].power_mode == "Disable"
     assert poe[47].detection_type is PoEDetectionType.DOT3AF_4POINT_LEGACY
     assert poe[1].detection_type is PoEDetectionType.DOT3AF_4POINT

@@ -1317,8 +1317,8 @@ _XE_HEADER_RE = re.compile(
 )
 # An XE page can display another word than the one it carries:
 #   xeData["xew_1_2_6_Disable"] = "802.3af"
-# (m4300_16x_poeInterfaceConfiguration.html). The gsm72xx pages keep whatever
-# table they have in a separate script, so their words stay as carried.
+# (m4300_16x_poeInterfaceConfiguration.html). The gsm72xx pages keep the table in
+# a separate script: see ``HttpModelSpec.poe_labels``.
 _XE_RELABEL_RE = re.compile(r'xeData\["xew_(\d+_\d+_\d+)_([^"]+)"\]\s*=\s*"([^"]*)"')
 _MILLIWATTS_PER_UNIT = {"mW": 1, "W": 1000}
 
@@ -1345,7 +1345,9 @@ def _xe_header_mw(
         ) from None
 
 
-def parse_xe_poe(html: str) -> list[PoEStatus]:
+def parse_xe_poe(
+    html: str, script_labels: Mapping[tuple[str, str], str] = MappingProxyType({})
+) -> list[PoEStatus]:
     """GSM7252PS ``poeInterfaceConfiguration.html`` -> per-port PoE status.
 
     ``power_mw`` is the "Output Power" column, normalised to milliwatts by
@@ -1356,13 +1358,14 @@ def parse_xe_poe(html: str) -> list[PoEStatus]:
     "Other Fault" (the last -> FAULT, where SNMP's numeric
     detect map has no code and honestly reports UNKNOWN).
 
-    Mode and limit type are read as the page DISPLAYS them (``_XE_RELABEL_RE``),
+    Mode and limit type are read as the page DISPLAYS them (``script_labels``,
+    then the labels in the page itself, ``_XE_RELABEL_RE``),
     because the words carried there, "Disable" and "Dot3AF", do not say what they
     mean. Detection type is read as carried: "802.3af 4point Only" is the word all
-    three pages share, and says more than the M4300's label for it, "IEEE 802".
+    three pages share, and says more than their labels for it.
     """
     headers: dict[str, str] = dict(_XE_HEADER_RE.findall(html))
-    labels: dict[tuple[str, str], str] = {
+    labels: dict[tuple[str, str], str] = dict(script_labels) | {
         (c, word): label for c, word, label in _XE_RELABEL_RE.findall(html)
     }
     rows = [

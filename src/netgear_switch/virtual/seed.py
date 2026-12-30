@@ -1037,13 +1037,15 @@ _GSM7252PS_POE = {
 }
 
 # port -> powered device's class, from the same switch's PoE page
-# (tests/fixtures/http/gsm7252ps_poeInterfaceConfiguration.html).
+# (tests/fixtures/http/gsm7252ps_poeInterfaceConfiguration.html). Ports 6, 19, 23,
+# 28 and 34 had no device then; theirs is from tests/fixtures/snmp/gsm7252ps_poe.txt.
 _GSM7252PS_POE_CLASS = {
     1: 4,
     2: 3,
     3: 4,
     4: 0,
     5: 4,
+    6: 4,
     7: 0,
     8: 4,
     9: 0,
@@ -1053,16 +1055,20 @@ _GSM7252PS_POE_CLASS = {
     14: 0,
     17: 4,
     18: 4,
+    19: 4,
     20: 4,
     22: 4,
+    23: 4,
     24: 4,
     25: 4,
     26: 4,
     27: 4,
+    28: 0,
     30: 4,
     31: 4,
     32: 4,
     33: 4,
+    34: 4,
     37: 4,
     38: 4,
     41: 3,
@@ -1189,6 +1195,7 @@ def seed_gsm7252ps() -> VirtualSwitchState:
             high_power=port <= 8,
             max_power_mw=32000 if port <= 8 else 18000,
             priority="Low",
+            snmp_priority=4,
             power_mode="Disable",
             limit_type="User",
             limit_mw=15400,
@@ -1678,6 +1685,30 @@ _GSM7228PS_PVIDS: dict[int, int] = {
     52: 1,
 }
 
+_GSM7228PS_POE_CLASS = {
+    2: 3,
+    3: 0,
+    6: 0,
+    7: 0,
+    8: 0,
+    **dict.fromkeys(range(9, 15), 3),
+    **dict.fromkeys(range(18, 26), 0),
+    26: 4,
+    30: 4,
+    33: 4,
+    34: 4,
+    35: 4,
+    36: 4,
+    38: 4,
+    41: 4,
+    42: 0,
+    43: 4,
+    44: 4,
+    46: 0,
+    47: 4,
+    48: 0,
+}
+
 _GSM7228PS_POE: dict[int, tuple[bool, int, int]] = {
     1: (True, 2, 0),
     2: (True, 2, 0),
@@ -1793,7 +1824,8 @@ def seed_gsm7228ps() -> VirtualSwitchState:
     poe = {
         # Configuration from the switch's PoE page (tests/fixtures/http/
         # gsm7228ps_poeInterfaceConfiguration.html). Port 47 alone differs. The
-        # classes are of the four ports seen delivering there or over the CLI.
+        # classes of ports 42, 44, 46 and 48 are of the devices seen there or over
+        # the CLI, the rest from tests/fixtures/snmp/gsm7228ps_poe.txt.
         port: PoeSim(
             admin=admin,
             detect=detect,
@@ -1801,13 +1833,14 @@ def seed_gsm7228ps() -> VirtualSwitchState:
             high_power=True,
             max_power_mw=30000,
             priority="Low",
+            snmp_priority=4,
             power_mode="Disable" if port == 47 else "802.3at",
             limit_type="User",
             limit_mw=30000,
             detection_type=(
                 "802.3af 4point and Legacy" if port == 47 else "802.3af 4point Only"
             ),
-            device_class={42: 0, 44: 4, 46: 0, 48: 0}.get(port),
+            device_class=_GSM7228PS_POE_CLASS.get(port),
         )
         for port, (admin, detect, power_mw) in _GSM7228PS_POE.items()
     }
@@ -2731,12 +2764,15 @@ def seed_m4300_16x() -> VirtualSwitchState:
         psim.high_power = True
         psim.max_power_mw = 30000
         psim.priority = "Low"
+        psim.snmp_priority = 4
         psim.power_mode = "802.3at"
         psim.limit_type = "Dot3AF"
         psim.limit_mw = 30000
         psim.detection_type = "802.3af 4point Only"
-    # Port 11 was idle in both captures that show a class, so its device's class
-    # is not known.
+    # Port 11 was idle in every capture that shows a class, so its device's class
+    # is not known. Ports 5 and 8 are from tests/fixtures/snmp/m4300_16x_poe.txt.
+    poe[5].device_class = 4
+    poe[8].device_class = 3
     poe[12].device_class = 4
     sensors = [
         SensorSim(kind="fan", instance="0", raw="4200"),
@@ -2970,7 +3006,14 @@ def seed_gs728tpp() -> VirtualSwitchState:
     pvids.update(dict.fromkeys(range(1000, 1008), 1))
     # Priority and limit from tests/fixtures/http/gs728tpp_poe.xml.
     poe = {
-        p: PoeSim(admin=True, detect=2, power_mw=0, priority="Low", limit_mw=30000)
+        p: PoeSim(
+            admin=True,
+            detect=2,
+            power_mw=0,
+            priority="Low",
+            snmp_priority=3,
+            limit_mw=30000,
+        )
         for p in range(1, 25)
     }
     # A subset of the real dynamic FDB (VLANs 1 and 5, on physical ports).

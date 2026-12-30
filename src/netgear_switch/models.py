@@ -23,8 +23,9 @@ class PoEDetect(enum.Enum):
 class PoEPowerMode(enum.Enum):
     """The configured power-up mode of a PSE port.
 
-    The set is the M4300-16X web page's own list (firmware 12.0.19.15). That
-    page's wire word for ``DOT3AF`` is ``Disable``, which it relabels ``802.3af``.
+    The set is the M4300-16X web page's own list (firmware 12.0.19.15). The wire
+    word for ``DOT3AF`` is ``Disable``, which the M4300 and S3300 pages display as
+    ``802.3af``. The GSM7252PS page displays it as it is, so there it stays a string.
     """
 
     DOT3AF = "802.3af"
@@ -47,7 +48,7 @@ class PoELimitType(enum.Enum):
     """Where a port's power limit comes from.
 
     ``CLASS`` is the powered device's own class (wire word ``Dot3AF``, which the
-    M4300 page relabels ``Class``); ``USER`` is the configured ``power_limit_mw``.
+    web pages display as ``Class``); ``USER`` is the configured ``power_limit_mw``.
     """
 
     NONE = "none"
@@ -58,8 +59,8 @@ class PoELimitType(enum.Enum):
 class PoEDetectionType(enum.Enum):
     """How a PSE port looks for a powered device.
 
-    The M4300 web page displays ``DOT3AF_4POINT`` as "IEEE 802",
-    ``DOT3AF_4POINT_LEGACY`` as "auto" and ``LEGACY_ONLY`` as "pre-IEEE".
+    These are the words the web pages carry. Each page displays shorter ones of
+    its own: "IEEE 802" or "ieee" for ``DOT3AF_4POINT``, for example.
     """
 
     NONE = "none"
@@ -227,7 +228,8 @@ class PoEStatus:
     power_mw: int | None
     #: Every field below is ``None`` when this backend's answer does not carry it.
     #: A ``str`` is the switch's own word where no capture proves its meaning,
-    #: such as the GSM7252PS's ``"Disable"`` for its high power mode.
+    #: such as the GSM7252PS's ``"Disable"`` for its high power mode, or an SNMP
+    #: priority number that no capture ties to a name.
     power_mode: PoEPowerMode | str | None = None
     priority: PoEPriority | str | None = None
     limit_type: PoELimitType | str | None = None

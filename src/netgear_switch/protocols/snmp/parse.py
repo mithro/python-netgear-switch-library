@@ -17,7 +17,9 @@ from ...models import (
     LLDPNeighbor,
     MacEntry,
     MgmtIpConfig,
+    PoEClass,
     PoEDetect,
+    PoEPriority,
     PoEStatus,
     PortStats,
     PortStatus,
@@ -628,13 +630,63 @@ DETECT_MAP: dict[int, PoEDetect] = {
 }
 
 
+# pethPsePortPowerPriority. RFC 3621 defines critical(1), high(2), low(3), and the
+# FASTPATH switches do not follow it: all 112 PoE ports of a gsm7252ps, a
+# gsm7228ps and an m4300-16x answer 4 (tests/fixtures/snmp/*_poe.txt, 2026-12-30).
+# Their web pages said "Low" for the same 112 ports, but were captured in July
+# 2026, so the two were not read at the same time.
+#
+# Only the one code each family was seen to answer is named. The others stay
+# numbers: FASTPATH has four levels, so its 3 may well be medium, and the
+# GS728TPP's page has High/Medium/Low where the standard has critical/high/low.
+FASTPATH_POE_PRIORITY: Mapping[int, PoEPriority] = MappingProxyType(
+    {4: PoEPriority.LOW}
+)
+STANDARD_POE_PRIORITY: Mapping[int, PoEPriority] = MappingProxyType(
+    {3: PoEPriority.LOW}
+)
+
+# pethPsePortPowerClassifications: class0(1) .. class4(5). Checked per port
+# against the older web and CLI captures: see tests/test_poe_config.py.
+POE_CLASS_MAP: Mapping[int, PoEClass] = MappingProxyType(
+    {
+        1: PoEClass.CLASS0,
+        2: PoEClass.CLASS1,
+        3: PoEClass.CLASS2,
+        4: PoEClass.CLASS3,
+        5: PoEClass.CLASS4,
+    }
+)
+
+
+def _poe_class(port: int, code: int | None) -> PoEClass:
+    if code is None:
+        return PoEClass.UNKNOWN
+    if code not in POE_CLASS_MAP:
+        raise SnmpError(f"PoE port {port} has class code {code}, outside 1-5 (col 10)")
+    return POE_CLASS_MAP[code]
+
+
+def _poe_priority(
+    codes: Mapping[int, PoEPriority], code: int | None
+) -> PoEPriority | str | None:
+    return None if code is None else codes.get(code, str(code))
+
+
 def parse_poe(
-    status: Sequence[SnmpRow], power_mw: Sequence[SnmpRow]
+    status: Sequence[SnmpRow],
+    power_mw: Sequence[SnmpRow],
+    *,
+    priority_codes: Mapping[int, PoEPriority] | None = None,
 ) -> list[PoEStatus]:
     """Build PoE port status from RFC3621 pethPsePortTable + vendor mW.
 
-    ``status`` is a walk of pethPsePortTable; only columns 3 (admin) and 6
-    (detect) are honoured (the hard-won fix: never column 1). Rows are
+    ``status`` is a walk of pethPsePortTable; columns 3 (admin) and 6 (detect)
+    are required (the hard-won fix: never column 1). ``priority_codes`` says that
+    columns 7 (priority) and 10 (class) were walked too, and how this switch
+    numbers its priorities; without it both fields are ``None``. The FASTPATH
+    switches have a class row only for a port with a classified device, so a
+    port without one reads ``PoEClass.UNKNOWN``, as on their web page. Rows are
     grouped by ``(group, port)`` from the ``<col>.<group>.<port>`` instance
     suffix. A port present in the walk but missing either tracked column is
     drift (not absence) and raises SnmpError naming the offending port.
@@ -653,7 +705,7 @@ def parse_poe(
         if len(parts) != 3:
             continue
         column = int(parts[0])
-        if column not in (3, 6):
+        if column not in (3, 6, 7, 10):
             continue
         try:
             key = (int(parts[1]), int(parts[2]))
@@ -684,6 +736,14 @@ def parse_poe(
                 admin_enabled=c[3] == 1,
                 detect=DETECT_MAP.get(c[6], PoEDetect.UNKNOWN),
                 power_mw=mw.get(port),
+                priority=(
+                    None
+                    if priority_codes is None
+                    else _poe_priority(priority_codes, c.get(7))
+                ),
+                pd_class=(
+                    None if priority_codes is None else _poe_class(port, c.get(10))
+                ),
             )
         )
     return result
