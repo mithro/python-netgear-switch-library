@@ -310,8 +310,26 @@ class CliWriter:
 
     def _vlan(self, vlan: int) -> VLANInfo | None:
         """This VLAN as the CLI reader sees it, or None if the switch has no
-        such VLAN (``show vlan brief`` does not list it)."""
-        return next((v for v in self._reader.get_vlans() if v.vlan_id == vlan), None)
+        such VLAN (``show vlan brief`` does not list it).
+
+        Asks for the members of this VLAN only: ``get_vlans`` asks for every VLAN's,
+        with one command each. On 10.1.5.23 (gsm7252ps, 10.0.0.53, 102 VLANs) that
+        made one VLAN write take about 2 minutes.
+        """
+        name = self._vlan_names().get(vlan)
+        if name is None:
+            return None
+        command = self._spec.vlan_detail(vlan)
+        info = parse.parse_vlan_detail(self.session.run(command), name=name)
+        if info.vlan_id != vlan:
+            raise CliCommandError(
+                f"{command!r} answered for VLAN {info.vlan_id}, not {vlan}"
+            )
+        return info
+
+    def _vlan_names(self) -> dict[int, str]:
+        """The VLANs the switch lists, and their names: one command."""
+        return dict(parse.parse_vlan_brief(self.session.run(self._spec.vlan_brief_cmd)))
 
     def _port_mode(self, info: VLANInfo | None, port: int) -> VlanMode:
         """How ``port`` currently participates in the VLAN ``info`` describes."""
@@ -593,7 +611,7 @@ class CliWriter:
         there -- which no amount of verify-after-write can catch.
         """
         self._guard(port, force)
-        if not any(v.vlan_id == vlan for v in self._reader.get_vlans()):
+        if vlan not in self._vlan_names():
             raise CliCommandError(f"VLAN {vlan} does not exist")
         before = dict(self._reader.get_pvids())
         write = SentWrite(f"PVID of port {port} -> {vlan}", before.get(port))

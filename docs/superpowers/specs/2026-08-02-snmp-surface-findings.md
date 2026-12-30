@@ -837,3 +837,19 @@ Not known, for a live run on each model to settle:
   `_xeobj_buttonStyles` and others) are assumed to change no field. For `_xeobj_jsvars`
   on the GSM models the M4300-24X's stood in; on the M4300-24X jQuery 3.5.1 did for
   1.12.4.
+
+## FIXED: a VLAN write over the CLI read every VLAN's members, twice (2026-12-30)
+
+On 10.1.5.23 (gsm7252ps, 10.0.0.53, 102 VLANs) creating an empty VLAN over the CLI and
+deleting it took about 2 minutes each: 153 and 160 s in the log of the PVID run, less
+29 s for each SNMP snapshot and 6 s for a log read. No wait timed out: a read
+returns as soon as the prompt comes.
+
+`CliWriter` looked for its VLAN with `get_vlans()`, before and after the write. That
+sends `show vlan brief` and then one `show vlan N` for every VLAN, about 205 in all. So
+each took about 0.6 s; that is worked out from the totals, not timed.
+
+`create_vlan`, `delete_vlan` and `set_vlan_membership` now send `show vlan brief` and
+`show vlan N` for their own VLAN only. `set_pvid`, which only needs to know that the VLAN
+exists, sends `show vlan brief`. How long they take on a switch now is not measured.
+`get_vlans()` itself still needs a command for every VLAN.
