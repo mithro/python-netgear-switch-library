@@ -21,12 +21,12 @@ operation that another backend of the same model serves.
 
 | Item | What exists | What is missing |
 |---|---|---|
-| VLANs | Read, membership and PVID on every backend | HTTP create/delete on the four FASTPATH models and the GS110EMX (#24); SNMP create on the GS728TPP (its agent refuses it); GS110EMX HTTP faults are fixed in #17 and #19 |
-| Port status | Link, speed, LLDP, byte/packet/error counters | HTTP counters on the GS728TPP; the event log anywhere but SNMP; forced speed and flow control over SNMP and over most web UIs (#7) |
+| VLANs | Read, membership and PVID on every backend | HTTP create/delete on the four FASTPATH models and on the GS110EMX (#24, that model only); SNMP create on the GS728TPP (its agent refuses it); GS110EMX HTTP faults are fixed in #17 and #19 |
+| Port status | Link, speed, byte/packet/error counters; LLDP on the managed models | LLDP on the three Plus models (NSDP has no such tag; their web UIs have no known page); HTTP counters on the GS728TPP; the event log anywhere but SNMP on the GSM7252PS and S3300; forced speed over SNMP (#7) and over every web UI but the GS728TPP's; flow control over anything but the CLI |
 | PoE | On/off, detection state, power drawn, cycle, fault clear | Configured mode, priority, power limit and class: `PoEStatus` has no field for them, although the captured web pages show them. The switch's power budget |
-| Services, read | HTTP/HTTPS/SSH/telnet state over CLI and HTTP | SNMP; the S3300 over HTTP; the GS728TPP and all Plus models; no backend reports whether SNMP or NSDP is on (#25) |
+| Services, read | HTTP/HTTPS/SSH/telnet state over CLI and HTTP | SNMP; the S3300 over HTTP; the GS728TPP and all Plus models; no backend reports whether SNMP or NSDP is on (#25 covers NSDP) |
 | Services, write | HTTPS off and on, only inside `upload_certificate_scp` | An operation to turn any service on or off |
-| HTTPS certificate | Upload over HTTP (GS728TPP, S3300) or SCP (GSM7252PS, both M4300s) | Plus models; reading back the installed certificate |
+| HTTPS certificate | Upload over HTTP (GS728TPP, S3300) or SCP (GSM7252PS, both M4300s) | The Plus models, M7300 and XS748T; reading back the installed certificate |
 | SSH keys | Nothing | Host key generation or upload, and login keys |
 | SNMP access | Nothing | Communities, v3 users, and allowed hosts, read and write |
 | Emulator | SNMP, NSDP and HTTP sockets; CLI in process | SSH and telnet sockets; service state that takes effect, so that a disabled service stops answering |
@@ -36,8 +36,8 @@ operation that another backend of the same model serves.
 ## Order of work
 
 1. **Shared table (this change).** `parity/capabilities.json`, kept current by
-   `tests/test_parity.py`. The Go library reads the same rows, so an operation
-   added here and not there fails its test.
+   `tests/test_parity.py`. Once the Go library reads this file instead of its
+   own saved copy, an operation added here and not there fails its test.
 2. **Land the open fixes.** #17, #19, #18, then #35. #17 and #19 make operations
    work that the table already claims.
 3. **PoE configuration, read.** Add mode, priority, limit and class where a
@@ -48,8 +48,10 @@ operation that another backend of the same model serves.
    the captures listed below.
 5. **SNMP access, then SSH keys.** Read first, so that a write can be verified.
    Secrets are never printed, logged or put in a fixture.
-6. **The remaining refusals**, by operation: HTTP VLAN create/delete, port
-   description, host name, speed, syslog, event log.
+6. **The remaining refusals**, by operation: VLAN create/delete, port
+   description, speed, flow control and port enable, host name and management
+   IP, syslog, event log, users and services, statistics and sensors, and the
+   GS305EP's PoE over NSDP.
 7. **Emulator sockets for SSH and telnet**, so the Go suites can drive the
    Python CLI emulator and the other way round.
 
@@ -61,10 +63,15 @@ server, the emulator, tests, documentation and the Go library.
 Reads can be captured without changing anything:
 
 - `show running-config` lines for services, SNMP and keys, with secrets removed;
-- the CLI's own help inside `line telnet` and `line ssh`;
 - the certificate, SSH and SNMP pages of each web UI.
 
 `docs/superpowers/specs/2026-08-02-snmp-surface-findings.md` records why the
 commands that switch SSH, telnet and HTTP are not known: the help output did not
 settle it, and no switch was safe to lose contact with. Proving them needs a
 spare switch, named by the owner.
+
+The CLI's context help (`<command> ?`) is not a read. A probe of that kind ran
+the bare command and changed a live GSM7252PS (see
+`src/netgear_switch/protocols/cli/commands.py`), and inside `line telnet` or
+`line ssh` the same accident could cut off access. It belongs on the spare
+switch too.
