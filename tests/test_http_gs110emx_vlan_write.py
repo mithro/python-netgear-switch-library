@@ -755,6 +755,22 @@ def test_facade_dispatches_once_verified(
     assert 121 in live.state.vlans
 
 
+def _count_posts(monkeypatch: pytest.MonkeyPatch, page: str) -> list[str]:
+    """Every POST to ``page`` that a client sends, as it is sent. The emulator sees
+    one only after it has finished the one before."""
+    posts: list[str] = []
+    for client in (httpx.Client, httpx.AsyncClient):
+        real = client.send
+
+        def send(self, request, *args, real=real, **kw):  # type: ignore[no-untyped-def]
+            if request.method == "POST" and request.url.path == page:
+                posts.append(page)
+            return real(self, request, *args, **kw)
+
+        monkeypatch.setattr(client, "send", send)
+    return posts
+
+
 @_BOTH_APIS
 @_WRITES
 def test_a_write_that_times_out_was_sent_with_an_unknown_outcome(
@@ -765,19 +781,18 @@ def test_a_write_that_times_out_was_sent_with_an_unknown_outcome(
     use_async: bool,
 ) -> None:
     """The switch has done it, but its answer comes too late to be seen."""
-    posts: list[str] = []
 
     def late(real: Handler) -> Handler:
         def handle(state: VirtualSwitchState, token: str, form: dict[str, str]) -> str:
             answer = real(state, token, form)
             if form:
-                posts.append(op)
                 time.sleep(1.5)
             return answer
 
         return handle
 
     _wrap(monkeypatch, late)
+    posts = _count_posts(monkeypatch, PATH)
     monkeypatch.setattr(
         "netgear_switch.transport.http.client._VLAN_ROWS_TIMEOUT",
         httpx.Timeout(15.0, read=0.5),
@@ -785,5 +800,5 @@ def test_a_write_that_times_out_was_sent_with_an_unknown_outcome(
     before = set(live.state.vlans)
     with pytest.raises(HttpError, match=f"POST {PATH} was sent, outcome unknown"):
         live.run(op, *args, use_async=use_async)
-    assert posts == [op]  # never sent twice
+    assert len(posts) == 1  # never sent twice
     assert set(live.state.vlans) == before ^ {args[0]}
