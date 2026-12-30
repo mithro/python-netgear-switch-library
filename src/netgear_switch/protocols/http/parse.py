@@ -1960,12 +1960,20 @@ def parse_vlan_ids(html: str) -> list[int]:
 
 
 def parse_selected_vlan(html: str) -> int | None:
-    """8021qMembe.cgi selected VLAN in the dropdown."""
-    m = re.search(r'<option[^>]*selected[^>]*value="(\d+)"', html)
-    if m:
-        return int(m.group(1))
-    m = re.search(r'<option[^>]*value="(\d+)"[^>]*selected', html)
-    return int(m.group(1)) if m else None
+    """8021qMembe.cgi selected VLAN in the dropdown.
+
+    Case and quoting are ignored: no real GS305EP page has been captured, and a
+    selection written another way must not read as no selection."""
+    for option in re.findall(r"<option\b[^>]*>", html, re.IGNORECASE):
+        value = re.search(r"\svalue\s*=\s*[\"']?(\d+)\b", option, re.IGNORECASE)
+        if value and re.search(r"\sselected(?=[\s=/>])", option, re.IGNORECASE):
+            return int(value.group(1))
+    return None
+
+
+def vlan_options(html: str) -> list[str]:
+    """The page's ``<option>`` tags, to quote when the selection is unclear."""
+    return re.findall(r"<option\b[^>]*>", html, re.IGNORECASE)[:20]
 
 
 def parse_hidden_mem(html: str, *, page: str = "8021qMembe.cgi") -> str:

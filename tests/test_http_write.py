@@ -105,7 +105,8 @@ class _FakeGs305epState:
                 for p in range(1, _PORT_COUNT + 1)
             )
             return (
-                f'<input name="hash" value="h"><input id="hiddenMem" value="{hidden}">'
+                f'<input name="hash" value="h"><option selected value="{vlan}">'
+                f'<input id="hiddenMem" value="{hidden}">'
             )
         if path == "/8021qCf.cgi":
             if self.honour_writes:

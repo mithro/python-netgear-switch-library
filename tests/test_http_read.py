@@ -77,14 +77,28 @@ def _membership(*names: str):
     return respond
 
 
-def _pages() -> dict[str, str]:
+def _gs305ep_membership(data: dict[str, str]) -> str:
+    """The synthetic membership page of the VLAN asked for: 90 is the fixture,
+    1 is the same page with the other VLAN selected and no ports."""
+    vlan90 = (_FIX / "gs305ep_membership.html").read_text()
+    if data["VLAN_ID"] == "90":
+        return vlan90
+    assert data["VLAN_ID"] == "1"
+    return (
+        vlan90.replace('<option selected value="90">', '<option value="90">')
+        .replace('<option value="1">', '<option selected value="1">')
+        .replace('value="21133"', 'value="33333"')
+    )
+
+
+def _pages() -> dict:
     return {
         "/dashboard.cgi": (_FIX / "gs305ep_dashboard.html").read_text(),
         "/portStatistics.cgi": (_FIX / "gs305ep_portstats.html").read_text(),
         "/getPoePortStatus.cgi": (_FIX / "gs305ep_poestatus.html").read_text(),
         "/portPVID.cgi": (_FIX / "gs305ep_pvid.html").read_text(),
         "/8021qCf.cgi": (_FIX / "gs305ep_vlancfg.html").read_text(),
-        "/8021qMembe.cgi": (_FIX / "gs305ep_membership.html").read_text(),
+        "/8021qMembe.cgi": _gs305ep_membership,
     }
 
 
@@ -121,6 +135,7 @@ def test_get_vlans() -> None:
     assert vlan90.tagged_ports == frozenset({1})
     assert vlan90.untagged_ports == frozenset({2, 3})
     assert vlan90.member_ports == frozenset({1, 2, 3})
+    assert vlans[1].member_ports == frozenset()
 
 
 def test_mac_table_unsupported_on_plus() -> None:
