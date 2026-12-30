@@ -145,7 +145,9 @@ def test_reader_builds_default_client_when_not_injected(
     """When no client injected, _reader() calls builder; verify the default branch."""
     build_calls: list[tuple[str, str | None]] = []
 
-    def fake_build(host: str, community: str | None) -> FakeAsyncClient:
+    def fake_build(
+        host: str, community: str | None, *, timeout: float | None = None
+    ) -> FakeAsyncClient:
         build_calls.append((host, community))
         return FakeAsyncClient(_ports_tables())
 
@@ -444,7 +446,7 @@ def test_from_config_write_community_resolves_lazily_not_at_construction(
     monkeypatch.delenv("NETGEAR_WRITE_UNSET", raising=False)
     monkeypatch.setattr(
         "netgear_switch.aio_api.build_async_snmp_client",
-        lambda host, community: FakeAsyncClient(_ports_tables()),
+        lambda host, community, timeout=None: FakeAsyncClient(_ports_tables()),
     )
 
     # Construction resolves nothing -> no CredentialError here.
@@ -465,11 +467,13 @@ def test_from_config_write_community_resolves_and_writes_when_set(
     monkeypatch.setenv("NETGEAR_WRITE_OK", "wcomm")
     monkeypatch.setattr(
         "netgear_switch.aio_api.build_async_snmp_client",
-        lambda host, community: FakeAsyncClient(_ports_tables()),
+        lambda host, community, timeout=None: FakeAsyncClient(_ports_tables()),
     )
     build_calls: list[tuple[str, str | None]] = []
 
-    def fake_build_write(host: str, community: str | None) -> RecordingAsyncWriteClient:
+    def fake_build_write(
+        host: str, community: str | None, *, timeout: float | None = None
+    ) -> RecordingAsyncWriteClient:
         build_calls.append((host, community))
         return RecordingAsyncWriteClient(_ports_tables())
 
@@ -508,7 +512,9 @@ def test_write_community_resolver_invoked_at_most_once_across_writes(
 
     monkeypatch.setattr(
         "netgear_switch.aio_api.build_async_snmp_write_client",
-        lambda host, community: RecordingAsyncWriteClient(_ports_tables()),
+        lambda host, community, timeout=None: RecordingAsyncWriteClient(
+            _ports_tables()
+        ),
     )
 
     sw = AsyncSwitch(
@@ -528,7 +534,9 @@ def test_resolve_write_community_explicit_value_wins_over_resolver(
     the first write, without even consulting the resolver closure."""
     build_calls: list[tuple[str, str | None]] = []
 
-    def fake_build_write(host: str, community: str | None) -> RecordingAsyncWriteClient:
+    def fake_build_write(
+        host: str, community: str | None, *, timeout: float | None = None
+    ) -> RecordingAsyncWriteClient:
         build_calls.append((host, community))
         return RecordingAsyncWriteClient(_ports_tables())
 
@@ -556,7 +564,9 @@ def test_resolve_write_community_defaults_to_none_without_community_or_resolver(
     client is built with ``community=None``."""
     build_calls: list[tuple[str, str | None]] = []
 
-    def fake_build_write(host: str, community: str | None) -> RecordingAsyncWriteClient:
+    def fake_build_write(
+        host: str, community: str | None, *, timeout: float | None = None
+    ) -> RecordingAsyncWriteClient:
         build_calls.append((host, community))
         return RecordingAsyncWriteClient(_ports_tables())
 
@@ -936,7 +946,9 @@ def test_async_detect_model_builds_default_client_when_not_injected(
 ) -> None:
     build_calls: list[tuple[str, str | None]] = []
 
-    def fake_build(host: str, community: str | None) -> FakeAsyncClient:
+    def fake_build(
+        host: str, community: str | None, *, timeout: float | None = None
+    ) -> FakeAsyncClient:
         build_calls.append((host, community))
         return FakeAsyncClient(_system_info_tables("NETGEAR GSM7252PS"))
 

@@ -43,6 +43,12 @@ if TYPE_CHECKING:
 #: a short or mixed table raises in ``parse_event_log``.
 _EVENT_LOG_MAX_REPETITIONS = 50
 
+#: GETBULK max-repetitions for the async walks of the PoE table. It is net-snmp's
+#: default, with which the sync client reads this table on every PoE model. The
+#: async client's own default, 25, is too many for the GS728TPP: see the note on
+#: ``oids.PETH_PSE_PORT_ADMIN``.
+_ASYNC_POE_MAX_REPETITIONS = 10
+
 #: Why the event log is refused, as constants so ``capabilities`` states the
 #: same reason the reader raises.
 _NO_VENDOR_EVENT_LOG = (
@@ -487,11 +493,14 @@ class AsyncSnmpReader:
             else []
         )
         # Column-scoped walks -- see SnmpReader._read_poe.
-        status = await w(oids.PETH_PSE_PORT_ADMIN) + await w(oids.PETH_PSE_PORT_DETECT)
+        columns = [oids.PETH_PSE_PORT_ADMIN, oids.PETH_PSE_PORT_DETECT]
+        if config:
+            columns += [oids.PETH_PSE_PORT_PRIORITY, oids.PETH_PSE_PORT_CLASS]
+        status: list[SnmpRow] = []
+        for column in columns:
+            status += await w(column, max_repetitions=_ASYNC_POE_MAX_REPETITIONS)
         if not config:
             return parse.parse_poe(status, power)
-        status = status + await w(oids.PETH_PSE_PORT_PRIORITY)
-        status = status + await w(oids.PETH_PSE_PORT_CLASS)
         return parse.parse_poe(
             status,
             power,

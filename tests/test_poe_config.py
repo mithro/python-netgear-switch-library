@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from http_specs import reads_verified
+from netgear_switch.aio_api import AsyncSwitch
 from netgear_switch.cli import format as fmt
 from netgear_switch.cli_read import CliReader
 from netgear_switch.errors import CliCommandError, HttpUnexpectedPageError
@@ -33,7 +34,7 @@ from netgear_switch.protocols.http.endpoints import http_spec
 from netgear_switch.protocols.snmp import oids
 from netgear_switch.protocols.snmp import parse as snmp_parse
 from netgear_switch.protocols.snmp.client import SnmpError, SnmpRow
-from netgear_switch.registry import get_model
+from netgear_switch.registry import Backend, get_model
 from netgear_switch.snmp_read import AsyncSnmpReader, SnmpReader
 from netgear_switch.snmp_write import AsyncSnmpWriter, SnmpWriter
 from netgear_switch.transport.aio.snmp_pysnmp import PysnmpClient
@@ -494,6 +495,41 @@ def test_set_poe_does_not_walk_the_configuration_columns(
     assert agent.tables[oids.PETH_PSE_PORT_ADMIN][0].value == 2
     poe = [oid for oid in agent.walked if oid.startswith(oids.PETH_PSE_PORT_TABLE)]
     assert set(poe) == {oids.PETH_PSE_PORT_ADMIN, oids.PETH_PSE_PORT_DETECT}
+
+
+def test_async_poe_requests_fit_the_gs728tpp(monkeypatch: pytest.MonkeyPatch) -> None:
+    """0.35 s a row: one answer must arrive well within the client's timeout."""
+    asked: list[tuple[float, int | None]] = []
+    agent = _Agent(_captured_rows("gs728tpp"))
+
+    async def walk(
+        self: PysnmpClient, base_oid: str, *, max_repetitions: int | None = None
+    ) -> list[SnmpRow]:
+        asked.append((self.timeout, max_repetitions))
+        return agent.walk(base_oid)
+
+    async def set_many(self: PysnmpClient, vbs: list[SetVarbind]) -> None:
+        agent.set_many(vbs)
+
+    monkeypatch.setattr(PysnmpClient, "walk", walk)
+    monkeypatch.setattr(PysnmpClient, "set_many", set_many)
+    switch = AsyncSwitch(
+        get_model("gs728tpp"),
+        "sw.example",
+        snmp_community="read",
+        snmp_write_community="write",
+    )
+
+    async def run() -> None:
+        assert len(await switch.get_poe(backend=Backend.SNMP)) == 24
+        assert len(asked) == 4
+        await switch.set_poe(1, on=False, force=True, backend=Backend.SNMP)
+
+    asyncio.run(run())
+    assert len(asked) > 4
+    for timeout, rows in asked:
+        assert rows is not None
+        assert rows * 0.35 * 2 < timeout
 
 
 def test_every_delivering_port_of_the_fake_has_a_class_row() -> None:
