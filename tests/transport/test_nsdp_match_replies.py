@@ -22,6 +22,7 @@ import pytest
 
 from netgear_switch.protocols.nsdp import write
 from netgear_switch.protocols.nsdp.client import NsdpError
+from netgear_switch.protocols.nsdp.match import ReplyMatcher
 from netgear_switch.protocols.nsdp.protocol import NSDPPacket, Op, Tag
 from netgear_switch.transport.aio.nsdp_udp import AsyncUdpNsdpClient
 from netgear_switch.transport.sync.nsdp_udp import UdpNsdpClient
@@ -257,8 +258,6 @@ def test_a_request_that_names_a_device_needs_that_device_to_answer() -> None:
     named = NSDPPacket(
         op=Op.READ_REQUEST, client_mac=b"\x02" * 6, server_mac=b"\xbb" * 6, sequence=7
     )
-    from netgear_switch.protocols.nsdp.match import ReplyMatcher
-
     match = ReplyMatcher(named, "switch", "127.0.0.1")
     assert match(_reply(named, "X"), "127.0.0.1") is None  # from _DEVICE
     assert "one from device aa:aa:aa:aa:aa:aa, not bb" in str(match.timed_out())
@@ -275,8 +274,9 @@ def test_wrong_replies_do_not_extend_the_deadline(kind: Any) -> None:
     with _FakeSwitch(answers) as switch:
         client = kind("127.0.0.1", client_port=0, server_port=switch.port, timeout=0.4)
         start = time.monotonic()
-        with pytest.raises(NsdpError, match="timed out"):
+        with pytest.raises(NsdpError, match="timed out") as caught:
             _read(client)
+        assert "nothing came back" not in str(caught.value)
         assert 0.35 < time.monotonic() - start < 2
 
 
@@ -296,7 +296,7 @@ def test_a_new_client_does_not_repeat_the_last_ones_sequence_number(kind: Any) -
 def test_a_port_another_program_keeps_raises_and_sends_nothing(
     kind: Any, shares: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("netgear_switch.transport.nsdp_port.PORT_WAIT", 0.1)
+    monkeypatch.setattr("netgear_switch.transport.nsdp_turns.PORT_WAIT", 0.1)
     with (
         _FakeSwitch(lambda r: [(_reply(r, "X"), "127.0.0.1")]) as switch,
         socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as other,
@@ -410,6 +410,14 @@ def test_a_sync_client_that_would_block_the_loop_it_waits_for_raises() -> None:
 
     with _FakeSwitch(lambda _r: []) as switch:
         asyncio.run(run(switch.port))
+
+
+@_BOTH
+def test_no_answer_at_all_suggests_the_switchs_own_network(kind: Any) -> None:
+    with _FakeSwitch(lambda _r: []) as switch:
+        client = kind("127.0.0.1", client_port=0, server_port=switch.port, timeout=0.1)
+        with pytest.raises(NsdpError, match=r"nothing came back.*switch's own network"):
+            _read(client)
 
 
 @pytest.mark.parametrize("model", ["gs110emx", "gs105pe", "gs305ep"])

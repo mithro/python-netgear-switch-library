@@ -30,7 +30,7 @@ from ...protocols.nsdp.write import (
     build_write_request,
     build_write_request_v2,
 )
-from ..nsdp_port import async_bind_port, async_port_turn
+from ..nsdp_turns import async_bind_port, async_port_turn, async_take_turn
 
 if TYPE_CHECKING:
     from ...protocols.nsdp.protocol import TLVEntry
@@ -79,8 +79,10 @@ async def _udp_transceive(
 
     Raises ``TimeoutError`` if none came within ``timeout`` of sending it."""
     loop = asyncio.get_running_loop()
-    async with async_port_turn(client_port, timeout):
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    async with async_port_turn(client_port) as turn:
+        sock = turn.open(
+            lambda: socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        )
         try:
             if interface is not None:
                 # Bind the query to the switch's interface so it egresses that
@@ -187,10 +189,22 @@ class AsyncUdpNsdpClient:
         self._auth_scheme = "v2" if encpass_is_v2(enc or b"") else "v1"
         return self._auth_scheme
 
-    async def _build_write(
-        self, tlvs: list[TLVEntry], password: str
-    ) -> NSDPPacket:
+    async def write(self, tlvs: list[TLVEntry], *, password: str) -> NSDPPacket:
+        """Send one authenticated write. It is never repeated."""
         if await self._resolve_scheme() == "v2":
+            resp = await self._write_v2(tlvs, password)
+        else:
+            resp = await self._exchange(
+                build_write_request(
+                    self._client_mac, _BROADCAST_MAC, next_sequence(), password, tlvs
+                )
+            )
+        check_result(resp)
+        return resp
+
+    async def _write_v2(self, tlvs: list[TLVEntry], password: str) -> NSDPPacket:
+        switch = ("v2 write", await self._address(), self._server_port)
+        async with async_take_turn(switch, f"The turn to write to {self.host}"):
             # Fresh challenge: read the rotating salt (its response header also
             # carries the switch MAC the token folds in), then LEAD the packet
             # with the 8-byte AUTH_V2_PASSWORD token, config TLVs after it.
@@ -202,14 +216,8 @@ class AsyncUdpNsdpClient:
                     "AUTH_V2_SALT (0x0017)"
                 )
             token = auth_v2_password(password, salt_resp.server_mac, salt)
-            return build_write_request_v2(
-                self._client_mac, _BROADCAST_MAC, next_sequence(), tlvs, token
+            return await self._exchange(
+                build_write_request_v2(
+                    self._client_mac, _BROADCAST_MAC, next_sequence(), tlvs, token
+                )
             )
-        return build_write_request(
-            self._client_mac, _BROADCAST_MAC, next_sequence(), password, tlvs
-        )
-
-    async def write(self, tlvs: list[TLVEntry], *, password: str) -> NSDPPacket:
-        resp = await self._exchange(await self._build_write(tlvs, password))
-        check_result(resp)
-        return resp

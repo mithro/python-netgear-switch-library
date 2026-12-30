@@ -28,7 +28,8 @@ What this rests on:
 from __future__ import annotations
 
 import itertools
-import random
+import os
+import secrets
 import threading
 
 from .client import NsdpError
@@ -45,8 +46,19 @@ _REASONS_KEPT = 3
 # object often lives for one call, so counting from 1 in each would give a late
 # reply to the last one the number of the next one's request. 1 to 0xFFFF only:
 # larger numbers were never tried on a real switch by this library.
-_sequence = itertools.count(random.randrange(0xFFFF))
+_sequence = itertools.count(secrets.randbelow(0xFFFF))
 _sequence_lock = threading.Lock()
+
+
+def _restart_in_child() -> None:
+    """Children of ``fork`` would all count on from the parent's number."""
+    global _sequence, _sequence_lock
+    _sequence = itertools.count(secrets.randbelow(0xFFFF))
+    _sequence_lock = threading.Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_restart_in_child)
 
 
 def next_sequence() -> int:
@@ -104,5 +116,10 @@ class ReplyMatcher:
             text += (
                 f"; {self._ignored} datagram(s) arrived that do not answer it: "
                 + "; ".join(self._reasons)
+            )
+        else:
+            text += (
+                "; nothing came back at all. NSDP usually works only from the "
+                "switch's own network, not through a router or VPN"
             )
         return NsdpError(text)

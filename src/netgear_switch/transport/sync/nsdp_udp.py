@@ -7,7 +7,7 @@ port 63321, but the virtual face lets tests pass ``client_port=0`` to bind an
 unprivileged ephemeral port on loopback (so no root/CAP_NET_BIND_SERVICE and no
 SO_BINDTODEVICE are needed under test). Datagrams that do not answer the request
 (``protocols.nsdp.match``) are ignored until the timeout, and exchanges on the
-fixed port take turns (``transport.nsdp_port``). Errors (timeout / port in use /
+fixed port take turns (``transport.nsdp_turns``). Errors (timeout / port in use /
 bad password) surface as ``NsdpError``, never silently.
 """
 
@@ -32,7 +32,7 @@ from ...protocols.nsdp.write import (
     build_write_request,
     build_write_request_v2,
 )
-from ..nsdp_port import bind_port, port_turn
+from ..nsdp_turns import bind_port, port_turn, take_turn
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -79,9 +79,11 @@ class UdpNsdpClient:
         address = socket.gethostbyname(self.host)
         match = ReplyMatcher(request, self.host, address)
         with (
-            port_turn(self._client_port, self._timeout),
+            port_turn(self._client_port) as turn,
             contextlib.closing(
-                self._sock_factory(socket.AF_INET, socket.SOCK_DGRAM)
+                turn.open(
+                    lambda: self._sock_factory(socket.AF_INET, socket.SOCK_DGRAM)
+                )
             ) as sock,
         ):
             if self._interface is not None:
@@ -126,10 +128,22 @@ class UdpNsdpClient:
         self._auth_scheme = "v2" if encpass_is_v2(enc or b"") else "v1"
         return self._auth_scheme
 
-    def _build_write(
-        self, tlvs: list[TLVEntry], password: str
-    ) -> NSDPPacket:
+    def write(self, tlvs: list[TLVEntry], *, password: str) -> NSDPPacket:
+        """Send one authenticated write. It is never repeated."""
         if self._resolve_scheme() == "v2":
+            resp = self._write_v2(tlvs, password)
+        else:
+            resp = self._exchange(
+                build_write_request(
+                    self._client_mac, _BROADCAST_MAC, next_sequence(), password, tlvs
+                )
+            )
+        check_result(resp)
+        return resp
+
+    def _write_v2(self, tlvs: list[TLVEntry], password: str) -> NSDPPacket:
+        switch = ("v2 write", socket.gethostbyname(self.host), self._server_port)
+        with take_turn(switch, f"The turn to write to {self.host}"):
             # Fresh challenge: read the rotating salt (its response header also
             # carries the switch MAC the token folds in), then LEAD the packet
             # with the 8-byte AUTH_V2_PASSWORD token, config TLVs after it.
@@ -141,14 +155,8 @@ class UdpNsdpClient:
                     "AUTH_V2_SALT (0x0017)"
                 )
             token = auth_v2_password(password, salt_resp.server_mac, salt)
-            return build_write_request_v2(
-                self._client_mac, _BROADCAST_MAC, next_sequence(), tlvs, token
+            return self._exchange(
+                build_write_request_v2(
+                    self._client_mac, _BROADCAST_MAC, next_sequence(), tlvs, token
+                )
             )
-        return build_write_request(
-            self._client_mac, _BROADCAST_MAC, next_sequence(), password, tlvs
-        )
-
-    def write(self, tlvs: list[TLVEntry], *, password: str) -> NSDPPacket:
-        resp = self._exchange(self._build_write(tlvs, password))
-        check_result(resp)
-        return resp

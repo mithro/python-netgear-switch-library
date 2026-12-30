@@ -32,7 +32,7 @@ Asynchronous
 Shared by both
 --------------
 
-.. automodule:: netgear_switch.transport.nsdp_port
+.. automodule:: netgear_switch.transport.nsdp_turns
 
 HTTP
 ----

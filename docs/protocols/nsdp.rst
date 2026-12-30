@@ -58,7 +58,7 @@ evidence for each check, and what is assumed, is in
 
 Every request leaves from port 63321, so only one can be under way at a time:
 
-* **In one process**, threads and event loops queue for the port. Reading many
+* **In one process**, threads and event loops take turns. Reading many
   switches at once is safe but not faster, and each one that does not answer
   holds the others up for its timeout (2 seconds).
 * **In several processes**, the port is bound for one exchange at a time. A
@@ -68,6 +68,11 @@ Every request leaves from port 63321, so only one can be under way at a time:
   be closed first.
 * **A synchronous client called from a coroutine** raises if a task of the same
   event loop has the port, because neither could then finish.
+
+Writes with v2 authentication (below) to the same switch take turns in one process
+too, because each read of the salt makes the one before it useless. A write from
+another program at the same moment can still get yours refused; the error names
+that beside a bad password, and the write is not repeated.
 
 The library queries switches it knows the address of. It has no broadcast
 discovery, so no request here expects more than one answer.
@@ -140,6 +145,9 @@ client that talks to it proves nothing.
 
 Gotchas
 -------
+
+**No answer from another network.** On 2026-12-30 three GS110EMX answered a host on
+their own network, but NSDP sent from a desktop through a VPN got no answer. Run the library on the switch's own network.
 
 **Every 10G link reports as down.** In ``PORT_STATUS``, the speed byte value
 ``0x06`` means 10 Gbit/s; treating unknown values as "down" made every 10G link
