@@ -16,11 +16,13 @@ The size of the real table was not isolated, so these tests set the limit.
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
 
+from netgear_switch.aio_api import AsyncSwitch
 from netgear_switch.errors import HttpAuthError
 from netgear_switch.http_read import HttpReader
 from netgear_switch.protocols.http.endpoints import http_spec
@@ -140,9 +142,43 @@ def test_a_dead_session_is_reported_as_one(emx: VirtualSwitch) -> None:
     emx._http_face._sessions.clear()  # the switch forgets it, as an idle-out does
     with pytest.raises(HttpAuthError, match="session lost fetching"):
         HttpReader(client, _MODEL).get_mgmt_ip()
+    client.login()
+    emx._http_face._sessions.clear()
     with pytest.raises(HttpAuthError, match="NOT applied and NOT re-sent"):
         client.post_form("/iss/specific/vlan_pvidsetting.html", {"PORT_NO": "2;"})
     client.close()
+
+
+def test_a_switch_object_recovers_from_a_lost_session(emx: VirtualSwitch) -> None:
+    """One read reports the loss; the next works on the same object."""
+    host = f"127.0.0.1:{emx.http_port}"
+    assert emx._http_face is not None
+    with SyncSwitch(_MODEL, host, http_password="password") as switch:
+        assert len(switch.get_pvids(backend=Backend.HTTP)) == 10
+        emx._http_face._sessions.clear()
+        with pytest.raises(HttpAuthError, match="session lost"):
+            switch.get_pvids(backend=Backend.HTTP)
+        assert len(switch.get_pvids(backend=Backend.HTTP)) == 10
+    assert emx._http_face._sessions == []
+
+
+def test_an_async_switch_object_recovers_from_a_lost_session(
+    emx: VirtualSwitch,
+) -> None:
+    host = f"127.0.0.1:{emx.http_port}"
+    face = emx._http_face
+    assert face is not None
+
+    async def run() -> None:
+        async with AsyncSwitch(_MODEL, host, http_password="password") as switch:
+            assert len(await switch.get_pvids(backend=Backend.HTTP)) == 10
+            face._sessions.clear()
+            with pytest.raises(HttpAuthError, match="session lost"):
+                await switch.get_pvids(backend=Backend.HTTP)
+            assert len(await switch.get_pvids(backend=Backend.HTTP)) == 10
+
+    asyncio.run(run())
+    assert face._sessions == []
 
 
 def test_the_refused_login_page_is_the_real_one(emx: VirtualSwitch) -> None:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 from pathlib import Path
 
 import httpx
@@ -12,7 +13,8 @@ from netgear_switch.errors import (
     HttpUnexpectedPageError,
 )
 from netgear_switch.protocols.http.crypt import merge_hash_md5
-from netgear_switch.protocols.http.endpoints import http_spec
+from netgear_switch.protocols.http.endpoints import LoginScheme, http_spec
+from netgear_switch.protocols.http.session import MultipartFile
 from netgear_switch.registry import get_model
 from netgear_switch.transport.http.client import (
     AsyncHttpClient,
@@ -22,6 +24,7 @@ from netgear_switch.transport.http.client import (
     _token_form_field,
     _token_params,
 )
+from netgear_switch.virtual.web_gs728tpp import unauthenticated_response
 
 # Fail this module's tests if they leak a ResourceWarning (e.g. an
 # un-closed httpx.Client/AsyncClient) — a full-suite warning gate is
@@ -659,24 +662,39 @@ def test_explicit_logout_raises_when_the_switch_refuses_it() -> None:
     client._client.close()
 
 
-def test_close_warns_but_still_closes_when_the_logout_fails() -> None:
+def _check_logout_failures_logged(caplog: pytest.LogCaptureFixture, times: int) -> None:
+    """Each failure is reported, naming the host and the model."""
+    messages = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert len(messages) == times
+    for message in messages:
+        assert message.startswith("sw.example (gs110emx): the web session was left")
+        assert "HTTP 500" in message
+
+
+def test_close_logs_but_still_closes_when_the_logout_fails(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     """close() runs in cleanup paths, where raising would replace the error
-    that led there -- so a failed logout is reported as a warning and the
-    transport is closed regardless. It is never silent."""
+    that led there -- so a failed logout is logged and the transport
+    is closed regardless. Twice, because ``warnings.warn`` would show the second
+    identical failure to nobody."""
     seen = _Seen(_gambit_handler, logout_status=500)
-    client = HttpClient(
-        "sw.example",
-        _GAMBIT_PASSWORD,
-        _GAMBIT_SPEC,
-        transport=httpx.MockTransport(seen),
-    )
-    client.login()
-    with pytest.warns(RuntimeWarning, match=r"session was left open.*HTTP 500"):
+    for _ in range(2):
+        client = HttpClient(
+            "sw.example",
+            _GAMBIT_PASSWORD,
+            _GAMBIT_SPEC,
+            transport=httpx.MockTransport(seen),
+        )
+        client.login()
         client.close()
-    assert client._client.is_closed is True
+        assert client._client.is_closed is True
+    _check_logout_failures_logged(caplog, 2)
 
 
-def test_async_aclose_warns_but_still_closes_when_the_logout_fails() -> None:
+def test_async_aclose_logs_but_still_closes_when_the_logout_fails(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     seen = _Seen(_gambit_handler, logout_status=500)
 
     async def run() -> AsyncHttpClient:
@@ -690,9 +708,9 @@ def test_async_aclose_warns_but_still_closes_when_the_logout_fails() -> None:
         await client.aclose()
         return client
 
-    with pytest.warns(RuntimeWarning, match=r"session was left open.*HTTP 500"):
-        client = asyncio.run(run())
-    assert client._client.is_closed is True
+    for _ in range(2):
+        assert asyncio.run(run())._client.is_closed is True
+    _check_logout_failures_logged(caplog, 2)
 
 
 def test_login_refusal_quotes_the_switch() -> None:
@@ -861,3 +879,179 @@ def test_login_refusal_text_drops_characters_that_give_text_structure() -> None:
     assert parse_login_err_msg(page) == (
         "/result system do this now please n ok? 100% (a/b)"
     )
+
+
+# -- A session the switch dropped is replaced on the next call -------------------
+
+
+class _DroppingSwitch:
+    """A web UI whose sessions can be dropped, as an idle-out or reboot does.
+
+    Every login gets a new session id, and a request for any other is answered
+    the way that model answers one it does not know.
+    """
+
+    def __init__(self, model: str) -> None:
+        self.spec = http_spec(get_model(model))
+        self.logins = 0
+        self.live = ""
+        self.refuse_logins = False
+        self.writes = 0
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if self.spec.scheme is LoginScheme.XML_API:
+            return self._xml_api(request, path)
+        if path == self.spec.login_path and request.method == "GET":
+            return httpx.Response(200, html=_LOGIN_HTML)
+        if path == (self.spec.login_post_path or self.spec.login_path):
+            if self.refuse_logins:
+                return httpx.Response(200, html="Login failed")
+            self._new_session()
+            return httpx.Response(
+                200,
+                html=f'<input type="hidden" name="Gambit" value="{self.live}">',
+                headers={"set-cookie": f"SID={self.live}; path=/"},
+            )
+        if self.spec.session_token_field is None:
+            held = f"SID={self.live}" in request.headers.get("cookie", "")
+            lost = "Redirect to login"
+        else:
+            held = f"{self.live}" in f"{request.url} {request.content.decode()}"
+            lost = _SESSION_LOST
+        return self._answer(request, held=bool(self.live) and held, lost=lost)
+
+    def _xml_api(self, request: httpx.Request, path: str) -> httpx.Response:
+        if path == "/":
+            return httpx.Response(302, headers={"Location": "/cs5f72b8e1/"})
+        if path.endswith("/System.xml"):
+            self._new_session()
+            return httpx.Response(
+                200,
+                text="<statusCode>0</statusCode>",
+                headers={"sessionID": self.live},
+            )
+        held = f"sessionID={self.live}" in request.headers.get("cookie", "")
+        if self.refuse_logins:
+            held = False
+        return self._answer(
+            request, held=bool(self.live) and held, lost=unauthenticated_response()
+        )
+
+    def _new_session(self) -> None:
+        self.logins += 1
+        self.live = f"session{self.logins}"
+
+    def _answer(
+        self, request: httpx.Request, *, held: bool, lost: str
+    ) -> httpx.Response:
+        if request.method == "POST":
+            self.writes += 1
+        return httpx.Response(200, text="served" if held else lost)
+
+
+async def _maybe_await(value):  # type: ignore[no-untyped-def]
+    return await value if inspect.isawaitable(value) else value
+
+
+def _with_client(cls, switch: _DroppingSwitch, body) -> None:  # type: ignore[no-untyped-def]
+    """Run ``body(call)`` against a sync or async client of ``switch``."""
+
+    async def run() -> None:
+        client = cls(
+            "sw.example", "pw", switch.spec, transport=httpx.MockTransport(switch)
+        )
+
+        async def call(method: str, *args: object) -> str:
+            return await _maybe_await(getattr(client, method)(*args))
+
+        try:
+            await body(call)
+        finally:
+            await _maybe_await(
+                getattr(client, "aclose" if cls is AsyncHttpClient else "close")()
+            )
+
+    asyncio.run(run())
+
+
+_BOTH = pytest.mark.parametrize("cls", [HttpClient, AsyncHttpClient])
+
+
+@_BOTH
+@pytest.mark.parametrize("model", ["gs305ep", "gs110emx"])
+def test_the_read_after_a_lost_session_logs_in_again(cls, model: str) -> None:
+    switch = _DroppingSwitch(model)
+
+    async def body(call) -> None:  # type: ignore[no-untyped-def]
+        assert await call("get_page", "/page") == "served"
+        switch.live = ""
+        with pytest.raises(HttpAuthError, match="session lost fetching /page"):
+            await call("get_page", "/page")
+        assert await call("get_page", "/page") == "served"
+        assert switch.logins == 2
+
+    _with_client(cls, switch, body)
+
+
+_POSTS = [
+    ("gs110emx", "post_form", ({},)),
+    ("gs110emx", "post_multipart", ({}, MultipartFile("f", "c.pem", b"x", "text/x"))),
+    ("gs728tpp", "post_xml", ("<x/>",)),
+]
+
+
+@_BOTH
+@pytest.mark.parametrize(("model", "method", "args"), _POSTS)
+def test_a_bounced_write_is_not_resent_and_the_next_call_logs_in(
+    cls, model: str, method: str, args: tuple[object, ...]
+) -> None:
+    switch = _DroppingSwitch(model)
+
+    async def body(call) -> None:  # type: ignore[no-untyped-def]
+        assert await call(method, "/page", *args) == "served"
+        switch.live = ""
+        with pytest.raises(HttpAuthError, match="NOT applied and NOT re-sent"):
+            await call(method, "/page", *args)
+        assert (switch.writes, switch.logins) == (2, 1)
+        assert await call(method, "/page", *args) == "served"
+        assert (switch.writes, switch.logins) == (3, 2)
+
+    _with_client(cls, switch, body)
+
+
+@_BOTH
+def test_a_gs728tpp_read_logs_in_again_by_itself_once(cls) -> None:
+    switch = _DroppingSwitch("gs728tpp")
+
+    async def body(call) -> None:  # type: ignore[no-untyped-def]
+        assert await call("get_page", "wcd?{A}") == "served"
+        switch.live = ""
+        assert await call("get_page", "wcd?{A}") == "served"
+        assert switch.logins == 2
+        # Refused even with a new session: raise, and start afresh next time.
+        switch.refuse_logins = True
+        with pytest.raises(HttpAuthError, match="even after re-authenticating"):
+            await call("get_page", "wcd?{A}")
+        switch.refuse_logins = False
+        assert switch.logins == 3
+        assert await call("get_page", "wcd?{A}") == "served"
+        assert switch.logins == 4
+
+    _with_client(cls, switch, body)
+
+
+@_BOTH
+def test_a_dead_sessions_cookie_does_not_pass_for_a_new_login(cls) -> None:
+    switch = _DroppingSwitch("gs305ep")
+
+    async def body(call) -> None:  # type: ignore[no-untyped-def]
+        assert await call("get_page", "/page") == "served"
+        switch.live = ""
+        switch.refuse_logins = True
+        with pytest.raises(HttpAuthError, match="session lost"):
+            await call("get_page", "/page")
+        with pytest.raises(HttpAuthError, match="web-UI login failed"):
+            await call("get_page", "/page")
+
+    _with_client(cls, switch, body)

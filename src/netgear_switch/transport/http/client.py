@@ -16,8 +16,8 @@ SNMP transports — ``import netgear_switch`` never reaches here.
 
 from __future__ import annotations
 
+import logging
 import re
-import warnings
 from typing import TYPE_CHECKING
 from urllib.parse import quote
 
@@ -39,6 +39,8 @@ if TYPE_CHECKING:
 
     from ...protocols.http.endpoints import HttpModelSpec
     from ...protocols.http.session import MultipartFile
+
+_log = logging.getLogger(__name__)
 
 _TIMEOUT = 15.0
 
@@ -215,16 +217,20 @@ def _extract_session_token(spec: HttpModelSpec, html: str) -> str:
     return token
 
 
-def _logout_warning(spec: HttpModelSpec, exc: Exception) -> str:
-    """The warning ``close()`` issues when the switch did not accept the logout.
+def _log_failed_logout(spec: HttpModelSpec, host: str, exc: Exception) -> None:
+    """Report, from ``close()``, that the switch did not accept the logout.
 
     Not an exception: ``close()`` runs in cleanup paths (``finally``, a ``with``
     exit) where raising would replace the error that led there. Not silent
     either -- a session left open holds one of the switch's few slots until it
-    idles out, which is how its web UI ends up refusing every login."""
-    return (
-        f"{spec.model_key}: the web session was left open on the switch -- "
-        f"logout failed: {exc}"
+    idles out, which is how its web UI ends up refusing every login. Logged, not
+    ``warnings.warn``: Python shows a warning once per place and text, so a
+    long-lived server would report the first failure and hide the rest."""
+    _log.warning(
+        "%s (%s): the web session was left open on the switch -- logout failed: %s",
+        host,
+        spec.model_key,
+        exc,
     )
 
 
@@ -356,22 +362,26 @@ def _is_login_redirect(text: str) -> bool:
     return _is_gambit_bounce(text) or "redirect to login" in text.lower()
 
 
-def _raise_if_post_bounced(resp: httpx.Response, path: str) -> None:
-    """Raise if a POST was answered with the login redirect instead of acted on.
+def _raise_if_post_bounced(
+    spec: HttpModelSpec, resp: httpx.Response, path: str
+) -> None:
+    """Raise if a POST was answered with "you are not logged in", not acted on.
 
-    A form POST also carries WRITES, and a bounced one was not applied: the
-    switch does not act for a session it does not hold. It is reported and NOT
-    re-sent -- the caller logs in again and repeats it knowingly, exactly as for
-    a dropped connection (see ``post_form``).
+    A POST also carries WRITES, and a bounced one was not applied: the switch
+    does not act for a session it does not hold. It is reported and NOT re-sent
+    -- the caller repeats it knowingly, exactly as for a dropped connection (see
+    ``post_form``).
 
-    Only the shape-matched page counts here. Saying "not applied" about a write
-    that WAS applied is the worse mistake, so the looser phrase check that reads
-    tolerate is deliberately not used.
+    Only an exact answer counts: the GS110EMX's page by shape, the GS728TPP's
+    status code. Saying "not applied" about a write that WAS applied is the
+    worse mistake, so the looser phrase check that reads tolerate is
+    deliberately not used.
     """
-    if _is_gambit_bounce(resp.text):
+    if _is_gambit_bounce(resp.text) or _xml_api_session_lost(spec, resp.text):
         raise HttpAuthError(
-            f"POST {path}: the switch answered with its login redirect -- the "
-            "session is gone, and this request was NOT applied and NOT re-sent"
+            f"POST {path}: the switch answered that it is not logged in -- the "
+            "session is gone, and this request was NOT applied and NOT re-sent "
+            "(the next call logs in again; repeat this one deliberately)"
         )
 
 
@@ -393,7 +403,56 @@ def _validate_response(
         raise HttpAuthError(f"session lost fetching {path}")
 
 
-class HttpClient:
+class WebSession:
+    """The session state, and the checks that end it, that both clients share."""
+
+    def __init__(self, host: str, password: str, spec: HttpModelSpec) -> None:
+        self._host = host
+        self._password = password
+        self._spec = spec
+        self._logged_in = False
+        self._token = ""
+        self._session_path = ""
+
+    def _read_url(self, path: str) -> str:
+        """Prefix the captured session path for the GoAhead XML_API (whose read
+        paths are wcd queries relative to ``/<sess>/``); pass others through."""
+        if self._spec.scheme is LoginScheme.XML_API:
+            return f"/{self._session_path}/{path}"
+        return path
+
+    def _forget_session(self) -> None:
+        """Drop the session locally, so the next call logs in again."""
+        self._logged_in = False
+        self._token = ""
+
+    def _check_read(self, resp: httpx.Response, path: str) -> None:
+        """Validate a read's answer; a lost session is forgotten, then raised."""
+        try:
+            _validate_response(resp, context=f"GET {path}", path=path)
+        except HttpAuthError:
+            self._forget_session()
+            raise
+
+    def _check_post(self, resp: httpx.Response, path: str) -> None:
+        """Validate a POST's answer; a lost session is forgotten, then raised."""
+        _validate_response(resp, context=f"POST {path}")
+        try:
+            _raise_if_post_bounced(self._spec, resp, path)
+        except HttpAuthError:
+            self._forget_session()
+            raise
+
+    def _still_lost(self, path: str) -> HttpAuthError:
+        """The error for a session refused straight after logging in again."""
+        self._forget_session()
+        return HttpAuthError(
+            f"GET {path}: the switch answered that it is not logged in even "
+            "after re-authenticating -- the session cannot be kept"
+        )
+
+
+class HttpClient(WebSession):
     """Synchronous httpx web-UI session (implements ``HttpSession``)."""
 
     def __init__(
@@ -406,8 +465,7 @@ class HttpClient:
         verify_tls: bool = False,
         transport: httpx.MockTransport | None = None,
     ) -> None:
-        self._spec = spec
-        self._password = password
+        super().__init__(host, password, spec)
         scheme = "https" if secure else "http"
         self._client = httpx.Client(
             base_url=f"{scheme}://{host}",
@@ -418,16 +476,6 @@ class HttpClient:
             limits=_LIMITS,
             headers=_referer_headers(spec, host, secure=secure),
         )
-        self._logged_in = False
-        self._token = ""
-        self._session_path = ""
-
-    def _read_url(self, path: str) -> str:
-        """Prefix the captured session path for the GoAhead XML_API (whose read
-        paths are wcd queries relative to ``/<sess>/``); pass others through."""
-        if self._spec.scheme is LoginScheme.XML_API:
-            return f"/{self._session_path}/{path}"
-        return path
 
     def __enter__(self) -> Self:
         return self
@@ -441,6 +489,11 @@ class HttpClient:
         self.close()
 
     def login(self) -> None:
+        # Start from no session. A dead session's cookie left in the jar would be
+        # sent to the switch, and would make a REFUSED login look accepted
+        # (``_check_authed`` looks for exactly that cookie).
+        self._forget_session()
+        self._client.cookies.clear()
         if self._spec.scheme is LoginScheme.XML_API:
             self._xml_api_login()
             return
@@ -461,12 +514,6 @@ class HttpClient:
 
     def _xml_api_login(self) -> None:
         """GS728TPP GoAhead three-step login (see ``LoginScheme.XML_API``)."""
-        # Start from no session. Logging in again over a DEAD session's cookies
-        # sends the switch credentials it has already rejected, and this is a
-        # re-login path now (a session that expires mid-run is re-established
-        # transparently for reads), so the stale trio must go first.
-        for stale in ("userStatus", "usernme", "sessionID"):
-            self._client.cookies.delete(stale)
         try:
             redirect = self._client.get(self._spec.login_path, follow_redirects=False)
             self._session_path = _xml_api_session_path(redirect)
@@ -489,13 +536,13 @@ class HttpClient:
             )
         except httpx.HTTPError as exc:
             raise HttpError(f"GET {path} transport error: {exc}") from exc
-        _validate_response(resp, context=f"GET {path}", path=path)
+        self._check_read(resp, path)
         if _xml_api_session_lost(self._spec, resp.text):
             # The session timed out. Log in again and re-issue -- ONCE, and only
             # for a READ: re-running a GET is safe, and the alternative is
             # handing the caller a parse error for what is really an expired
             # session. Writes deliberately do NOT do this (see post_xml).
-            self._logged_in = False
+            self._forget_session()
             self.login()
             try:
                 resp = _retry_on_dropped_connection(
@@ -504,12 +551,9 @@ class HttpClient:
                 )
             except httpx.HTTPError as exc:
                 raise HttpError(f"GET {path} transport error: {exc}") from exc
-            _validate_response(resp, context=f"GET {path}", path=path)
+            self._check_read(resp, path)
             if _xml_api_session_lost(self._spec, resp.text):
-                raise HttpAuthError(
-                    f"GET {path}: the web UI answered with its login page even "
-                    "after re-authenticating -- the session cannot be kept"
-                )
+                raise self._still_lost(path)
         return resp.text
 
     def post_form(self, path: str, data: dict[str, str]) -> str:
@@ -525,8 +569,7 @@ class HttpClient:
             resp = self._client.post(path, data=body)
         except httpx.HTTPError as exc:
             raise HttpError(f"POST {path} transport error: {exc}") from exc
-        _validate_response(resp, context=f"POST {path}")
-        _raise_if_post_bounced(resp, path)
+        self._check_post(resp, path)
         return resp.text
 
     def post_multipart(
@@ -542,7 +585,7 @@ class HttpClient:
             resp = self._client.post(path, data=body, files=files)
         except httpx.HTTPError as exc:
             raise HttpError(f"POST {path} transport error: {exc}") from exc
-        _validate_response(resp, context=f"POST {path}")
+        self._check_post(resp, path)
         return resp.text
 
     def post_xml(self, path: str, body: str) -> str:
@@ -562,18 +605,7 @@ class HttpClient:
             )
         except httpx.HTTPError as exc:
             raise HttpError(f"POST {path} transport error: {exc}") from exc
-        _validate_response(resp, context=f"POST {path}")
-        if _xml_api_session_lost(self._spec, resp.text):
-            # An expired session answers a write with the login page, HTTP 200
-            # and all. Say so plainly instead of letting it surface as a parse
-            # error -- and do NOT silently re-login and re-send: re-issuing a
-            # write nobody can prove was ignored is exactly what post_form
-            # refuses to do. The caller re-authenticates and retries knowingly.
-            raise HttpAuthError(
-                f"POST {path}: the web UI answered with its login page -- the "
-                "session expired, and this write was NOT re-sent (log in again "
-                "and retry it deliberately)"
-            )
+        self._check_post(resp, path)
         return resp.text
 
     def logout(self) -> None:
@@ -584,15 +616,20 @@ class HttpClient:
         forgotten locally whatever the switch answers, so a failed logout is
         never retried against a token that may already be dead.
 
-        LIVE-VERIFIED on the GS110EMX (10.1.5.25, firmware 1.0.2.8): a GET of
-        its logout page with the session's Gambit token ends that session.
+        Raises ``HttpError`` on a transport error or an HTTP error status. ANY
+        HTTP 200 counts as accepted, whatever the page says: the GS110EMX
+        answers a logout with the same page whether or not the token was live,
+        so its answer cannot prove that a session ended.
+
+        LIVE-VERIFIED only on the GS110EMX (10.1.5.25, firmware 1.0.2.8): a GET
+        of its logout page with the session's Gambit token ends that session.
+        ``/logout.cgi`` (GS305EP, GS105PE) has not been tried on a switch.
         """
         path = self._spec.logout_path
         if not self._logged_in or path is None:
             return
         params = _token_params(self._spec, self._token)
-        self._logged_in = False
-        self._token = ""
+        self._forget_session()
         try:
             resp = self._client.get(path, params=params)
         except httpx.HTTPError as exc:
@@ -603,14 +640,12 @@ class HttpClient:
         try:
             self.logout()
         except HttpError as exc:
-            warnings.warn(
-                _logout_warning(self._spec, exc), RuntimeWarning, stacklevel=2
-            )
+            _log_failed_logout(self._spec, self._host, exc)
         finally:
             self._client.close()
 
 
-class AsyncHttpClient:
+class AsyncHttpClient(WebSession):
     """Asynchronous httpx web-UI session (implements ``AsyncHttpSession``)."""
 
     def __init__(
@@ -623,8 +658,7 @@ class AsyncHttpClient:
         verify_tls: bool = False,
         transport: httpx.MockTransport | None = None,
     ) -> None:
-        self._spec = spec
-        self._password = password
+        super().__init__(host, password, spec)
         scheme = "https" if secure else "http"
         self._client = httpx.AsyncClient(
             base_url=f"{scheme}://{host}",
@@ -635,15 +669,6 @@ class AsyncHttpClient:
             limits=_LIMITS,
             headers=_referer_headers(spec, host, secure=secure),
         )
-        self._logged_in = False
-        self._token = ""
-        self._session_path = ""
-
-    def _read_url(self, path: str) -> str:
-        """Async twin of ``HttpClient._read_url`` (session-path prefixing)."""
-        if self._spec.scheme is LoginScheme.XML_API:
-            return f"/{self._session_path}/{path}"
-        return path
 
     async def __aenter__(self) -> Self:
         return self
@@ -657,6 +682,11 @@ class AsyncHttpClient:
         await self.aclose()
 
     async def login(self) -> None:
+        # Start from no session. A dead session's cookie left in the jar would be
+        # sent to the switch, and would make a REFUSED login look accepted
+        # (``_check_authed`` looks for exactly that cookie).
+        self._forget_session()
+        self._client.cookies.clear()
         if self._spec.scheme is LoginScheme.XML_API:
             await self._xml_api_login()
             return
@@ -701,7 +731,21 @@ class AsyncHttpClient:
             )
         except httpx.HTTPError as exc:
             raise HttpError(f"GET {path} transport error: {exc}") from exc
-        _validate_response(resp, context=f"GET {path}", path=path)
+        self._check_read(resp, path)
+        if _xml_api_session_lost(self._spec, resp.text):
+            # Log in again and re-issue, once: see the sync twin.
+            self._forget_session()
+            await self.login()
+            try:
+                resp = await _aretry_on_dropped_connection(
+                    lambda: self._client.get(self._read_url(path), params=params),
+                    f"GET {path}",
+                )
+            except httpx.HTTPError as exc:
+                raise HttpError(f"GET {path} transport error: {exc}") from exc
+            self._check_read(resp, path)
+            if _xml_api_session_lost(self._spec, resp.text):
+                raise self._still_lost(path)
         return resp.text
 
     async def post_form(self, path: str, data: dict[str, str]) -> str:
@@ -713,8 +757,7 @@ class AsyncHttpClient:
             resp = await self._client.post(path, data=body)
         except httpx.HTTPError as exc:
             raise HttpError(f"POST {path} transport error: {exc}") from exc
-        _validate_response(resp, context=f"POST {path}")
-        _raise_if_post_bounced(resp, path)
+        self._check_post(resp, path)
         return resp.text
 
     async def post_multipart(
@@ -729,7 +772,7 @@ class AsyncHttpClient:
             resp = await self._client.post(path, data=body, files=files)
         except httpx.HTTPError as exc:
             raise HttpError(f"POST {path} transport error: {exc}") from exc
-        _validate_response(resp, context=f"POST {path}")
+        self._check_post(resp, path)
         return resp.text
 
     async def post_xml(self, path: str, body: str) -> str:
@@ -746,7 +789,7 @@ class AsyncHttpClient:
             )
         except httpx.HTTPError as exc:
             raise HttpError(f"POST {path} transport error: {exc}") from exc
-        _validate_response(resp, context=f"POST {path}")
+        self._check_post(resp, path)
         return resp.text
 
     async def logout(self) -> None:
@@ -755,8 +798,7 @@ class AsyncHttpClient:
         if not self._logged_in or path is None:
             return
         params = _token_params(self._spec, self._token)
-        self._logged_in = False
-        self._token = ""
+        self._forget_session()
         try:
             resp = await self._client.get(path, params=params)
         except httpx.HTTPError as exc:
@@ -767,8 +809,6 @@ class AsyncHttpClient:
         try:
             await self.logout()
         except HttpError as exc:
-            warnings.warn(
-                _logout_warning(self._spec, exc), RuntimeWarning, stacklevel=2
-            )
+            _log_failed_logout(self._spec, self._host, exc)
         finally:
             await self._client.aclose()
