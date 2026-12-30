@@ -35,7 +35,7 @@ from typing import TYPE_CHECKING
 from .errors import HttpUnexpectedPageError, UnsupportedCapabilityError
 from .models import MgmtIpConfig, VLANInfo, VlanMode
 from .protocols.http import forms, parse
-from .protocols.http.endpoints import http_spec
+from .protocols.http.endpoints import dialect_has_csrf_hash, http_spec
 
 if TYPE_CHECKING:
     from .models import (
@@ -284,11 +284,14 @@ def _membership_form(
 ) -> dict[str, str]:
     """The POST body that selects VLAN ``vid``'s membership page.
 
-    Each model needs a different extra field, all confirmed live 2026-07-21:
+    Each model needs a different extra field, the first two confirmed live
+    2026-07-21:
     gs110emx's vlanMembership.html returns an EMPTY body unless the hidden
     ``vlanIdSel`` is present (``VLAN_ID`` alone is silently ignored); gs105pe's
     8021qMembe.cgi ignores ``VLAN_ID`` (returning VLAN 1 every time) unless the
-    per-page CSRF ``hash`` accompanies it. gs305ep needs only ``VLAN_ID``.
+    per-page CSRF ``hash`` accompanies it. That gs305ep needs only ``VLAN_ID``
+    is ASSUMED: no real page of it was captured. If it needs the ``hash`` too,
+    ``_check_membership_is_for`` refuses the page rather than mislabel it.
     ``ACTION`` is deliberately never sent so the POST stays a READ -- a
     non-empty ACTION would APPLY a membership change."""
     data = {"VLAN_ID": str(vid)}
@@ -322,7 +325,7 @@ def _check_membership_is_for(spec: HttpModelSpec, html: str, vid: int) -> None:
     selected VLAN when the request is not accepted, so without this check a
     wrong-but-plausible membership would be attributed to ``vid``. Only checked
     when the page actually reports a selection."""
-    if not _is_gs105pe_dialect(spec):
+    if not dialect_has_csrf_hash(spec.html_dialect):
         return
     shown = parse.parse_selected_vlan(html)
     if shown is not None and shown != vid:
