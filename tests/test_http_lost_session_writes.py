@@ -288,3 +288,39 @@ def test_a_managed_write_whose_read_back_is_lost_says_it_was_sent(
     assert isinstance(error, WriteVerificationError)
     assert "was sent as tagged" in str(error)
     assert "whether it took effect is unknown" in str(error)
+
+
+@pytest.mark.parametrize("make", [HttpClient, AsyncHttpClient])
+@pytest.mark.parametrize(
+    "model", ["gs305ep", "gs728tpp", "gsm7228ps", "gsm7252ps", "m4300-16x"]
+)
+def test_a_session_lost_before_a_poe_read_is_not_a_page_without_ports(
+    make, model: str
+) -> None:
+    """A PoE page without every port raises too, and would name the wrong cause.
+
+    The GS728TPP names its lost session, so its read logs in again by itself."""
+    is_async = make is AsyncHttpClient
+
+    async def settle(value):  # type: ignore[no-untyped-def]
+        return await value if inspect.isawaitable(value) else value
+
+    async def run(switch: VirtualSwitch) -> None:
+        face = switch._http_face
+        assert face is not None
+        spec = get_model(model)
+        client = make(f"127.0.0.1:{switch.http_port}", "password", http_spec(spec))
+        reader = (AsyncHttpReader if is_async else HttpReader)(client, spec)
+        try:
+            before = await settle(reader.get_poe())
+            assert before
+            face._sessions.clear()
+            if model != "gs728tpp":
+                with pytest.raises(HttpAuthError, match="session lost fetching"):
+                    await settle(reader.get_poe())
+            assert await settle(reader.get_poe()) == before
+        finally:
+            await settle(client.aclose() if is_async else client.close())
+
+    with VirtualSwitch(model=model) as switch:
+        asyncio.run(run(switch))
