@@ -104,7 +104,8 @@ class Operation:
 _CLI_BACKENDS = frozenset({Backend.SSH, Backend.TELNET, Backend.CONSOLE})
 
 #: HTTP writes implemented by scraping the Plus dialect's CSRF token. A dialect
-#: without that token cannot serve any of them -- see
+#: without that token needs a writer of its own: gsm7252ps has one
+#: (``HttpModelSpec.vlan_rows_path``), the other FASTPATH models do not yet. See
 #: ``endpoints.dialect_has_csrf_hash`` for the measurement.
 #:
 #: The XML-API dialect is exempt, and not as a special case: its writer posts an
@@ -126,6 +127,11 @@ READ_OPERATIONS: tuple[Operation, ...] = (
     Operation("get_lldp", OperationKind.READ, "LLDP neighbour table"),
     Operation("get_macs", OperationKind.READ, "MAC/FDB forwarding table"),
     Operation("get_poe", OperationKind.READ, "Per-port PoE status and power draw"),
+    Operation(
+        "get_poe_budget",
+        OperationKind.READ,
+        "PoE power the switch can supply and is supplying",
+    ),
     Operation("get_sensors", OperationKind.READ, "Fan/PSU/temperature sensors"),
     Operation("get_mgmt_ip", OperationKind.READ, "Management IP configuration"),
     Operation("get_hostname", OperationKind.READ, "The switch's host name"),
@@ -412,6 +418,9 @@ class Capability:
     #: Empty when :attr:`support` is :attr:`Support.SUPPORTED`; otherwise the
     #: reason, phrased the way the corresponding reader/writer phrases it.
     reason: str = ""
+    #: What a caller must know about the answer of an operation that is supported,
+    #: such as a unit that is inferred. Empty for nearly all of them.
+    caveat: str = ""
 
     @property
     def supported(self) -> bool:
@@ -568,6 +577,7 @@ def _http_path_for(spec: HttpModelSpec, op: Operation) -> str | None:
         "get_ports": spec.dashboard_path,
         "get_stats": spec.stats_path,
         "get_poe": spec.poe_status_path,
+        "get_poe_budget": spec.poe_budget_path,
         "get_pvids": spec.pvid_path,
         "get_vlans": spec.vlan_config_path,
         "get_macs": spec.mac_table_path,
@@ -745,6 +755,19 @@ def support(
             f"{o.name} is served only over {allowed}",
         )
 
+    caveat = ""
+    if o.name == "get_poe_budget":
+        # The readers' own refusals. Every gap is a missing capture, so none of them
+        # is UNSUPPORTED.
+        from ._poe_budget import poe_budget_caveat, poe_budget_gap
+
+        if m.poe_port_count == 0:
+            return Capability(m.key, backend, o, *_no_pse(m))
+        gap = poe_budget_gap(m, backend)
+        if gap is not None:
+            return Capability(m.key, backend, o, Support.UNVERIFIED, gap)
+        caveat = poe_budget_caveat(m, backend)
+
     if backend is Backend.SNMP:
         verdict, reason = _snmp_support(m, o)
     elif backend is Backend.NSDP:
@@ -753,7 +776,7 @@ def support(
         verdict, reason = _http_support(m, o)
     else:
         verdict, reason = _cli_support(m, o)
-    return Capability(m.key, backend, o, verdict, reason)
+    return Capability(m.key, backend, o, verdict, reason, caveat)
 
 
 def require_supported(

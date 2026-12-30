@@ -12,7 +12,7 @@ from netgear_switch.protocols.snmp.parse import decode_port_bitmap
 from netgear_switch.protocols.snmp.write import SetVarbind, encode_port_bitmap
 from netgear_switch.registry import get_model
 from netgear_switch.snmp_write import AsyncSnmpWriter, PoeCycleTimeouts, SnmpWriter
-from snmp_fakes import walk_by_prefix
+from snmp_fakes import walk_by_prefix, whole_poe_table
 
 
 class FakeWriteClient:
@@ -93,10 +93,12 @@ class FakeAsyncWriteClient:
 
 def _poe_tables(admin=1, detect=3):
     return {
-        oids.PETH_PSE_PORT_TABLE: [
-            SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.3.1.5", admin, "INTEGER"),
-            SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.6.1.5", detect, "INTEGER"),
-        ],
+        oids.PETH_PSE_PORT_TABLE: whole_poe_table(
+            [
+                SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.3.1.5", admin, "INTEGER"),
+                SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.6.1.5", detect, "INTEGER"),
+            ]
+        ),
     }
 
 
@@ -324,12 +326,10 @@ def test_set_vlan_membership_preserves_device_bitmap_width():
     w.set_vlan_membership(90, 7, VlanMode.UNTAGGED, force=True)
 
     egress_set = next(
-        vb for vb in client.sets
-        if vb.oid.startswith(oids.DOT1Q_VLAN_STATIC_EGRESS)
+        vb for vb in client.sets if vb.oid.startswith(oids.DOT1Q_VLAN_STATIC_EGRESS)
     )
     untagged_set = next(
-        vb for vb in client.sets
-        if vb.oid.startswith(oids.DOT1Q_VLAN_STATIC_UNTAGGED)
+        vb for vb in client.sets if vb.oid.startswith(oids.DOT1Q_VLAN_STATIC_UNTAGGED)
     )
     assert len(egress_set.value) == len(wide)
     assert len(untagged_set.value) == len(wide)
@@ -598,10 +598,12 @@ class CoherentPoeClient(FakeWriteClient):
                 port = int(vb.oid.rsplit(".", 1)[1])
                 on = int(vb.value) == 1
                 pse = oids.PETH_PSE_PORT_TABLE
-                self._tables[oids.PETH_PSE_PORT_TABLE] = [
-                    SnmpRow(f"{pse}.3.1.{port}", 1 if on else 2, "INTEGER"),
-                    SnmpRow(f"{pse}.6.1.{port}", 3 if on else 1, "INTEGER"),
-                ]
+                self._tables[oids.PETH_PSE_PORT_TABLE] = whole_poe_table(
+                    [
+                        SnmpRow(f"{pse}.3.1.{port}", 1 if on else 2, "INTEGER"),
+                        SnmpRow(f"{pse}.6.1.{port}", 3 if on else 1, "INTEGER"),
+                    ]
+                )
                 self._tables[oids.IF_OPER_STATUS] = [
                     SnmpRow(f"{oids.IF_OPER_STATUS}.{port}", 1 if on else 2, "INTEGER")
                 ]
@@ -627,10 +629,12 @@ class IdlePoeClient(FakeWriteClient):
                 port = int(vb.oid.rsplit(".", 1)[1])
                 on = int(vb.value) == 1
                 pse = oids.PETH_PSE_PORT_TABLE
-                self._tables[pse] = [
-                    SnmpRow(f"{pse}.3.1.{port}", 1 if on else 2, "INTEGER"),
-                    SnmpRow(f"{pse}.6.1.{port}", 2 if on else 1, "INTEGER"),
-                ]
+                self._tables[pse] = whole_poe_table(
+                    [
+                        SnmpRow(f"{pse}.3.1.{port}", 1 if on else 2, "INTEGER"),
+                        SnmpRow(f"{pse}.6.1.{port}", 2 if on else 1, "INTEGER"),
+                    ]
+                )
                 # The link stays down either way -- nothing is plugged in.
                 self._tables[oids.IF_OPER_STATUS] = [
                     SnmpRow(f"{oids.IF_OPER_STATUS}.{port}", 2, "INTEGER")
@@ -648,10 +652,12 @@ class AsyncCoherentPoeClient(FakeAsyncWriteClient):
                 port = int(vb.oid.rsplit(".", 1)[1])
                 on = int(vb.value) == 1
                 pse = oids.PETH_PSE_PORT_TABLE
-                self._tables[oids.PETH_PSE_PORT_TABLE] = [
-                    SnmpRow(f"{pse}.3.1.{port}", 1 if on else 2, "INTEGER"),
-                    SnmpRow(f"{pse}.6.1.{port}", 3 if on else 1, "INTEGER"),
-                ]
+                self._tables[oids.PETH_PSE_PORT_TABLE] = whole_poe_table(
+                    [
+                        SnmpRow(f"{pse}.3.1.{port}", 1 if on else 2, "INTEGER"),
+                        SnmpRow(f"{pse}.6.1.{port}", 3 if on else 1, "INTEGER"),
+                    ]
+                )
                 self._tables[oids.IF_OPER_STATUS] = [
                     SnmpRow(f"{oids.IF_OPER_STATUS}.{port}", 1 if on else 2, "INTEGER")
                 ]
@@ -670,10 +676,16 @@ class AsyncStuckOffPoeClient(FakeAsyncWriteClient):
             if vb.oid.startswith(f"{oids.PETH_PSE_PORT_TABLE}.3.1."):
                 port = int(vb.oid.rsplit(".", 1)[1])
                 if int(vb.value) == 2:  # admin off: coherent transition
-                    self._tables[oids.PETH_PSE_PORT_TABLE] = [
-                        SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.3.1.{port}", 2, "INTEGER"),
-                        SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.6.1.{port}", 1, "INTEGER"),
-                    ]
+                    self._tables[oids.PETH_PSE_PORT_TABLE] = whole_poe_table(
+                        [
+                            SnmpRow(
+                                f"{oids.PETH_PSE_PORT_TABLE}.3.1.{port}", 2, "INTEGER"
+                            ),
+                            SnmpRow(
+                                f"{oids.PETH_PSE_PORT_TABLE}.6.1.{port}", 1, "INTEGER"
+                            ),
+                        ]
+                    )
                     self._tables[oids.IF_OPER_STATUS] = [
                         SnmpRow(f"{oids.IF_OPER_STATUS}.{port}", 2, "INTEGER")
                     ]
@@ -694,10 +706,16 @@ class StuckOffPoeClient(FakeWriteClient):
             if vb.oid.startswith(f"{oids.PETH_PSE_PORT_TABLE}.3.1."):
                 port = int(vb.oid.rsplit(".", 1)[1])
                 if int(vb.value) == 2:  # admin off: coherent transition
-                    self._tables[oids.PETH_PSE_PORT_TABLE] = [
-                        SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.3.1.{port}", 2, "INTEGER"),
-                        SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.6.1.{port}", 1, "INTEGER"),
-                    ]
+                    self._tables[oids.PETH_PSE_PORT_TABLE] = whole_poe_table(
+                        [
+                            SnmpRow(
+                                f"{oids.PETH_PSE_PORT_TABLE}.3.1.{port}", 2, "INTEGER"
+                            ),
+                            SnmpRow(
+                                f"{oids.PETH_PSE_PORT_TABLE}.6.1.{port}", 1, "INTEGER"
+                            ),
+                        ]
+                    )
                     self._tables[oids.IF_OPER_STATUS] = [
                         SnmpRow(f"{oids.IF_OPER_STATUS}.{port}", 2, "INTEGER")
                     ]
@@ -720,10 +738,12 @@ def _incrementing_clock(start: float = 0.0, step: float = 100.0):
 
 def _poe_full_tables(port=5):
     return {
-        oids.PETH_PSE_PORT_TABLE: [
-            SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.3.1.{port}", 1, "INTEGER"),
-            SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.6.1.{port}", 3, "INTEGER"),
-        ],
+        oids.PETH_PSE_PORT_TABLE: whole_poe_table(
+            [
+                SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.3.1.{port}", 1, "INTEGER"),
+                SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.6.1.{port}", 3, "INTEGER"),
+            ]
+        ),
         oids.IF_ADMIN_STATUS: [SnmpRow(f"{oids.IF_ADMIN_STATUS}.{port}", 1, "INTEGER")],
         oids.IF_OPER_STATUS: [SnmpRow(f"{oids.IF_OPER_STATUS}.{port}", 1, "INTEGER")],
         oids.IF_HIGH_SPEED: [SnmpRow(f"{oids.IF_HIGH_SPEED}.{port}", 1000, "Gauge32")],
@@ -748,10 +768,12 @@ def test_cycle_poe_off_then_on_terminates_fast():
 
 def test_clear_poe_fault_recovers_detect():
     tables = _poe_full_tables()
-    tables[oids.PETH_PSE_PORT_TABLE] = [
-        SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.3.1.5", 1, "INTEGER"),
-        SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.6.1.5", 4, "INTEGER"),  # FAULT
-    ]
+    tables[oids.PETH_PSE_PORT_TABLE] = whole_poe_table(
+        [
+            SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.3.1.5", 1, "INTEGER"),
+            SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.6.1.5", 4, "INTEGER"),  # FAULT
+        ]
+    )
     client = CoherentPoeClient(tables)
     w = SnmpWriter(client, get_model("gsm7252ps"))
     calls: list[float] = []
@@ -761,7 +783,7 @@ def test_clear_poe_fault_recovers_detect():
         timeouts=PoeCycleTimeouts(on_timeout=1, poll_interval=0),
         sleep=calls.append,
     )
-    detect = next(p.detect for p in w._reader.get_poe() if p.port == 5)
+    detect = next(p.detect for p in w._reader.get_poe_state() if p.port == 5)
     assert detect is not PoEDetect.FAULT
     prefix = f"{oids.PETH_PSE_PORT_TABLE}.3.1."
     admin_sets = [s.value for s in client.sets if s.oid.startswith(prefix)]
@@ -845,10 +867,12 @@ def test_cycle_poe_succeeds_on_a_port_with_nothing_attached():
     tables = _poe_full_tables()
     # admin on (3.1.5=1), detect SEARCHING (6.1.5=2), link down: the live shape
     # of an idle PoE port.
-    tables[oids.PETH_PSE_PORT_TABLE] = [
-        SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.3.1.5", 1, "INTEGER"),
-        SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.6.1.5", 2, "INTEGER"),
-    ]
+    tables[oids.PETH_PSE_PORT_TABLE] = whole_poe_table(
+        [
+            SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.3.1.5", 1, "INTEGER"),
+            SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.6.1.5", 2, "INTEGER"),
+        ]
+    )
     tables[oids.IF_OPER_STATUS] = [SnmpRow(f"{oids.IF_OPER_STATUS}.5", 2, "INTEGER")]
     client = IdlePoeClient(tables)
     w = SnmpWriter(client, get_model("gsm7252ps"))
@@ -873,10 +897,12 @@ def test_clear_poe_fault_never_recovers_raises_timeout_and_terminates():
     never resumes delivering/searching -- detect never leaves 'FAULT', so
     phase 2 must raise a typed timeout, not hang."""
     tables = _poe_full_tables()
-    tables[oids.PETH_PSE_PORT_TABLE] = [
-        SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.3.1.5", 1, "INTEGER"),
-        SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.6.1.5", 4, "INTEGER"),  # stuck FAULT
-    ]
+    tables[oids.PETH_PSE_PORT_TABLE] = whole_poe_table(
+        [
+            SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.3.1.5", 1, "INTEGER"),
+            SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.6.1.5", 4, "INTEGER"),  # stuck FAULT
+        ]
+    )
     client = StuckOffPoeClient(tables)
     w = SnmpWriter(client, get_model("gsm7252ps"))
     with pytest.raises(WriteVerificationError, match="still in FAULT"):
@@ -912,10 +938,12 @@ def test_async_cycle_poe_off_then_on_terminates_fast():
 
 def test_async_clear_poe_fault_recovers_detect():
     tables = _poe_full_tables()
-    tables[oids.PETH_PSE_PORT_TABLE] = [
-        SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.3.1.5", 1, "INTEGER"),
-        SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.6.1.5", 4, "INTEGER"),  # FAULT
-    ]
+    tables[oids.PETH_PSE_PORT_TABLE] = whole_poe_table(
+        [
+            SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.3.1.5", 1, "INTEGER"),
+            SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.6.1.5", 4, "INTEGER"),  # FAULT
+        ]
+    )
     client = AsyncCoherentPoeClient(tables)
     w = AsyncSnmpWriter(client, get_model("gsm7252ps"))
 
@@ -930,7 +958,9 @@ def test_async_clear_poe_fault_recovers_detect():
             sleep=_sleep,
         )
     )
-    detect = next(p.detect for p in asyncio.run(w._reader.get_poe()) if p.port == 5)
+    detect = next(
+        p.detect for p in asyncio.run(w._reader.get_poe_state()) if p.port == 5
+    )
     assert detect is not PoEDetect.FAULT
     prefix = f"{oids.PETH_PSE_PORT_TABLE}.3.1."
     admin_sets = [s.value for s in client.sets if s.oid.startswith(prefix)]
@@ -996,10 +1026,12 @@ def test_async_clear_poe_fault_never_recovers_raises_timeout_and_terminates():
     detect never leaves 'FAULT'. Must raise typed error and terminate
     deterministically."""
     tables = _poe_full_tables()
-    tables[oids.PETH_PSE_PORT_TABLE] = [
-        SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.3.1.5", 1, "INTEGER"),
-        SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.6.1.5", 4, "INTEGER"),  # stuck FAULT
-    ]
+    tables[oids.PETH_PSE_PORT_TABLE] = whole_poe_table(
+        [
+            SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.3.1.5", 1, "INTEGER"),
+            SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.6.1.5", 4, "INTEGER"),  # stuck FAULT
+        ]
+    )
     client = AsyncStuckOffPoeClient(tables)
     w = AsyncSnmpWriter(client, get_model("gsm7252ps"))
 

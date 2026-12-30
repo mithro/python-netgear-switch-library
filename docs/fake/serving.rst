@@ -19,7 +19,10 @@ until interrupted, stopping every switch cleanly.
    [m4300-24x] host=127.0.0.1
        SNMP udp/46382
        HTTP tcp/41507
+       SSH  tcp/38211
+       TELNET tcp/45903
        community='public' http_password='password'
+       cli_username='admin' cli_password='password'
    [gs110emx] host=127.0.0.1
        NSDP udp/54443
        HTTP tcp/40875
@@ -53,13 +56,24 @@ Options
      - SNMP community the mock accepts, default ``public``.
    * - ``--http-password STR``
      - Web-UI password the mock accepts, default ``password``.
+   * - ``--cli-username STR`` / ``--cli-password STR``
+     - SSH and telnet login the mock accepts. Defaults: ``admin``, and the
+       web-UI password, because a switch has one admin account for both.
    * - ``--port N`` / ``--http-port N``
      - Pin the UDP (SNMP or NSDP) and TCP (HTTP) ports instead of using
        ephemeral ones.
+   * - ``--ssh-port N`` / ``--telnet-port N``
+     - Pin the TCP ports of the command line.
+   * - ``--ssh`` / ``--no-ssh``
+     - Require or leave out the SSH listener. It needs :pypi:`paramiko`, from the
+       ``[ssh]`` or ``[testing]`` extra. By default a model that has SSH serves it
+       if paramiko is installed; otherwise a warning is logged and the rest of the
+       model is served. With ``--ssh`` or ``--ssh-port``, a model that has SSH is
+       then reported as not servable.
 
 .. note::
 
-   A pinned port is a single listener, so ``--port``/``--http-port`` are only
+   A pinned port is a single listener, so the four port options are only
    accepted when serving exactly one model. When serving several, leave them
    unset and read the printed ports.
 
@@ -138,11 +152,35 @@ model's flow will not work against another, exactly as with real switches.
 The FASTPATH CLI
 ~~~~~~~~~~~~~~~~
 
-The CLI face is deliberately **in-process**: it implements the ``CliSession``
-protocol rather than binding an SSH or telnet listener, so there is no key
-exchange or terminal emulation to fight. Reach it through
-:py:obj:`~netgear_switch.virtual.server.VirtualSwitch.cli_session`, not over a socket; ``ngsw serve`` therefore does
-not expose it. See :doc:`testing`.
+A model with SSH or telnet in its registry entry listens for it, so any client
+can log in: the GSM7252PS and the M4300s have both, the S3300 telnet only.
+
+.. code-block:: sh
+
+   ngsw serve --model m4300-16x --ssh-port 10022 --telnet-port 10023 &
+   ssh -p 10022 -o HostKeyAlgorithms=+ssh-rsa admin@127.0.0.1
+   telnet 127.0.0.1 10023
+
+A session, with the empty lines left out:
+
+.. code-block:: text
+
+   (manage-sw-netgear-m4300-16x-poe-s2) >enable
+   (manage-sw-netgear-m4300-16x-poe-s2) #configure
+   (manage-sw-netgear-m4300-16x-poe-s2) (Config)#hostname renamed
+
+A session starts unprivileged and refuses configuration until ``enable``. Several
+clients can be logged in at once, each in its own mode, and all of them see each
+other's changes. The mock shows what is typed over SSH and understands a backspace,
+but has no history, completion or ``?`` help. The SSH host key is new at every start, so tell the client not to
+remember it.
+
+The GSM7252PS mock offers only ``diffie-hellman-group14-sha1`` and ``ssh-rsa``,
+like the switch. OpenSSH needs
+``-o KexAlgorithms=+diffie-hellman-group14-sha1 -o HostKeyAlgorithms=+ssh-rsa``.
+
+:doc:`internals` lists which parts of the dialogue come from recordings and which
+do not.
 
 This library against a mock
 ---------------------------

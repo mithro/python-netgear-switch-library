@@ -40,6 +40,10 @@ HTTP 200 even when they REFUSE the write, reporting it in a hidden
 ``err_flag``/``err_msg`` pair, so the apply response is checked for that before
 verification (see ``_raise_on_fastpath_err_flag``) and the switch's own message
 is what the caller gets.
+
+VLAN create and delete on those models use a different page, whose request is
+established only for gsm7252ps, and was run on a real one on 2026-12-30 (see
+``HttpWriter._xui_create_vlan`` for what that run did not cover).
 """
 
 from __future__ import annotations
@@ -48,7 +52,7 @@ import asyncio
 import re
 import time
 from types import MappingProxyType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 from xml.sax.saxutils import escape as _xml_escape
 
 from .errors import (
@@ -67,6 +71,7 @@ from .http_read import (
     _parse_vlan_ids,
     _require_csrf_hash,
     fastpath_membership_paths,
+    vlan_select,
 )
 from .models import IpMode, VlanMode, poe_cycle_complete
 from .protocols.http import forms, goahead, parse
@@ -285,6 +290,30 @@ def _check_goahead_upload_response(text: str) -> None:
         )
 
 
+#: What is still missing before HTTP ``create_vlan``/``delete_vlan`` can be
+#: written for a FASTPATH model. This is a MISSING IMPLEMENTATION, not a device
+#: limit: the web UI has a VLAN Configuration page. gsm7252ps is absent because
+#: its request is established (``HttpModelSpec.vlan_rows_path``).
+#:
+#: gsm7228ps: its scripts are captured and DIFFER from gsm7252ps's. ADD disables
+#: nothing, so the page's own values decide what is sent, and DELETE fills in a
+#: "Last VLAN To Delete" field. The served page is not captured.
+#: M4300: the -24X's scripts are captured, but its pages carry their own cell
+#: metadata, so the page itself is needed.
+#: ``tests/fixtures/http/fastpath_vlan_scripts.json`` lists the scripts by host
+#: and SHA-256; the scripts themselves are NETGEAR's and are not included.
+FASTPATH_VLAN_WRITE_MISSING: Mapping[str, str] = MappingProxyType(
+    {
+        "gsm7228ps": "the served HTML of /vlanConfiguration.html",
+        "m4300-24x": "the served HTML of its VLAN Configuration page",
+        "m4300-16x": (
+            "the served HTML of its VLAN Configuration page, and its "
+            "NetGearAppJS.js and NetGearGlobalJS.js"
+        ),
+    }
+)
+
+
 def csrf_write_refusal(spec: HttpModelSpec, model_key: str, op: str) -> str | None:
     """Why no HTTP VLAN writer can serve ``op`` here, or ``None``.
 
@@ -294,6 +323,13 @@ def csrf_write_refusal(spec: HttpModelSpec, model_key: str, op: str) -> str | No
 
     if spec.vlan_rows_path is not None or dialect_has_csrf_hash(spec.html_dialect):
         return None
+    missing = FASTPATH_VLAN_WRITE_MISSING.get(model_key)
+    if missing is not None:
+        return (
+            f"model {model_key!r}: HTTP {op} is not implemented. The switch's "
+            "web UI offers it, but no capture establishes the request it sends; "
+            f"still needed: {missing}"
+        )
     return (
         f"model {model_key!r} web UI carries no CSRF 'hash' token, which "
         f"the HTTP {op} writer requires"
@@ -328,6 +364,15 @@ def _require_csrf_dialect(spec: HttpModelSpec, model_key: str, op: str) -> None:
     reason = csrf_write_refusal(spec, model_key, op)
     if reason is not None:
         raise UnsupportedCapabilityError(reason)
+
+
+def _reboot_outcome_unknown(path: str, reply: str) -> HttpUnexpectedPageError:
+    """The error for any reply to a reboot: see ``HttpWriter.reboot``."""
+    return HttpUnexpectedPageError(
+        f"POST {path} was sent, outcome unknown: no reply to a reboot was ever "
+        f"captured from this model to compare with. The switch answered: "
+        f"{reply[:300]!r}"
+    )
 
 
 def _csrf(html: str) -> str:
@@ -749,6 +794,106 @@ def _poe_reset_button(page: XuiListPage, model_key: str) -> str:
     return "v_2_1_3"
 
 
+# The VLAN Configuration page's own limits, from its validation messages:
+# "The valid range is 1 to 4093" and "Name string may include alphabetic,
+# numeric, dash, blank-space or underscore characters only. Size of the name
+# string must be less than or equal to 32 characters."
+_XUI_VLAN_MAX = 4093
+_XUI_VLAN_NAME_RE = re.compile(r"[A-Za-z0-9 _-]{0,32}")
+
+
+class _XuiVlanState(NamedTuple):
+    """Everything a VLAN Configuration page shows that a write could change."""
+
+    #: ``{VLAN id: (name, type)}``
+    vlans: dict[str, tuple[str | None, str | None]]
+    #: The internal VLAN allocation settings, which every write sends back.
+    settings: dict[str, str | None]
+
+
+def _xui_vlan_state(page: XuiListPage) -> _XuiVlanState:
+    vlans: dict[str, tuple[str | None, str | None]] = {}
+    for row in page.rows:
+        vid = row.field("v_2_1_1")
+        if vid is None or vid in vlans:
+            raise HttpUnexpectedPageError(
+                f"{page.action}: row {row.prefix!r} shows VLAN id {vid!r}, which is "
+                "missing or shown twice"
+            )
+        vlans[vid] = (row.field("v_2_1_2"), row.field("v_2_1_3"))
+    return _XuiVlanState(
+        vlans, {name: page.nav.get(name) for name in forms.XUI_VLAN_PAGE_SETTINGS}
+    )
+
+
+def _xui_vlan_add_body(page: XuiListPage, vlan: int, name: str) -> dict[str, str]:
+    """The ADD body, after the checks the web page makes before submitting."""
+    if not 1 <= vlan <= _XUI_VLAN_MAX:
+        raise ValueError(f"VLAN {vlan} is out of range: 1 to {_XUI_VLAN_MAX}")
+    if _XUI_VLAN_NAME_RE.fullmatch(name) is None:
+        raise ValueError(
+            f"VLAN name {name!r}: this web UI takes up to 32 letters, digits, "
+            "dashes, spaces and underscores"
+        )
+    if str(vlan) in _xui_vlan_state(page).vlans:
+        raise HttpUnexpectedPageError(f"VLAN {vlan} already exists")
+    try:
+        return forms.xui_vlan_add_form(page, vlan=vlan, name=name)
+    except KeyError as exc:
+        raise HttpUnexpectedPageError(str(exc.args[0])) from exc
+
+
+def _xui_vlan_delete_body(page: XuiListPage, vlan: int) -> dict[str, str]:
+    row = page.row_for("v_2_1_1", str(vlan))
+    if row is None:
+        raise HttpUnexpectedPageError(f"VLAN {vlan} not present to delete")
+    kind = row.field("v_2_1_3")
+    if kind != "Static":
+        raise UnsupportedCapabilityError(
+            f"VLAN {vlan} has type {kind!r}; only the request that deletes a "
+            "'Static' VLAN is established for this web UI"
+        )
+    try:
+        return forms.xui_vlan_delete_form(page, row)
+    except KeyError as exc:
+        raise HttpUnexpectedPageError(str(exc.args[0])) from exc
+
+
+def _verify_xui_vlans(
+    before: _XuiVlanState,
+    after: _XuiVlanState,
+    expected: _XuiVlanState,
+    what: str,
+    answer: str,
+) -> None:
+    """Raise unless the whole page reads back exactly as ``expected``.
+
+    Every VLAN's id, name and type, and the page's settings, not just the one
+    VLAN: this page can also erase all of them, and every write sends the settings
+    back, so a write that changed anything else must not pass. ``answer`` is the
+    reply to the write, quoted when it was not one of this UI's pages.
+    """
+    if after != expected:
+        odd = "" if "err_flag" in answer else f"; it answered {answer[:80]!r}"
+        raise WriteVerificationError(
+            f"{what}: the VLAN table did not read back as expected{odd}",
+            before=before,
+            after=after,
+        )
+
+
+def _xui_vlans_unread(
+    before: _XuiVlanState, what: str, exc: HttpError
+) -> WriteVerificationError:
+    """The error for a VLAN write that WAS sent, but could not be read back."""
+    return WriteVerificationError(
+        f"{what} was sent, but the VLAN table could not be read back, so whether "
+        f"it took effect is unknown: {exc}",
+        before=before,
+        after=None,
+    )
+
+
 def _require_membership_is_for(spec: HttpModelSpec, html: str, vlan: int) -> None:
     """The reader's wrong-VLAN check, and a page naming no VLAN is refused too.
 
@@ -933,7 +1078,7 @@ class HttpWriter:
 
     def _poe_status(self, port: int) -> PoEStatus | None:
         path = _require_path(self.model.key, self._spec.poe_status_path, "PoE status")
-        rows = _parse_poe(self._spec, self.session.get_page(path))
+        rows = _parse_poe(self.model, self._spec, self.session.get_page(path))
         return next((r for r in rows if r.port == port), None)
 
     def _goahead_poe_admin(self, port: int, on: bool) -> None:
@@ -1411,9 +1556,9 @@ class HttpWriter:
         html = self.session.get_page(path)
         shown = parse.parse_gs110emx_shown_vlan(html)
         if shown != vlan:
-            html = self.session.post_form(
-                path, _membership_form(self._spec, vlan, shown=shown)
-            )
+            form = _membership_form(self._spec, vlan, shown=shown)
+            with vlan_select(self._spec, path):
+                html = self.session.post_form(path, form)
         # An empty reply is named by the parser; a wrong VLAN is caught here.
         parse.parse_hidden_mem(html, page=_membership_page_name(path))
         _check_membership_is_for(self._spec, html, vlan)
@@ -1454,7 +1599,12 @@ class HttpWriter:
             ),
         )
         _raise_on_fastpath_err_flag(applied, f"VLAN {vlan} port {port} -> {mode.value}")
-        after = self._read_fastpath_membership(vlan, get_path, post_path)
+        try:
+            after = self._read_fastpath_membership(vlan, get_path, post_path)
+        except HttpError as exc:
+            raise _sent_but_unverified(
+                vlan, port, mode, before.configured.get(port), exc
+            ) from exc
         if after.configured.get(port) is not mode:
             raise WriteVerificationError(
                 f"VLAN {vlan} port {port} did not read back as {mode.value} on "
@@ -1471,9 +1621,68 @@ class HttpWriter:
         if page.vlan_id == vlan:
             return page
         body = forms.fastpath_membership_form(page, vlan=vlan)
-        shown = parse.parse_fastpath_membership(self.session.post_form(post_path, body))
+        with vlan_select(self._spec, post_path):
+            html = self.session.post_form(post_path, body)
+        shown = parse.parse_fastpath_membership(html)
         _require_fastpath_membership_for(shown, vlan, post_path)
         return shown
+
+    def _xui_vlan_page(self, path: str) -> XuiListPage:
+        return parse.parse_xui_list_page(self.session.get_page(path), page=path)
+
+    def _xui_create_vlan(self, path: str, vlan: int, name: str) -> None:
+        """Create a VLAN with the VLAN Configuration page's ADD button.
+
+        LIVE-VERIFIED 2026-12-30 on gsm7252ps 10.1.5.23, firmware 10.0.0.53:
+        VLAN 4001 was created and then deleted, once by each writer. SNMP showed
+        no change to any other VLAN, to the PVIDs, or to the ports' admin state,
+        descriptions and PoE admin state; nothing else was compared. The new VLAN is
+        ``Static`` and has no member port, and it must read back as ``Static`` here.
+
+        Not measured: how the switch reports a refusal, and a blank name. That is
+        sent blank, and must read back blank or this raises.
+        """
+        page = self._xui_vlan_page(path)
+        before = _xui_vlan_state(page)
+        what = f"create VLAN {vlan}"
+        applied = self.session.post_form(
+            page.action, _xui_vlan_add_body(page, vlan, name)
+        )
+        _raise_on_fastpath_err_flag(applied, what)
+        try:
+            after = _xui_vlan_state(self._xui_vlan_page(path))
+        except HttpError as exc:
+            raise _xui_vlans_unread(before, what, exc) from exc
+        created = {str(vlan): (name, "Static")}
+        expected = before._replace(vlans=before.vlans | created)
+        _verify_xui_vlans(before, after, expected, what, applied)
+
+    def _xui_delete_vlan(self, path: str, vlan: int) -> None:
+        """Delete a VLAN with the VLAN Configuration page's DELETE button.
+
+        LIVE-VERIFIED with the create; see ``_xui_create_vlan``. That VLAN had no
+        member ports; deleting one that has some is not measured. Only ``Static``
+        VLANs: the request differs for the other types.
+
+        NOT ATOMIC. The request names a row of the table by index, and also
+        carries the VLAN id. If someone else adds or deletes a VLAN between the
+        read and the write, the index may point at another VLAN, and which of the
+        two the firmware obeys is unknown. The read comes immediately before the
+        write, which shortens that window but cannot close it. The read-back
+        raises if another VLAN went instead; it cannot bring that VLAN back.
+        """
+        page = self._xui_vlan_page(path)
+        before = _xui_vlan_state(page)
+        what = f"delete VLAN {vlan}"
+        applied = self.session.post_form(page.action, _xui_vlan_delete_body(page, vlan))
+        _raise_on_fastpath_err_flag(applied, what)
+        try:
+            after = _xui_vlan_state(self._xui_vlan_page(path))
+        except HttpError as exc:
+            raise _xui_vlans_unread(before, what, exc) from exc
+        rest = {vid: cells for vid, cells in before.vlans.items() if vid != str(vlan)}
+        expected = before._replace(vlans=rest)
+        _verify_xui_vlans(before, after, expected, what, applied)
 
     def _read_plus_membership(self, path: str, vlan: int) -> str:
         """``vlan``'s 8021qMembe.cgi page, or raise: never another VLAN's.
@@ -1491,7 +1700,8 @@ class HttpWriter:
             shown = parse.parse_selected_vlan(html)
         if shown != vlan:
             form = _membership_form(self._spec, vlan, csrf)
-            html = self.session.post_form(path, form)
+            with vlan_select(self._spec, path):
+                html = self.session.post_form(path, form)
         _require_membership_is_for(self._spec, html, vlan)
         return html
 
@@ -1505,6 +1715,10 @@ class HttpWriter:
         if _is_xml_api_dialect(self._spec):
             del force
             self._goahead_create_vlan(vlan, name)
+            return
+        if self._spec.vlan_rows_path is not None:
+            del force  # an empty VLAN disturbs no port
+            self._xui_create_vlan(self._spec.vlan_rows_path, vlan, name)
             return
         _require_csrf_dialect(self._spec, self.model.key, "create_vlan")
         del name, force  # web UI 8021qCf.cgi has no VLAN-name field (GROUNDED).
@@ -1528,6 +1742,10 @@ class HttpWriter:
             del force  # membership disruptiveness is guarded per-member elsewhere
             self._goahead_delete_vlan(vlan)
             return
+        if self._spec.vlan_rows_path is not None:
+            del force  # the facade guards protected member ports
+            self._xui_delete_vlan(self._spec.vlan_rows_path, vlan)
+            return
         _require_csrf_dialect(self._spec, self.model.key, "delete_vlan")
         del force  # VLAN delete disruptiveness is guarded per-member elsewhere.
         path = _require_path(self.model.key, self._spec.vlan_config_path, "VLAN config")
@@ -1548,6 +1766,14 @@ class HttpWriter:
             )
 
     def reboot(self, *, force: bool = False) -> None:
+        """Ask the web UI to reboot the switch. ALWAYS raises, once it was sent.
+
+        No model's reply to this POST was ever captured, so there is no page that
+        shows the reboot was accepted, and none is guessed at. The error says "was
+        sent, outcome unknown" and quotes the reply, or names the transport error
+        if the connection dropped (as a reboot itself may cause). The POST is never
+        sent twice. Once a reply is captured, return on that page.
+        """
         # Capability check BEFORE the force gate: a model with no reboot endpoint
         # must raise the (accurate) UnsupportedCapabilityError, not ProtectedPortError.
         reboot_path = _require_path(
@@ -1559,7 +1785,10 @@ class HttpWriter:
         page = self.session.get_page(
             _require_path(self.model.key, landing, "web reboot")
         )
-        self.session.post_form(reboot_path, forms.reboot_form(csrf_hash=_csrf(page)))
+        reply = self.session.post_form(
+            reboot_path, forms.reboot_form(csrf_hash=_csrf(page))
+        )
+        raise _reboot_outcome_unknown(reboot_path, reply)
 
     def set_port_enabled(
         self, port: int, enabled: bool, *, force: bool = False
@@ -1757,7 +1986,7 @@ class HttpWriter:
         # is an XE grid, not a Plus ``portID``-row CGI, so hard-coding
         # parse_poe_status here made verify-after-write raise
         # HttpUnexpectedPageError on every managed model.
-        rows = _parse_poe(self._spec, self.session.get_page(path))
+        rows = _parse_poe(self.model, self._spec, self.session.get_page(path))
         for r in rows:
             if r.port == port:
                 return r.admin_enabled
@@ -2106,7 +2335,7 @@ class AsyncHttpWriter:
 
     async def _poe_admin(self, port: int) -> bool:
         path = _require_path(self.model.key, self._spec.poe_status_path, "PoE status")
-        rows = _parse_poe(self._spec, await self.session.get_page(path))
+        rows = _parse_poe(self.model, self._spec, await self.session.get_page(path))
         for r in rows:
             if r.port == port:
                 return r.admin_enabled
@@ -2125,7 +2354,7 @@ class AsyncHttpWriter:
 
     async def _poe_status(self, port: int) -> PoEStatus | None:
         path = _require_path(self.model.key, self._spec.poe_status_path, "PoE status")
-        rows = _parse_poe(self._spec, await self.session.get_page(path))
+        rows = _parse_poe(self.model, self._spec, await self.session.get_page(path))
         return next((r for r in rows if r.port == port), None)
 
     async def _goahead_poe_admin(self, port: int, on: bool) -> None:
@@ -2563,9 +2792,9 @@ class AsyncHttpWriter:
         html = await self.session.get_page(path)
         shown = parse.parse_gs110emx_shown_vlan(html)
         if shown != vlan:
-            html = await self.session.post_form(
-                path, _membership_form(self._spec, vlan, shown=shown)
-            )
+            form = _membership_form(self._spec, vlan, shown=shown)
+            with vlan_select(self._spec, path):
+                html = await self.session.post_form(path, form)
         # An empty reply is named by the parser; a wrong VLAN is caught here.
         parse.parse_hidden_mem(html, page=_membership_page_name(path))
         _check_membership_is_for(self._spec, html, vlan)
@@ -2586,7 +2815,12 @@ class AsyncHttpWriter:
             ),
         )
         _raise_on_fastpath_err_flag(applied, f"VLAN {vlan} port {port} -> {mode.value}")
-        after = await self._read_fastpath_membership(vlan, get_path, post_path)
+        try:
+            after = await self._read_fastpath_membership(vlan, get_path, post_path)
+        except HttpError as exc:
+            raise _sent_but_unverified(
+                vlan, port, mode, before.configured.get(port), exc
+            ) from exc
         if after.configured.get(port) is not mode:
             raise WriteVerificationError(
                 f"VLAN {vlan} port {port} did not read back as {mode.value} on "
@@ -2602,11 +2836,48 @@ class AsyncHttpWriter:
         if page.vlan_id == vlan:
             return page
         body = forms.fastpath_membership_form(page, vlan=vlan)
-        shown = parse.parse_fastpath_membership(
-            await self.session.post_form(post_path, body)
-        )
+        with vlan_select(self._spec, post_path):
+            html = await self.session.post_form(post_path, body)
+        shown = parse.parse_fastpath_membership(html)
         _require_fastpath_membership_for(shown, vlan, post_path)
         return shown
+
+    async def _xui_vlan_page(self, path: str) -> XuiListPage:
+        return parse.parse_xui_list_page(await self.session.get_page(path), page=path)
+
+    async def _xui_create_vlan(self, path: str, vlan: int, name: str) -> None:
+        """Async twin of ``HttpWriter._xui_create_vlan`` (see its docs)."""
+        page = await self._xui_vlan_page(path)
+        before = _xui_vlan_state(page)
+        what = f"create VLAN {vlan}"
+        applied = await self.session.post_form(
+            page.action, _xui_vlan_add_body(page, vlan, name)
+        )
+        _raise_on_fastpath_err_flag(applied, what)
+        try:
+            after = _xui_vlan_state(await self._xui_vlan_page(path))
+        except HttpError as exc:
+            raise _xui_vlans_unread(before, what, exc) from exc
+        created = {str(vlan): (name, "Static")}
+        expected = before._replace(vlans=before.vlans | created)
+        _verify_xui_vlans(before, after, expected, what, applied)
+
+    async def _xui_delete_vlan(self, path: str, vlan: int) -> None:
+        """Async twin of ``HttpWriter._xui_delete_vlan`` (see its docs)."""
+        page = await self._xui_vlan_page(path)
+        before = _xui_vlan_state(page)
+        what = f"delete VLAN {vlan}"
+        applied = await self.session.post_form(
+            page.action, _xui_vlan_delete_body(page, vlan)
+        )
+        _raise_on_fastpath_err_flag(applied, what)
+        try:
+            after = _xui_vlan_state(await self._xui_vlan_page(path))
+        except HttpError as exc:
+            raise _xui_vlans_unread(before, what, exc) from exc
+        rest = {vid: cells for vid, cells in before.vlans.items() if vid != str(vlan)}
+        expected = before._replace(vlans=rest)
+        _verify_xui_vlans(before, after, expected, what, applied)
 
     async def _read_plus_membership(self, path: str, vlan: int) -> str:
         """Async twin of ``HttpWriter._read_plus_membership``."""
@@ -2617,7 +2888,8 @@ class AsyncHttpWriter:
             shown = parse.parse_selected_vlan(html)
         if shown != vlan:
             form = _membership_form(self._spec, vlan, csrf)
-            html = await self.session.post_form(path, form)
+            with vlan_select(self._spec, path):
+                html = await self.session.post_form(path, form)
         _require_membership_is_for(self._spec, html, vlan)
         return html
 
@@ -2641,6 +2913,10 @@ class AsyncHttpWriter:
                     before=sorted(before),
                     after=sorted(after_ids),
                 )
+            return
+        if self._spec.vlan_rows_path is not None:
+            del force  # an empty VLAN disturbs no port
+            await self._xui_create_vlan(self._spec.vlan_rows_path, vlan, name)
             return
         _require_csrf_dialect(self._spec, self.model.key, "create_vlan")
         del name, force
@@ -2674,6 +2950,10 @@ class AsyncHttpWriter:
                     after=sorted(after_ids),
                 )
             return
+        if self._spec.vlan_rows_path is not None:
+            del force  # the facade guards protected member ports
+            await self._xui_delete_vlan(self._spec.vlan_rows_path, vlan)
+            return
         _require_csrf_dialect(self._spec, self.model.key, "delete_vlan")
         del force
         path = _require_path(self.model.key, self._spec.vlan_config_path, "VLAN config")
@@ -2704,9 +2984,10 @@ class AsyncHttpWriter:
         page = await self.session.get_page(
             _require_path(self.model.key, landing, "web reboot")
         )
-        await self.session.post_form(
+        reply = await self.session.post_form(
             reboot_path, forms.reboot_form(csrf_hash=_csrf(page))
         )
+        raise _reboot_outcome_unknown(reboot_path, reply)
 
     async def set_port_enabled(
         self, port: int, enabled: bool, *, force: bool = False

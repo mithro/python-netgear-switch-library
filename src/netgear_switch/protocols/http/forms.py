@@ -8,6 +8,7 @@ page's CSRF ``hash`` (scraped just before the POST by the writer).
 
 from __future__ import annotations
 
+import dataclasses
 from typing import TYPE_CHECKING
 
 from ...errors import HttpUnexpectedPageError
@@ -524,6 +525,168 @@ def xui_row_add_form(
     body["err_msg"] = ""
     body[button] = page.buttons[button]
     return body
+
+
+# --- VLAN Configuration page (gsm7252ps ``/vlanConfiguration.html``) ----------
+#
+# These are the forms the captured page sent when its buttons were pressed in a
+# browser with the switch's own scripts; ``tests/test_http_fastpath_vlan_evidence.py``
+# compares them with that record. A browser also repeats four fields, from the
+# visible control beside each hidden input, and adds the click position. Neither
+# is sent here, and 10.1.5.23 (firmware 10.0.0.53) accepted both forms without.
+_VLAN_ID = "2_1_1"
+_VLAN_NAME = "2_1_2"
+_VLAN_TYPE = "2_1_3"
+_VLAN_STATUS = "2_1_4"
+# Disabled by the handler or by the button on every ADD and DELETE.
+_VLAN_NEVER_SENT = ("v_2_1_5", "v_2_1_6")
+_VLAN_ADD_BUTTON = "v_6_1_1"
+_VLAN_DELETE_BUTTON = "v_6_1_2"
+# Sent along with either button. While the reset control is off, the page's load
+# action (``xa_1_1_1``, "Disable") enables this APPLY input, and nothing disables
+# it again before a submit.
+_VLAN_APPLY_BUTTON = "v_6_1_4"
+_VLAN_BUTTON_LABELS = {
+    _VLAN_ADD_BUTTON: "ADD",
+    _VLAN_DELETE_BUTTON: "DELETE",
+    _VLAN_APPLY_BUTTON: "APPLY",
+}
+#: The page's "Reset Configuration" control. Enabled, it erases every VLAN on the
+#: switch. ADD and DELETE disable its section, so no request built here may
+#: contain it.
+XUI_VLAN_RESET_FIELD = "v_1_1_1"
+# The internal VLAN allocation settings. A browser sends them back unchanged.
+XUI_VLAN_PAGE_SETTINGS = ("v_4_1_1", "v_4_2_1")
+# What every form of this page carries, whichever button is pressed.
+_VLAN_COMMON_FIELDS = {
+    *XUI_VLAN_PAGE_SETTINGS,
+    _VLAN_APPLY_BUTTON,
+    "submit_flag",
+    "submit_target",
+    "err_flag",
+    "err_msg",
+    "clazz_information",
+}
+
+
+def _checked_vlan_form(
+    page: XuiListPage, body: dict[str, str], fields: Collection[str]
+) -> dict[str, str]:
+    """``body``, if it holds exactly ``fields`` and the common ones, or raise.
+
+    The last step of both builders, so that whatever a malformed page put in a
+    row or a block, no other field can be sent: above all not the reset control,
+    and no cell of a row that was not selected.
+    """
+    expected = {*_VLAN_COMMON_FIELDS, *page.tokens, *fields}
+    if set(body) != expected or XUI_VLAN_RESET_FIELD in body:
+        raise KeyError(
+            f"page {page.action!r}: refusing to send a VLAN write with unexpected "
+            f"fields {sorted(set(body) - expected)} and without "
+            f"{sorted(expected - set(body))}"
+        )
+    return body
+
+
+def _vlan_page_without_reset(page: XuiListPage) -> XuiListPage:
+    """``page`` with the reset control removed from the fields to echo.
+
+    Also refuses a page whose buttons are not the ones captured: a label is what
+    names the action, so a different one could ask for a different write.
+
+    An allowlist, not a filter: a page-level field the capture does not show
+    could be another switch-wide action, so it raises instead of riding along.
+    """
+    if set(page.nav) != {XUI_VLAN_RESET_FIELD, *XUI_VLAN_PAGE_SETTINGS}:
+        raise KeyError(
+            f"page {page.action!r} renders page-level fields {sorted(page.nav)}, "
+            "not the ones captured; refusing to build a VLAN write from it"
+        )
+    labels = {name: page.buttons.get(name) for name in _VLAN_BUTTON_LABELS}
+    if labels != _VLAN_BUTTON_LABELS:
+        raise KeyError(
+            f"page {page.action!r} labels its buttons {labels}, not "
+            f"{_VLAN_BUTTON_LABELS}; refusing to build a VLAN write from it"
+        )
+    return dataclasses.replace(
+        page, nav={name: page.nav[name] for name in XUI_VLAN_PAGE_SETTINGS}
+    )
+
+
+def xui_vlan_add_form(page: XuiListPage, *, vlan: int, name: str) -> dict[str, str]:
+    """The POST body of the ADD button on the VLAN Configuration page.
+
+    A new VLAN goes in the page's template row. The page's submit code drops a
+    template cell that is blank unless the cell is marked ``evalBlank``: the
+    name is, the VLAN Type is not, so the type is never sent. The row status
+    stays at the ``"Add"`` the page renders. APPLY is not a create: with no row
+    selected its handler disables the name.
+    """
+    status = page.template.get(f"v_g_{_VLAN_STATUS}")
+    if status != "Add":
+        raise KeyError(
+            f"page {page.action!r}: the template row's status cell is {status!r}, "
+            "not 'Add'; refusing to build a VLAN create from it"
+        )
+    page = _vlan_page_without_reset(page)
+    body = dict(page.tokens)
+    body.update(page.nav)
+    body[f"v_g_{_VLAN_ID}"] = str(vlan)
+    body[f"v_g_{_VLAN_NAME}"] = name
+    body[f"v_g_{_VLAN_STATUS}"] = status
+    body.update(page.hidden)
+    body["submit_flag"] = XUI_OPERATION_SUBMIT
+    body["err_flag"] = "0"
+    body["err_msg"] = ""
+    for button in (_VLAN_ADD_BUTTON, _VLAN_APPLY_BUTTON):
+        body[button] = page.buttons[button]
+    return _checked_vlan_form(
+        page,
+        body,
+        {
+            f"v_g_{_VLAN_ID}",
+            f"v_g_{_VLAN_NAME}",
+            f"v_g_{_VLAN_STATUS}",
+            _VLAN_ADD_BUTTON,
+        },
+    )
+
+
+def xui_vlan_delete_form(page: XuiListPage, row: XuiRow) -> dict[str, str]:
+    """The POST body of the DELETE button with only ``row`` selected.
+
+    Valid for a row of type ``Static``. For any other type the page's handler
+    enables and disables different cells, which this does not reproduce. The id
+    cell is sent although it is marked ``noEdit``: that disables only the
+    template row's visible box, and stops the box being copied into the row.
+
+    The form names the row twice: by its index in the table (in every field name)
+    and by the VLAN id in its id cell. Which one the firmware obeys, should the
+    table have changed since the page was read, is unknown.
+    """
+    if row.checkbox is None:
+        raise KeyError(
+            f"page {page.action!r}: row {row.prefix!r} has no usable checkbox, so "
+            "it cannot be selected; refusing to send a DELETE that selects nothing"
+        )
+    body = xui_row_apply_form(
+        _vlan_page_without_reset(page),
+        row,
+        {f"v_{_VLAN_STATUS}": XUI_ROW_STATUS_DELETE},
+        button=_VLAN_DELETE_BUTTON,
+        omit=_VLAN_NEVER_SENT,
+    )
+    body[_VLAN_APPLY_BUTTON] = page.buttons[_VLAN_APPLY_BUTTON]
+    cells = (_VLAN_ID, _VLAN_NAME, _VLAN_TYPE, _VLAN_STATUS)
+    return _checked_vlan_form(
+        page,
+        body,
+        {
+            row.checkbox,
+            *(f"{row.prefix}v_{cell}" for cell in cells),
+            _VLAN_DELETE_BUTTON,
+        },
+    )
 
 
 def xui_row_delete_form(

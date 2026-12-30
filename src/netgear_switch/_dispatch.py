@@ -101,11 +101,18 @@ def build_sync_snmp_client(host: str, community: str | None) -> SnmpClient:
     return NetsnmpCliClient(host, _require_community(host, community))
 
 
-def build_async_snmp_client(host: str, community: str | None) -> AsyncSnmpClient:
-    """Default async SNMP client (pysnmp). Imported lazily."""
+def build_async_snmp_client(
+    host: str, community: str | None, *, timeout: float | None = None
+) -> AsyncSnmpClient:
+    """Default async SNMP client (pysnmp). Imported lazily.
+
+    ``timeout`` is ``SwitchModel.snmp_async_timeout``."""
     from .transport.aio.snmp_pysnmp import PysnmpClient
 
-    return PysnmpClient(host, _require_community(host, community))
+    checked = _require_community(host, community)
+    if timeout is None:
+        return PysnmpClient(host, checked)
+    return PysnmpClient(host, checked, timeout=timeout)
 
 
 def _require_write_community(host: str, community: str | None) -> str:
@@ -127,12 +134,17 @@ def build_sync_snmp_write_client(
 
 
 def build_async_snmp_write_client(
-    host: str, write_community: str | None
+    host: str, write_community: str | None, *, timeout: float | None = None
 ) -> AsyncSnmpWriteClient:
-    """Default async SNMP write client (pysnmp). Imported lazily."""
+    """Default async SNMP write client (pysnmp). Imported lazily.
+
+    ``timeout`` is ``SwitchModel.snmp_async_timeout``."""
     from .transport.aio.snmp_pysnmp import PysnmpClient
 
-    return PysnmpClient(host, _require_write_community(host, write_community))
+    checked = _require_write_community(host, write_community)
+    if timeout is None:
+        return PysnmpClient(host, checked)
+    return PysnmpClient(host, checked, timeout=timeout)
 
 
 def build_sync_nsdp_client(host: str, interface: str | None) -> NsdpWriteClient:

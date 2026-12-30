@@ -30,6 +30,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING
 
+from ..._poe_budget import budget_from_words
 from ...errors import CliCommandError
 from ...models import (
     DetectedModel,
@@ -37,6 +38,7 @@ from ...models import (
     LLDPNeighbor,
     MacEntry,
     MgmtIpConfig,
+    PoEClass,
     PoEDetect,
     PoEStatus,
     PortSpeed,
@@ -48,6 +50,7 @@ from ...models import (
     SyslogConfig,
     SyslogServer,
     VLANInfo,
+    poe_word,
     privileged_access,
     syslog_severity,
 )
@@ -55,6 +58,7 @@ from ...models import (
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping
 
+    from ...models import PoEBudget
     from ...registry import SwitchModel
 
 
@@ -565,6 +569,8 @@ def parse_lldp(text: str) -> list[LLDPNeighbor]:
 _POE_INTF_HDR = "Intf"
 _POE_OUTPUT_MW_HDR = "Power (mW)"  # the live draw, NOT "Max Power (mW)"
 _POE_STATUS_HDR = "Status"  # the PSE state, NOT "Fault Status"
+_POE_MAX_MW_HDR = "Max Power (mW)"
+_POE_CLASS_HDR = "Class"
 
 _POE_DETECT_TEXT: dict[str, PoEDetect] = {
     "delivering": PoEDetect.DELIVERING,
@@ -585,17 +591,31 @@ def parse_poe(text: str) -> list[PoEStatus]:
     other than "Disabled" is admin-enabled (a searching/delivering PSE port is
     administratively on). Documented inference, not a fabricated field.
 
+    ``max_power_mw`` and ``pd_class`` are the ``Max Power (mW)`` and ``Class``
+    columns. The table's ``High Power`` Yes/No column says whether the port
+    supports high power; it is not the configured mode (the gsm7252ps prints Yes
+    on ports whose web page says mode ``Disable``), so it is not reported as one.
+
     Columns are keyed by HEADER NAME, not a fixed index, because the M4300 image
     drops the ``Temperature`` column the gsm7252ps prints -- see ``header_columns``.
+    A table without one of the columns read here, or without a port, raises.
     """
     names = header_columns(text)
-    try:
-        intf_i = names.index(_POE_INTF_HDR)
-        mw_i = names.index(_POE_OUTPUT_MW_HDR)
-        status_i = names.index(_POE_STATUS_HDR)
-    except ValueError:
-        return []
-    last = max(intf_i, mw_i, status_i)
+    wanted = (
+        _POE_INTF_HDR,
+        _POE_OUTPUT_MW_HDR,
+        _POE_STATUS_HDR,
+        _POE_MAX_MW_HDR,
+        _POE_CLASS_HDR,
+    )
+    missing = [name for name in wanted if name not in names]
+    if missing:
+        found = names or f"no table in {text.strip()[:200]!r}"
+        raise CliCommandError(
+            f"show poe port info all: no column {missing}; found {found}"
+        )
+    intf_i, mw_i, status_i, max_i, class_i = map(names.index, wanted)
+    last = max(intf_i, mw_i, status_i, max_i, class_i)
     out: list[PoEStatus] = []
     for cells in iter_table_rows(text):
         if len(cells) <= last:
@@ -614,9 +634,64 @@ def parse_poe(text: str) -> list[PoEStatus]:
                 admin_enabled=detect is not PoEDetect.DISABLED,
                 detect=detect,
                 power_mw=_int(cells[mw_i]),
+                max_power_mw=_int(cells[max_i]),
+                pd_class=poe_word(PoEClass, cells[class_i]),
             )
         )
+    if not out:
+        raise CliCommandError("show poe port info all: the table has no port rows")
     return out
+
+
+def poe_port_units(text: str) -> set[int]:
+    """The units whose ports ``show poe port info all`` lists: ``1/0/7``, ``1/g7``."""
+    first = (cells[0].strip() for cells in iter_table_rows(text) if cells)
+    units = {int(c.partition("/")[0]) for c in first if _phys_port(c) is not None}
+    if not units:
+        raise CliCommandError("show poe port info all: the table has no port rows")
+    return units
+
+
+def parse_poe_budget(text: str) -> list[PoEBudget]:
+    """``show poe`` -> one budget per ``Unit``.
+
+    Both captures (gsm7252ps_show_poe.txt, gsm7228ps_show_poe.txt) are of a switch on
+    its own, with one unit. Each power is printed with its unit, and the GSM7252PS
+    mixes them: ``384 W`` in total, ``37700 mW`` consumed.
+
+    What a stack prints is not measured: one block a unit, or perhaps one unit only.
+    So the reader compares the units here with ``poe_port_units``.
+    """
+    units: list[tuple[str, dict[str, str]]] = []
+    for line in text.splitlines():
+        m = _LABEL_RE.match(line)
+        if m is None:
+            continue
+        label, value = m.group(1), m.group(2)
+        if label == "Unit":
+            if value in dict(units):
+                raise CliCommandError(f"show poe: unit {value} twice")
+            units.append((value, {}))
+            continue
+        if not units:
+            raise CliCommandError(f"show poe: {label!r} comes before any 'Unit'")
+        if label in units[-1][1]:
+            raise CliCommandError(f"show poe: {label!r} twice in unit {units[-1][0]}")
+        units[-1][1][label] = value
+    if not units:
+        raise CliCommandError(f"show poe: no 'Unit' in {text.strip()[:200]!r}")
+    return [
+        budget_from_words(
+            unit,
+            fields,
+            status="PSE Main Operational Status",
+            consumed="Total Power Consumed",
+            threshold="Usage Threshold",
+            where="show poe",
+            error=CliCommandError,
+        )
+        for unit, fields in units
+    ]
 
 
 # ---------------------------------------------------------------------------

@@ -37,6 +37,7 @@ _OP_TO_COMMAND = {
     "get_macs": "macs",
     "get_sensors": "sensors",
     "get_poe": "poe",
+    "get_poe_budget": "poe-budget",
     "get_mgmt_ip": "ip",
     "snapshot": "show",
     "identify": "identify",

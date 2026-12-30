@@ -160,11 +160,13 @@ def test_what_goes_on_the_wire(
     log = _record(monkeypatch)
     live.run("create_vlan", VLAN, "x", use_async=use_async)
     live.run("delete_vlan", VLAN, use_async=use_async)
-    token = live.face._token
+    # Each login gets a token of its own, and the async run logs in twice.
+    tokens = [form.pop("Gambit") for form in log if form]
+    assert len(tokens) == 2
+    assert all(tokens)
     assert log == [
         {},
         {
-            "Gambit": token,
             "status": "Enable",
             "ADD_VLANID": "4007",
             "selectedVLANs": "",
@@ -173,7 +175,6 @@ def test_what_goes_on_the_wire(
         {},
         {},
         {
-            "Gambit": token,
             "status": "Enable",
             "ADD_VLANID": "",
             "checkbox": "",

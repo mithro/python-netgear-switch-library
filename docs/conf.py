@@ -111,6 +111,8 @@ nitpick_ignore = [
     # intersphinx, so these only matter for an offline build.
     ("py:class", "enum.Enum"),
     ("py:class", "enum.IntEnum"),
+    # The private type variable in poe_word's signature; it has no page.
+    ("py:class", "netgear_switch.models._E"),
 ]
 
 # Napoleon splits a docstring "Returns:"/"Attributes:" type on its first comma,

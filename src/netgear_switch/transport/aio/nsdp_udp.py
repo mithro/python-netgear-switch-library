@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import ipaddress
 import socket
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING
@@ -22,35 +23,47 @@ from ...protocols.nsdp.client import (
     first_tlv_value,
     read_interface_mac,
 )
-from ...protocols.nsdp.protocol import NSDPPacket, Op, Tag
+from ...protocols.nsdp.match import ReplyMatcher, next_sequence
+from ...protocols.nsdp.protocol import NSDPPacket, Tag
 from ...protocols.nsdp.write import (
     build_read_request,
     build_write_request,
     build_write_request_v2,
 )
+from ..nsdp_turns import Turn, async_bind_port, async_take_turn
 
 if TYPE_CHECKING:
     from ...protocols.nsdp.protocol import TLVEntry
 
-Transceive = Callable[..., Awaitable[bytes]]
+Match = Callable[[bytes, str], "NSDPPacket | None"]
+Transceive = Callable[..., Awaitable[NSDPPacket]]
 
 _DUMMY_MAC = b"\x00\x00\x00\x00\x00\x01"
 _BROADCAST_MAC = b"\x00" * 6
 
 
-class _OneShotProtocol(asyncio.DatagramProtocol):
-    """Resolves a future with the first datagram (or an error) received."""
+class _ReplyProtocol(asyncio.DatagramProtocol):
+    """Resolves a future with the first datagram that ``match`` accepts."""
 
-    def __init__(self, future: asyncio.Future[bytes]) -> None:
+    def __init__(self, future: asyncio.Future[NSDPPacket], match: Match) -> None:
         self._future = future
+        self._match = match
+        self.closed = future.get_loop().create_future()
 
-    def datagram_received(self, data: bytes, _addr: object) -> None:
-        if not self._future.done():
-            self._future.set_result(data)
+    def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
+        if self._future.done():
+            return
+        reply = self._match(data, addr[0])
+        if reply is not None:
+            self._future.set_result(reply)
 
     def error_received(self, exc: Exception) -> None:
         if not self._future.done():
             self._future.set_exception(exc)
+
+    def connection_lost(self, _exc: Exception | None) -> None:
+        if not self.closed.done():
+            self.closed.set_result(None)
 
 
 async def _udp_transceive(
@@ -60,32 +73,36 @@ async def _udp_transceive(
     client_port: int,
     interface: str | None,
     timeout: float,
-) -> bytes:
+    match: Match,
+    turn: Turn,
+) -> NSDPPacket:
+    """Send ``payload`` and return the reply that ``match`` accepts.
+
+    Raises ``TimeoutError`` if none came within ``timeout`` of sending it."""
     loop = asyncio.get_running_loop()
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock = turn.open(lambda: socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
     try:
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         if interface is not None:
             # Bind the query to the switch's interface so it egresses that
-            # segment and its unicast reply is captured here (multi-homed host).
-            # This is what makes a unicast NSDP query reliable. SO_BINDTODEVICE
-            # needs CAP_NET_RAW/root, so it is BEST-EFFORT -- an unprivileged
-            # caller still attempts the query rather than crashing. Mirrors the
-            # sync UdpNsdpClient._exchange.
+            # segment and its unicast reply is captured here (multi-homed
+            # host). This is what makes a unicast NSDP query reliable.
+            # SO_BINDTODEVICE needs CAP_NET_RAW/root, so it is BEST-EFFORT --
+            # an unprivileged caller still attempts the query rather than
+            # crashing. Mirrors the sync UdpNsdpClient._exchange.
             with contextlib.suppress(OSError):
                 sock.setsockopt(
                     socket.SOL_SOCKET,
                     socket.SO_BINDTODEVICE,
                     interface.encode() + b"\0",
                 )
-        sock.bind(("", client_port))
-        future: asyncio.Future[bytes] = loop.create_future()
-        transport, _proto = await loop.create_datagram_endpoint(
-            lambda: _OneShotProtocol(future), sock=sock
+        await async_bind_port(sock, client_port)
+        future: asyncio.Future[NSDPPacket] = loop.create_future()
+        transport, proto = await loop.create_datagram_endpoint(
+            lambda: _ReplyProtocol(future, match), sock=sock
         )
     except BaseException:
         # setsockopt/bind (or the endpoint handoff itself) failed before
-        # create_datagram_endpoint took ownership of the socket on success —
+        # create_datagram_endpoint took ownership of the socket on success --
         # nothing else will ever close it, so close it here to avoid an fd
         # leak. Once the try above succeeds, only the transport (below) owns
         # the socket and closes it.
@@ -96,6 +113,9 @@ async def _udp_transceive(
         return await asyncio.wait_for(future, timeout)
     finally:
         transport.close()
+        # The socket closes in a later step of the loop. Wait for it, or the
+        # next turn finds the port bound and has to try again.
+        await proto.closed
 
 
 class AsyncUdpNsdpClient:
@@ -121,7 +141,6 @@ class AsyncUdpNsdpClient:
         # "auto" (detect via AUTH_V2_ENCPASS on first write), "v1", or "v2".
         self._auth_scheme = auth_scheme
         self._transceive = transceive
-        self._sequence = 0
         if client_mac is not None:
             self._client_mac = client_mac
         elif interface is not None:
@@ -129,34 +148,47 @@ class AsyncUdpNsdpClient:
         else:
             self._client_mac = _DUMMY_MAC
 
-    def _next_seq(self) -> int:
-        self._sequence = (self._sequence + 1) & 0xFFFF
-        return self._sequence
-
     async def _exchange(self, request: NSDPPacket) -> NSDPPacket:
+        # Resolved first: a reply is matched by address, and a slow name lookup
+        # should not hold the port.
+        address = await self._address()
+        turn = Turn(
+            f"an NSDP {request.op.name} to {self.host}",
+            port=self._client_port,
+            timeout=self._timeout,
+        )
+        async with async_take_turn(turn):
+            return await self._ask(request, address, turn)
+
+    async def _ask(self, request: NSDPPacket, address: str, turn: Turn) -> NSDPPacket:
+        match = ReplyMatcher(request, self.host, address)
         try:
-            data = await self._transceive(
+            return await self._transceive(
                 request.encode(),
-                (self.host, self._server_port),
+                (address, self._server_port),
                 client_port=self._client_port,
                 interface=self._interface,
                 timeout=self._timeout,
+                match=match,
+                turn=turn,
             )
         except TimeoutError as exc:
-            raise NsdpError(f"NSDP request to {self.host} timed out") from exc
-        try:
-            return NSDPPacket.decode(data)
-        except ValueError as exc:
-            raise NsdpError(f"malformed NSDP response from {self.host}: {exc}") from exc
+            raise match.timed_out() from exc
+
+    async def _address(self) -> str:
+        """The switch's IPv4 address: a reply is matched by it."""
+        with contextlib.suppress(ValueError):
+            return str(ipaddress.IPv4Address(self.host))
+        found = await asyncio.get_running_loop().getaddrinfo(
+            self.host, None, family=socket.AF_INET, type=socket.SOCK_DGRAM
+        )
+        return str(found[0][4][0])
 
     async def read(self, tags: list[Tag]) -> NSDPPacket:
         req = build_read_request(
-            self._client_mac, _BROADCAST_MAC, self._next_seq(), tags
+            self._client_mac, _BROADCAST_MAC, next_sequence(), tags
         )
-        resp = await self._exchange(req)
-        if resp.op != Op.READ_RESPONSE:
-            raise NsdpError(f"expected READ_RESPONSE from {self.host}, got {resp.op}")
-        return resp
+        return await self._exchange(req)
 
     async def _resolve_scheme(self) -> str:
         """Determine (and cache) the write-auth scheme via AUTH_V2_ENCPASS."""
@@ -167,14 +199,35 @@ class AsyncUdpNsdpClient:
         self._auth_scheme = "v2" if encpass_is_v2(enc or b"") else "v1"
         return self._auth_scheme
 
-    async def _build_write(
-        self, tlvs: list[TLVEntry], password: str
-    ) -> NSDPPacket:
+    async def write(self, tlvs: list[TLVEntry], *, password: str) -> NSDPPacket:
+        """Send one authenticated write. It is never repeated."""
         if await self._resolve_scheme() == "v2":
+            resp = await self._write_v2(tlvs, password)
+        else:
+            resp = await self._exchange(
+                build_write_request(
+                    self._client_mac, _BROADCAST_MAC, next_sequence(), password, tlvs
+                )
+            )
+        check_result(resp)
+        return resp
+
+    async def _write_v2(self, tlvs: list[TLVEntry], password: str) -> NSDPPacket:
+        address = await self._address()
+        turn = Turn(
+            f"an NSDP v2 write to {self.host}",
+            port=self._client_port,
+            timeout=self._timeout,
+            v2_write_to=(address, self._server_port),
+        )
+        async with async_take_turn(turn):
             # Fresh challenge: read the rotating salt (its response header also
             # carries the switch MAC the token folds in), then LEAD the packet
             # with the 8-byte AUTH_V2_PASSWORD token, config TLVs after it.
-            salt_resp = await self.read([Tag.AUTH_V2_SALT])
+            ask = build_read_request(
+                self._client_mac, _BROADCAST_MAC, next_sequence(), [Tag.AUTH_V2_SALT]
+            )
+            salt_resp = await self._ask(ask, address, turn)
             salt = first_tlv_value(salt_resp, Tag.AUTH_V2_SALT)
             if salt is None:
                 raise NsdpError(
@@ -182,19 +235,7 @@ class AsyncUdpNsdpClient:
                     "AUTH_V2_SALT (0x0017)"
                 )
             token = auth_v2_password(password, salt_resp.server_mac, salt)
-            return build_write_request_v2(
-                self._client_mac, _BROADCAST_MAC, self._next_seq(), tlvs, token
+            request = build_write_request_v2(
+                self._client_mac, _BROADCAST_MAC, next_sequence(), tlvs, token
             )
-        return build_write_request(
-            self._client_mac, _BROADCAST_MAC, self._next_seq(), password, tlvs
-        )
-
-    async def write(self, tlvs: list[TLVEntry], *, password: str) -> NSDPPacket:
-        resp = await self._exchange(await self._build_write(tlvs, password))
-        # Guard the op-code before trusting result (symmetric with read()): a
-        # misrouted/duplicate UDP datagram (e.g. a stray READ_RESPONSE with
-        # result=0) must not silently pass check_result as a successful write.
-        if resp.op != Op.WRITE_RESPONSE:
-            raise NsdpError(f"expected WRITE_RESPONSE from {self.host}, got {resp.op}")
-        check_result(resp)
-        return resp
+            return await self._ask(request, address, turn)

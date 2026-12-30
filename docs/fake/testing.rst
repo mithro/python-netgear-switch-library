@@ -46,7 +46,14 @@ A pytest fixture
 
 After ``start()``, ``mock.port`` is the bound UDP port (SNMP *or* NSDP,
 whichever the model has) and ``mock.http_port`` the bound TCP port.
-``mock.bound_endpoints`` lists what actually came up.
+``mock.ssh_port`` and ``mock.telnet_port`` are the command line's, on a model that
+has it. ``mock.bound_endpoints`` lists what actually came up. A second ``start()`` raises
+``RuntimeError`` and leaves the running mock alone.
+
+The SSH listener needs :pypi:`paramiko`, from the ``[ssh]`` or ``[testing]`` extra.
+Without it the mock logs a warning and serves the rest, and reading ``ssh_port``
+raises ``MissingDependencyError``. Pass ``ssh=True`` or an ``ssh_port`` to make
+``start()`` raise instead, or ``ssh=False`` to do without SSH and the warning.
 
 Testing code that uses this library
 -----------------------------------
@@ -126,7 +133,10 @@ Every backend takes an injected client:
      - sync: ``http_client=HttpClient(f"{host}:{http_port}", password, http_spec(model))``;
        async: the same arguments to ``AsyncHttpClient``.
    * - CLI
-     - ``cli_client=mock.cli_session()`` — **synchronous only**. The CLI
+     - ``cli_client=mock.cli_session()`` in process, or a real connection:
+       ``cli_client=SshCliTransport(host, "admin", password, cli_spec(model), port=mock.ssh_port)``
+       and ``TelnetCliTransport`` with ``mock.telnet_port``.
+       **Synchronous only**. The CLI
        transports block, so :py:class:`~netgear_switch.aio_api.AsyncSwitch` has no CLI
        backend and takes no ``cli_client``.
 
@@ -215,7 +225,7 @@ testable without hardware:
 The CLI, with no SSH server
 ---------------------------
 
-The CLI face is in-process and implements the ``CliSession`` protocol directly,
+``cli_session()`` runs in-process and implements the ``CliSession`` protocol directly,
 so there is no key exchange, no terminal emulation, and nothing to time out:
 
 .. code-block:: python
@@ -477,8 +487,8 @@ trustworthy:
   session for ordinary page ``GET``\ s. Real firmware does.
 * **Out-of-band state edits after** ``start()`` **are invisible to SNMP.** See
   the note above.
-* **The CLI face is in-process.** No SSH or telnet listener exists to test a
-  transport against; it exercises the command surface, not the connection.
+* **Parts of the CLI dialogue are not from a recording**, among them the pager and
+  the confirmation questions. :doc:`internals` lists them.
 * **Not every page of a real web UI exists** — only the pages the library uses.
 
 If you find a divergence beyond these, it is a bug in the mock, and the project

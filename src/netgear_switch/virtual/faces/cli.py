@@ -1,18 +1,17 @@
-"""In-process mock FASTPATH CLI face (implements ``CliSession``).
+"""Mock FASTPATH command interpreter (implements ``CliSession``).
 
-Unlike the HTTP face (which binds a real ``ThreadingHTTPServer`` so httpx clients
-hit a socket), the CLI face is an IN-PROCESS transport: it implements the same
-``CliSession`` seam ``CliReader``/``CliWriter`` depend on and dispatches each
-command string straight to the ``cli_fastpath`` renderer (reads) or to a state
-mutation (writes) -- no SSH server, no socket, no host keys. This is deliberate
-and honest: live SSH cannot be exercised from CI (no network) and the real byte
-transports are documented as transport-only, so the mock proves the
-command-dispatch + parser round trip (the part that CAN be tested) rather than
-standing up a paramiko server whose value would be untestable here anyway.
+One ``VirtualCliFace`` is one CLI session: it dispatches each command string to
+the ``cli_fastpath`` renderer (reads) or to a state mutation (writes), and holds
+that session's own mode stack. It touches no socket, so it is used two ways:
 
-A ``VirtualSwitch`` exposes one via ``cli_session()``; the session setup commands
-(``enable`` / ``terminal length 0``) are accepted as no-op success, matching a
-real shell.
+* in process, through ``VirtualSwitch.cli_session()``, as the ``CliSession`` that
+  ``CliReader``/``CliWriter`` depend on;
+* behind the telnet and SSH listeners (``faces.telnet``, ``faces.ssh``), where
+  ``faces.cli_shell`` adds the bytes: login, echo, prompts and the questions some
+  commands ask.
+
+An in-process session starts in privileged EXEC, which is where a real transport
+leaves the session after its setup. A socket session starts unprivileged.
 
 CONFIGURATION commands (the ``vlan database`` / ``configure`` trees that
 ``cli_write.CliWriter`` drives) mutate ``VirtualSwitchState`` itself, so the
@@ -40,6 +39,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING
 
+from ...errors import CliCommandError
 from ...models import syslog_severity
 from ...registry import get_model
 from .. import cli_fastpath
@@ -133,6 +133,13 @@ _NETWORK_PARMS_RE = re.compile(rf"^network parms {_IP} {_IP}(?: {_IP})?$")
 _IP_MGMT_ADDR_RE = re.compile(rf"^ip management address {_IP} {_IP}$")
 _IP_GATEWAY_RE = re.compile(rf"^ip default-gateway {_IP}$")
 
+# What an unprivileged ("(name) >") session may not issue. That these belong to
+# privileged EXEC is recorded per command in protocols/cli/commands.py and
+# cli_write.py; the refusal's wording was not captured.
+_PRIVILEGED_RE = re.compile(
+    r"^(config(ure)?|vlan database|network parms|(no )?ip http|copy|write|reload)\b"
+)
+
 # Mode names for the mode stack (see VirtualCliFace._modes).
 _VLAN_DB, _CONFIG, _INTERFACE = "vlan-db", "config", "interface"
 
@@ -151,17 +158,50 @@ def _no_such_vlan(vlan: int) -> str:
 
 
 class VirtualCliFace:
-    """An in-process CLI session serving a ``VirtualSwitchState``."""
+    """One CLI session serving a ``VirtualSwitchState``."""
 
-    def __init__(self, state: VirtualSwitchState, spec: CliModelSpec) -> None:
+    def __init__(
+        self,
+        state: VirtualSwitchState,
+        spec: CliModelSpec,
+        *,
+        privileged: bool = True,
+    ) -> None:
         self.state = state
         self.spec = spec
+        # True in privileged EXEC ("#"), False before ``enable`` (">").
+        self.privileged = privileged
         # The command-mode stack, innermost last: [] is EXEC mode, ["vlan-db"] is
         # the VLAN database, ["config", "interface"] is interface config mode.
         # ``exit`` pops one level and ``end`` returns to EXEC, like a real shell.
         self._modes: list[str] = []
         # The port ``interface <iface>`` selected, while in interface mode.
         self._iface_port: int | None = None
+        # Its name, for the prompt.
+        self._iface_name = ""
+
+    @property
+    def prompt(self) -> str:
+        """The prompt for this session's current mode.
+
+        Recorded: "(name) >" on the S3300, "(name) #" and "(name) (Config)#" on
+        the gsm7252ps. NOT captured on any switch: the words of the VLAN database
+        and interface prompts, which follow the same shape.
+        """
+        name = f"({self.state.cli_prompt_name or self.state.model_key.upper()})"
+        if self._mode == _VLAN_DB:
+            return f"{name} (Vlan)#"
+        if self._mode == _CONFIG:
+            return f"{name} (Config)#"
+        if self._mode == _INTERFACE:
+            return f"{name} (Interface {self._iface_name})#"
+        return f"{name} #" if self.privileged else f"{name} >"
+
+    def refuses(self, command: str) -> str | None:
+        """The refusal text if this session may not issue ``command``, else None."""
+        if not self.privileged and _PRIVILEGED_RE.match(command.strip()):
+            return _INVALID
+        return None
 
     def _deploy(self) -> ScpCertDeploy:
         """Lazily create + return the cert-deploy record for this switch."""
@@ -189,23 +229,24 @@ class VirtualCliFace:
         return f"Data transfer complete. bytes transferred to {dest}"
 
     def run_write_memory(self, command: str = "write memory", *, prestuff: bool) -> str:
-        """In-process stand-in for a command with a ``(y/n)`` confirm.
-
-        Two commands use this transport path: ``write memory`` (save config) and
-        ``reload`` (reboot). They are NOT interchangeable, so the mock keeps them
-        apart -- a ``reload`` must never look like a config save. A real reload
-        also tears the session down; the mock cannot restart itself, so it records
-        the request (``state.reboots``) and returns, which is what lets a test
-        prove the right command was issued.
-        """
-        c = command.strip()
-        if c == "reload":
-            self.state.reboots += 1
-            return ""
+        """In-process stand-in for ``write memory`` (save config)."""
         deploy = self._deploy()
-        deploy.commands.append(c)
+        deploy.commands.append(command.strip())
         deploy.saved = True
+        self.state.mark_saved()
         return ""
+
+    def run_reload(self, command: str = "reload") -> None:
+        """In-process stand-in for ``reload``, its confirm and the dropped session.
+
+        The mock cannot restart itself, so it records the request
+        (``state.reboots``), which lets a test prove the right command was issued.
+        The questions are asked by ``cli_shell.run_shell``.
+        """
+        refusal = self.refuses(command)
+        if refusal is not None:
+            raise CliCommandError(f"the switch did not reboot: {refusal}")
+        self.state.reboots += 1
 
     # --- write helpers ------------------------------------------------------
 
@@ -479,6 +520,7 @@ class VirtualCliFace:
                 if port is None:
                     return _INVALID  # no such interface on this switch
                 self._iface_port = port
+                self._iface_name = m.group(1)
                 self._modes.append(_INTERFACE)
                 return _ACCEPTED
             m = _IP_MGMT_ADDR_RE.match(c)
@@ -505,7 +547,12 @@ class VirtualCliFace:
     def run(self, command: str) -> str:
         c = command.strip()
         if _SETUP_RE.match(c):
+            if c in ("enable", "disable") and self._mode == "exec":
+                self.privileged = c == "enable"
             return ""
+        refusal = self.refuses(c)
+        if refusal is not None:
+            return refusal
         if c == "no ip http secure-server":
             self._deploy().https_disabled = True
             self._deploy().commands.append(c)
@@ -539,6 +586,9 @@ class VirtualCliFace:
             return cli_fastpath.render_lldp(self.state)
         if c == self.spec.poe_cmd:
             return cli_fastpath.render_poe(self.state)
+        budget = self.state.poe_budget_page
+        if c == self.spec.poe_budget_cmd and budget is not None:
+            return cli_fastpath.render_poe_budget(budget)
         if c == self.spec.environment_cmd:
             return cli_fastpath.render_environment(self.state)
         if c == self.spec.network_cmd:

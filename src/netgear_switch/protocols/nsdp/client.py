@@ -67,7 +67,8 @@ def check_result(packet: NSDPPacket) -> None:
     really is a bad password: this library IMPLEMENTS v2 auth
     (``auth.auth_v2_password``, live-verified on a GS110EMX), so a rejected
     token means the password is wrong or the salt it was folded against
-    went stale.
+    went stale -- which another program does by reading the salt, or writing, at
+    the same moment (this library's own writes take turns in one process).
     """
     if packet.result == RESULT_SUCCESS:
         return
@@ -91,7 +92,13 @@ def check_result(packet: NSDPPacket) -> None:
             "auto-detect the scheme (auth_scheme='auto') or force 'v2' rather "
             "than 'v1'"
         )
-    if code in (ERROR_DENIED, ERROR_AUTH_REJECTED):
+    if code == ERROR_AUTH_REJECTED:
+        raise NsdpError(
+            f"NSDP write rejected: bad password (error 0x{code:02x}) at {blamed}, "
+            "or another program wrote to this switch at the same moment, which "
+            "makes a write's one-time salt stale. The write was not repeated"
+        )
+    if code == ERROR_DENIED:
         raise NsdpError(
             f"NSDP write rejected: bad password (error 0x{code:02x}) at {blamed}"
         )
