@@ -461,7 +461,11 @@ class VirtualHttpFace:
         server = ThreadingHTTPServer((self.host, self.port), Handler)
         self._server = server
         self._thread = threading.Thread(
-            target=server.serve_forever, name="virtual-http-face", daemon=True
+            target=server.serve_forever,
+            # ``stop()`` waits for up to one interval, by default half a second.
+            kwargs={"poll_interval": 0.02},
+            name="virtual-http-face",
+            daemon=True,
         )
         self._thread.start()
         return int(server.server_address[1])
@@ -712,6 +716,8 @@ class VirtualHttpFace:
         vlanMembership POST. Any path not populated in the spec 404s honestly
         (``_known_paths`` already gates on the spec's populated fields)."""
         if path == self.spec.sysinfo_path:
+            if form.get("ACTION") == "Apply":
+                web_gs110emx.apply_sysinfo(self.state, form)
             return web_gs110emx.render_sysinfo(self.state, self._token)
         if path == self.spec.stats_path:
             return web_gs110emx.render_interface_stats(self.state, self._token)

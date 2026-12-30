@@ -84,6 +84,19 @@ def render_sysinfo(state: VirtualSwitchState, token: str) -> str:
     )
 
 
+def apply_sysinfo(state: VirtualSwitchState, form: dict[str, str]) -> None:
+    """The same page's Apply: the name AND the addressing, all in one form.
+
+    LIVE-VERIFIED 2026-08-05 on gs110emx3 (10.1.5.27, firmware 1.0.2.8) that a
+    rename takes effect and an echoed address stays. The page that answers the
+    Apply was not captured; ASSUMED to be this one again."""
+    state.hostname = form["switch_name"]
+    state.mgmt.mode = "dhcp" if form["dhcp_mode"] == "1" else "static"
+    state.mgmt.address = form["IP_ADDRESS"]
+    state.mgmt.netmask = form["SUBNET_MASK"]
+    state.mgmt.gateway = form["GATEWAY_ADDRESS"]
+
+
 def _speed_mbps_to_text(mbps: int) -> str:
     """State ``speed`` (Mbps) -> the port_settings.html speed text. Inverse of
     ``parse._speed_text_to_mbps`` so a round trip (state -> HTTP page -> reader)

@@ -1428,6 +1428,11 @@ class VirtualSwitchState:
         # what makes the reader report None rather than "". That round trip is
         # the one the live transport could not do until an empty OCTET STRING
         # learned to travel as an empty hex string.
+        if oid == oids.SYS_NAME:
+            raw = value if isinstance(value, bytes) else str(value).encode("utf-8")
+            self.hostname = raw.decode("utf-8", errors="replace")
+            return
+
         port = _tail(oids.IF_ALIAS)
         if port is not None and port in self.ports:
             text = value.decode("latin-1") if isinstance(value, bytes) else str(value)
@@ -1830,6 +1835,9 @@ class VirtualSwitchState:
             if sim is not None:
                 text = value[1:].decode("utf-8", errors="replace").rstrip("\x00")
                 sim.description = text or None
+        elif tag == Tag.HOSTNAME:
+            # ASSUMED from the read's shape: no NSDP rename was ever captured.
+            self.hostname = value.decode("ascii").rstrip("\x00")
         elif tag == Tag.IP_ADDRESS:
             self.mgmt.address = socket.inet_ntoa(value)
         elif tag == Tag.NETMASK:
@@ -1868,6 +1876,10 @@ class VirtualSwitchState:
         # 2026-08-03) -- a SET was accepted and read straight back through
         # get_ports, and an empty value cleared it again.
         if _is_col(oids.IF_ALIAS):
+            return True
+        # sysName accepted a SET on all five SNMP models (2026-08-02): the hosts
+        # are listed at ``oids.SYS_NAME``.
+        if oid == oids.SYS_NAME:
             return True
         poe_prefix = f"{oids.PETH_PSE_PORT_TABLE}.3.1."
         if oid.startswith(poe_prefix) and oid[len(poe_prefix) :].isdigit():
