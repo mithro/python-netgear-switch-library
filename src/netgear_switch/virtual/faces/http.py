@@ -388,6 +388,9 @@ class VirtualHttpFace:
                     else:
                         web.apply_form(face.state, face.spec, path, form)
                         page = web.render_page(face.state, face.spec, path, form)
+                if page is web_gs105pe.NO_REPLY:
+                    self.close_connection = True
+                    return
                 self._send(page)
 
         server = ThreadingHTTPServer((self.host, self.port), Handler)
@@ -399,8 +402,9 @@ class VirtualHttpFace:
         return int(server.server_address[1])
 
     def _render_gs105pe_page(self, path: str, form: dict[str, str]) -> str | None:
-        """Render a GS105PE read page from state, or ``None`` if this model is
-        not gs105pe (so the caller falls through to the generic renderer).
+        """Apply ``form`` (empty for a GET) and render a GS105PE page from state,
+        or ``None`` if this model is not gs105pe (so the caller falls through to
+        the generic renderer).
 
         Without this, a gs105pe VirtualSwitch fell through to ``web.render_page``
         whose permissive catch-all returns a fabricated 200 -- the mock silently
@@ -411,6 +415,7 @@ class VirtualHttpFace:
 
         if self.spec.html_dialect is not HtmlDialect.GS105PE:
             return None
+        web_gs105pe.apply_write(self.state, self.spec, path, form)
         if path == self.spec.dashboard_path:
             return web_gs105pe.render_status(self.state)
         if path == self.spec.stats_path:
@@ -422,10 +427,7 @@ class VirtualHttpFace:
         if path == self.spec.sysinfo_path:
             return web_gs105pe.render_switch_info(self.state)
         if path == self.spec.vlan_membership_path:
-            # A GET (no VLAN_ID) shows the lowest VLAN, matching real firmware;
-            # a POST selects the requested one.
-            vid = int(form.get("VLAN_ID", "0")) or min(self.state.vlans, default=1)
-            return web_gs105pe.render_vlan_membership(self.state, vid)
+            return web_gs105pe.handle_vlan_membership(self.state, form)
         return None
 
     def _render_fastpath_xui_page(self, path: str, form: dict[str, str]) -> str | None:
