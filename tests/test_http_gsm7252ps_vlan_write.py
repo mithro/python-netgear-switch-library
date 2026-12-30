@@ -39,7 +39,7 @@ from netgear_switch.virtual.seed import seed_gsm7252ps
 from netgear_switch.virtual.state import VlanSim
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
 
     from netgear_switch.protocols.http.types import XuiListPage
 
@@ -577,26 +577,14 @@ def test_the_vlan_page_may_take_longer_than_other_pages(
     assert waits[len(login) :] == [(PATH, 60.0), (f"{PATH}/a1", 60.0), (PATH, 60.0)]
 
 
-def _count_posts(monkeypatch: pytest.MonkeyPatch, page: str) -> list[str]:
-    """Every POST to ``page`` that a client sends, as it is sent. The emulator sees
-    one only after it has finished the one before."""
-    posts: list[str] = []
-    for client in (httpx.Client, httpx.AsyncClient):
-        real = client.send
-
-        def send(self, request, *args, real=real, **kw):  # type: ignore[no-untyped-def]
-            if request.method == "POST" and request.url.path == page:
-                posts.append(page)
-            return real(self, request, *args, **kw)
-
-        monkeypatch.setattr(client, "send", send)
-    return posts
-
-
 @pytest.mark.parametrize("use_async", [False, True])
 @pytest.mark.parametrize("op", ["create_vlan", "delete_vlan"])
 def test_a_write_that_times_out_was_sent_with_an_unknown_outcome(
-    live: _Live, op: str, use_async: bool, monkeypatch: pytest.MonkeyPatch
+    live: _Live,
+    op: str,
+    use_async: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    count_posts: Callable[..., list[str]],
 ) -> None:
     """The switch has done it, but its answer comes too late to be seen."""
     if op == "delete_vlan":
@@ -610,7 +598,7 @@ def test_a_write_that_times_out_was_sent_with_an_unknown_outcome(
         return answer
 
     monkeypatch.setattr(web_gsm7252ps_vlan, "respond", late)
-    posts = _count_posts(monkeypatch, f"{PATH}/a1")
+    posts = count_posts(f"{PATH}/a1")
     monkeypatch.setattr(
         "netgear_switch.transport.http.client._VLAN_ROWS_TIMEOUT",
         httpx.Timeout(15.0, read=0.5),

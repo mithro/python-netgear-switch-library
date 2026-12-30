@@ -13,14 +13,17 @@ import asyncio
 import dataclasses
 import json
 import re
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import httpx
 import pytest
 
 from netgear_switch.aio_api import AsyncSwitch
 from netgear_switch.capabilities import Support, support
 from netgear_switch.errors import (
+    HttpError,
     HttpUnexpectedPageError,
     UnsupportedCapabilityError,
     WriteVerificationError,
@@ -36,7 +39,7 @@ from netgear_switch.virtual.seed import seed_gsm7228ps
 from netgear_switch.virtual.state import VlanSim
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
 
     from netgear_switch.virtual.state import VirtualSwitchState
 
@@ -252,6 +255,49 @@ def test_round_trip_changes_only_that_vlan(
     assert add["v_1_1_1"] == "Disable"
     assert "v_1_1_1" not in delete
     assert all("v_6_1_5" not in form for form in sent)
+
+
+@_BOTH_APIS
+@_WRITES
+@pytest.mark.parametrize("how", ["lost before", "lost after", "late"])
+def test_a_write_without_a_clear_answer_was_sent_and_is_unknown(
+    live: _Live,
+    op: str,
+    args: tuple[object, ...],
+    how: str,
+    use_async: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    count_posts: Callable[..., list[str]],
+) -> None:
+    """The session ends just before the POST or before the read-back, or the reply
+    comes too late to be seen. Only in the first case has nothing changed."""
+    respond = web_gsm7228ps_vlan.respond
+
+    def edited(state: VirtualSwitchState, path: str, form: dict[str, str]) -> str:
+        html = respond(state, path, form)
+        if form and how == "lost after":
+            live.face._sessions.clear()
+        if form and how == "late":
+            time.sleep(1.5)
+        return html
+
+    monkeypatch.setattr(web_gsm7228ps_vlan, "respond", edited)
+    if how == "late":
+        monkeypatch.setattr(
+            "netgear_switch.transport.http.client._VLAN_ROWS_TIMEOUT",
+            httpx.Timeout(15.0, read=0.5),
+        )
+    posts = count_posts(
+        f"{PATH}/a1", live.face._sessions.clear if how == "lost before" else None
+    )
+    before = set(live.state.vlans)
+    with pytest.raises((HttpError, WriteVerificationError)) as caught:
+        live.run(op, *args, use_async=use_async)
+    assert "was sent" in str(caught.value)
+    assert "unknown" in str(caught.value)
+    assert len(posts) == 1  # never sent twice
+    changed = set() if how == "lost before" else {args[0]}
+    assert set(live.state.vlans) == before ^ changed
 
 
 _RESET = 'NAME=v_1_1_1 VALUE="Disable"'

@@ -122,9 +122,10 @@ Gotchas
 
 **On the S3300-52X, even a read saves the configuration.** Every web login there
 makes the switch save its running configuration, so unsaved changes become
-permanent and a reboot no longer undoes them. That includes logging in again after a
-lost session. SNMP reads and telnet logins do not
-do this. SNMP writes and other models have not been checked. See :doc:`../models/gsm7228ps`.
+permanent and a reboot no longer undoes them. Logging in again after a lost session
+should do the same, but that was not measured by itself. SNMP reads and telnet logins
+do not do this. SNMP writes and other models have not been checked. See
+:doc:`../models/gsm7228ps`.
 
 **The switch answers with a login page instead of the page you asked for.**
 :py:obj:`~netgear_switch.errors.HttpUnexpectedPageError` almost always means the session went away.

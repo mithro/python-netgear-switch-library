@@ -35,10 +35,10 @@ What works, over which protocol
    certificate always logs in over the web. Not known: whether an SNMP write or
    APPLY in the web UI saves, and whether other models do this.
 
-   Logging in again after a lost session is such a login too: the first request
-   after the switch dropped the session (an idle timeout, for example) saves the
-   configuration once more. That follows from the measurement above; it was not
-   measured by itself.
+   Logging in again after a lost session (an idle timeout, for example) is such a
+   login too, so it should save the configuration once more. The request that finds
+   the session lost raises; the next one logs in again. That follows from the
+   measurement above; it was not measured by itself.
 
 Measured behaviour
 ------------------
