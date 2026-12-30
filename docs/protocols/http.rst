@@ -73,16 +73,17 @@ flow that does not depend on read verification.
 Ending a session
 ----------------
 
-A switch holds a slot for each login until that session is logged out or times
-out, and with every slot taken it refuses new logins. So close the
+The GS110EMX holds a slot for each login until that session is logged out or
+times out, and with every slot taken it refuses new logins. No other model's
+limit has been measured. So close the
 :py:obj:`~netgear_switch.sync_api.SyncSwitch` or :py:obj:`~netgear_switch.aio_api.AsyncSwitch` when done: that fetches the model's
 logout page, where one is known.
 
 .. ngsw-http-logout-table::
 
 Only the GS110EMX's logout has been tried on a real switch (firmware 1.0.2.8),
-where it freed the slot at once. ``/logout.cgi`` has only been tested against
-the emulator.
+where it freed the slot at once. ``/logout.cgi`` has only been tested in
+software, never on a switch.
 
 A logout counts as accepted on **any HTTP 200**, whatever the page says: the
 GS110EMX answers with the same page whether or not the session was live. One
@@ -103,7 +104,7 @@ Gotchas
 :py:obj:`~netgear_switch.errors.HttpUnexpectedPageError` almost always means the session went away.
 
 **Logins start failing under frequent polling.** The switch's session table is
-full. Close each switch object when done with it. For a model with no known
+probably full. Close each switch object when done with it. For a model with no known
 logout page, keep one object open and reuse it rather than logging in each time.
 
 **Errors arrive with HTTP 200.** On the FASTPATH XUI dialects a failed write
