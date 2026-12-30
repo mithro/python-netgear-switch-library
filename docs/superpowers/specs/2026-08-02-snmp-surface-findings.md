@@ -667,7 +667,10 @@ forms, and the reply with most rows left out, are in
   highest, so this does not show whether the table is sorted.
 * In SNMP it has no egress or forbidden port, and every port and LAG in the untagged
   set. The rest of what was compared did not change: other VLANs, PVIDs, port admin
-  state, descriptions and PoE admin state. After the delete all of it equalled the start. Nothing was saved.
+  state, descriptions and PoE admin state. After the delete all of it equalled the start.
+  No save was issued. Whether this firmware saves by itself at a web login is not
+  known: its buffered log has no entry for the time of the run, and it has no
+  `show startup-config`.
 * The writes took 11.2 s and 17.3 s (sync), 17.8 s and 8.5 s (async), each with a
   read of the page before and after; the first of each pair also logged in. The
   requests were not timed one by one, so one could have come close to the client's

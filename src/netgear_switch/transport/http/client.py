@@ -54,6 +54,7 @@ def _no_cookies() -> CookieJar:
     """A jar that stays empty: cookies are kept per session (``_Login``)."""
     return CookieJar(DefaultCookiePolicy(allowed_domains=[]))
 
+
 # How long the VLAN Configuration page (``vlan_rows_path``) may stay silent.
 # On gsm7252ps 10.1.5.23 (102 VLANs) one delete took 17.3 s for its three
 # requests, so at least one took 5.8 s or more. They were not timed one by one, so
