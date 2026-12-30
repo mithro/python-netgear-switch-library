@@ -11,14 +11,25 @@ pyserial is imported lazily so ``import netgear_switch`` never depends on it.
 from __future__ import annotations
 
 import contextlib
+import re
 from typing import TYPE_CHECKING, Any
 
-from .session import CliTransportError, ShellDriver, ShellTransport
+from .session import (
+    _PASSWORD_RE,
+    _PROMPT_RE,
+    CliTransportError,
+    ShellDriver,
+    ShellTransport,
+    is_question,
+    pending_line,
+)
 
 if TYPE_CHECKING:
     from ...protocols.cli.commands import CliModelSpec
 
 # NETGEAR console ports default to 115200 8N1.
+# "User:" is recorded over telnet; that the console asks the same is assumed.
+_USER_RE = re.compile(r"^(?:user(?:\s*name)?|login)\s*:$", re.IGNORECASE)
 _DEFAULT_BAUD = 115200
 _DEFAULT_TIMEOUT = 20.0
 
@@ -37,8 +48,8 @@ class ConsoleCliTransport(ShellTransport):
 
     _connect_text = "console open/login failed"
     # Each read takes the whole timeout unless 4096 bytes come first, and login and
-    # setup make four or five of them.
-    _connect_windows = 6
+    # setup make about six of them.
+    _connect_windows = 10
     _reopens = False
 
     def __init__(
@@ -59,14 +70,49 @@ class ConsoleCliTransport(ShellTransport):
         self._baudrate = baudrate
         self._serial: Any = None
 
+    def _wait_for(self, *wanted: re.Pattern[str]) -> re.Pattern[str]:
+        """Read until the switch waits on a line that one of ``wanted`` matches."""
+        screen = ""
+        while True:
+            try:
+                screen += self._recv(4096).decode("latin-1")
+            except TimeoutError as exc:
+                raise CliTransportError(
+                    f"no login or command prompt on the console; it shows {screen!r}"
+                ) from exc
+            line = pending_line(screen)
+            for pattern in wanted:
+                if pattern.search(line):
+                    return pattern
+            if is_question(line):
+                raise CliTransportError(
+                    f"the console is waiting for an answer to {line!r}; nothing was "
+                    "typed into it but Enter. Answer it at the console first"
+                )
+
     def _login(self, ser: Any) -> None:
-        # Prod the console (it may already be at a prompt) then answer the
-        # User:/Password: login the shared driver's setup() does not cover.
-        ser.write(b"\r\n")
+        """Log in, typing each credential only where it is asked for.
+
+        The line may be in any state, a ``(y/n)`` question included, and a user name
+        or password typed into that would answer it. Enter alone makes the switch
+        show where it is.
+        """
+        ser.write(b"\r")
+        found = self._wait_for(_PROMPT_RE, _USER_RE)
+        if found is _PROMPT_RE:
+            ser.write(b"\r")  # logged in already: a prompt for setup() to read
+            return
         ser.write(self._username.encode("latin-1") + b"\r\n")
+        self._wait_for(_PASSWORD_RE)
         ser.write(self._password.encode("latin-1") + b"\r\n")
 
     def _open(self) -> ShellDriver:
+        if self._unanswered is not None:
+            raise CliTransportError(
+                f"the console is still waiting for an answer to {self._unanswered!r}, "
+                "so nothing was typed. Answer it at the console, then use a new "
+                "transport"
+            )
         try:
             import serial
         except ImportError as exc:  # pragma: no cover - depends on optional extra

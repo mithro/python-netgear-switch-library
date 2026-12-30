@@ -45,22 +45,50 @@ _MAX_READS = 10_000
 _SCP_TOFU_RE = re.compile(r"host key|continue connecting|\(yes\s*/\s*no", re.IGNORECASE)
 _SCP_PASSWORD_RE = re.compile(r"[Pp]assword:")
 _SCP_CONFIRM_RE = re.compile(r"\(y\s*/\s*n\)")
-# For ``reload``: that something is asked, and what it is about.
-_QUESTION_RE = re.compile(r"[(\[]\s*y(es)?\s*/\s*n(o)?\s*[)\]]", re.IGNORECASE)
-_SAVE_RE = re.compile(r"sav(e|ing)", re.IGNORECASE)
-# Other words for saving, or for doing more than a reboot: too unclear for a yes.
-_NOT_JUST_RELOAD_RE = re.compile(
-    r"writ|stor|copy|copied|flash|nvram|startup|persist|commit|keep|config|default"
-    r"|eras|clear|delet|discard",
+# The questions ``reload`` is known to ask before it reboots, and nothing else. They
+# are compared as whole lines, without case and spacing (see ``_squeeze``).
+_RELOAD_QUESTIONS = (
+    # M4300. REPORTED, not captured by this project: a NETGEAR community thread
+    # (business-managed-switches, 1950818), quoted by a web search on 2026-12-30.
+    "Are you sure you want to reload the stack? (y/n)",
+    # ASSUMED: from memory, no source.
+    "Are you sure you would like to reset the system? (y/n)",
+)
+# A line that asks to save. ASSUMED wording: "The system has unsaved changes. Would
+# you like to save them now? (y/n)".
+_SAVE_QUESTION_RE = re.compile(
+    r"(?:.*[.!]\s*)?(?:(?:would you like|do you want|do you wish) to )?"
+    r"save\b[^.?!]*\?\s*\(\s*y\s*/\s*n\s*\)",
     re.IGNORECASE,
 )
-_RELOAD_RE = re.compile(r"reload|reset|restart|reboot", re.IGNORECASE)
+# The end of a line that waits for a yes or no.
+_QUESTION_END_RE = re.compile(
+    r"(?:\?|[(\[]\s*y(?:es)?\s*/\s*n(?:o)?\s*[)\]])\s*[:?]?$", re.IGNORECASE
+)
+_CONTROL_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|[\x00-\x1f\x7f-\x9f]")
 _SCP_SUCCESS_RE = re.compile(
     r"bytes transferred|completed successfully|operation completed", re.IGNORECASE
 )
 _SCP_FAILURE_RE = re.compile(
     r"transfer failed|failed!|%\s*error|error during", re.IGNORECASE
 )
+
+
+def _squeeze(text: str) -> str:
+    return "".join(text.split()).casefold()
+
+
+_RELOAD_QUESTION_KEYS = frozenset(map(_squeeze, _RELOAD_QUESTIONS))
+
+
+def pending_line(text: str) -> str:
+    """The line the switch has not ended yet, i.e. where its cursor waits."""
+    last = re.split(r"\r*\n\r*", text)[-1]
+    return " ".join(_CONTROL_RE.sub("", last).split())
+
+
+def is_question(line: str) -> bool:
+    return bool(_QUESTION_END_RE.search(line))
 
 
 class CliSession(Protocol):
@@ -114,6 +142,17 @@ class CliConnectError(CliTransportError):
 class CliTimeoutError(CliTransportError):
     """The command was sent, but its answer did not come in time. Whether the
     command took effect is not known."""
+
+
+class CliUnansweredError(CliCommandError):
+    """The switch asked something this library does not know, and got no answer."""
+
+    def __init__(self, command: str, question: str) -> None:
+        super().__init__(
+            f"{command!r} was stopped: the switch asked {question!r}, which this "
+            "library does not know and did not answer"
+        )
+        self.question = question
 
 
 class ShellDriver:
@@ -271,13 +310,12 @@ class ShellDriver:
     def run_reload(self, command: str = "reload") -> None:
         """Reboot the switch. See ``CliSession.run_reload``.
 
-        Each question is read before it is answered. The dialogue has never been
-        recorded, and a switch with unsaved changes is ASSUMED to ask first
-        whether to save them, so the wording is matched by meaning: anything that
-        mentions saving is answered ``n``, a question about a reload, reset,
-        restart or reboot and nothing else ``y``, and any other is not answered at all.
+        Only the line the switch is waiting on is judged. ``y`` is the answer to the
+        whole lines in ``_RELOAD_QUESTIONS`` and to nothing else, ``n`` to a line
+        that asks to save. Anything else gets no answer.
         """
         transcript = ""
+        text = ""  # what came since the last answer
         confirmed = False
 
         def unknown(why: object) -> str:
@@ -286,7 +324,6 @@ class ShellDriver:
         try:
             # A lone CR, because a LF after it could answer the first question.
             self._send((command + "\r").encode("latin-1"))
-            text = ""  # what came since the last answer
             for _ in range(_MAX_READS):
                 try:
                     chunk = self._recv(4096)
@@ -307,30 +344,21 @@ class ShellDriver:
                         f"the switch did not reboot, it answered {command!r} with "
                         f"{answer!r} and a new prompt"
                     )
-                if not _QUESTION_RE.search(text):
-                    continue
-                # The echo of the command says nothing about the question.
-                question = text.strip().removeprefix(command).strip()
-                if not _SCP_CONFIRM_RE.search(question):
-                    reply = None  # not a question that one key answers
-                elif _SAVE_RE.search(question):
-                    reply = b"n"
-                elif _RELOAD_RE.search(question) and not (
-                    _NOT_JUST_RELOAD_RE.search(question)
-                ):
-                    reply = b"y"
+                line = pending_line(text)
+                if _squeeze(line) in _RELOAD_QUESTION_KEYS:
+                    self._send(b"y")
+                    confirmed = True
+                elif _SAVE_QUESTION_RE.fullmatch(line):
+                    self._send(b"n")
+                elif is_question(line) and not line.endswith("?"):
+                    raise CliUnansweredError(command, line)
                 else:
-                    reply = None
-                if reply is None:
-                    raise CliCommandError(
-                        f"{command!r} was not confirmed: the switch asked "
-                        f"{question!r}, which this library "
-                        "does not know and did not answer"
-                    )
-                self._send(reply)
-                confirmed = confirmed or reply == b"y"
+                    continue  # more may come, such as the "(y/n)" after a "?"
                 text = ""
         except OSError as exc:
+            line = pending_line(text)
+            if isinstance(exc, TimeoutError) and is_question(line):
+                raise CliUnansweredError(command, line) from exc
             kind = TimeoutError if isinstance(exc, TimeoutError) else CliTransportError
             raise kind(unknown(exc or repr(exc))) from exc
         raise CliTransportError(unknown("the switch kept sending"))
@@ -376,6 +404,8 @@ class ShellTransport(CliSession):
         self._driver: ShellDriver | None = None
         self._connect_deadline: float | None = None
         self._failure: str | None = None
+        #: What the switch asked when a command was stopped without an answer.
+        self._unanswered: str | None = None
 
     @abstractmethod
     def _open(self) -> ShellDriver:
@@ -428,6 +458,8 @@ class ShellTransport(CliSession):
         except BaseException as exc:
             self.close()
             self._failure = f"{command!r} failed earlier"
+            if isinstance(exc, CliUnansweredError):
+                self._unanswered = exc.question
             if isinstance(exc, CliCommandError) or not isinstance(exc, Exception):
                 raise
             kind = (

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import socket
 import threading
 import tty
@@ -138,17 +139,23 @@ class _LineReader:
         self._read = read
         self._stripper = _IacStripper() if strip_iac else None
         self._buf = b""
+        self._after_cr = False
 
     def read_line(self) -> str | None:
-        while b"\n" not in self._buf:
+        """The next line, ended by CR, LF or CR LF."""
+        while not (end := re.search(rb"[\r\n]", self._buf)):
             chunk = self._read()
             if not chunk:
                 return None
             if self._stripper is not None:
                 chunk = self._stripper.feed(chunk)
-            self._buf += chunk
-        line, _, self._buf = self._buf.partition(b"\n")
-        return line.decode("latin-1").rstrip("\r")
+            if self._after_cr and chunk.startswith(b"\n"):
+                chunk = chunk[1:]
+            self._after_cr = chunk.endswith(b"\r")
+            self._buf += chunk.replace(b"\r\n", b"\n")
+        line = self._buf[: end.start()]
+        self._buf = self._buf[end.end() :]
+        return line.decode("latin-1")
 
 
 def serve(
@@ -163,9 +170,7 @@ def serve(
 
     * telnet: the transport reads-until "User:"/"Password:" prompts, so the
       server must emit them and consume exactly the two credential lines.
-    * console: the transport blindly writes a "\\r\\n" prod then the username
-      and password without reading, so the server consumes those three line
-      chunks and emits no login prompts.
+    * console: the same prompts, shown once somebody presses Enter.
 
     Afterwards the server sends the initial (unprivileged) prompt that
     `ShellDriver.setup()` reads, then loops answering commands.
@@ -179,8 +184,10 @@ def serve(
         write(b"\r\nPassword:")
         reader.read_line()  # password
     else:
-        reader.read_line()  # leading "\r\n" prod
+        reader.read_line()  # Enter
+        write(b"\r\nUser:")
         reader.read_line()  # username
+        write(b"\r\nPassword:")
         reader.read_line()  # password
 
     write(_PROMPT_UNPRIV)  # initial prompt for ShellDriver.setup()

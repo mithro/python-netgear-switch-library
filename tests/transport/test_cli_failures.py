@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import socket
 import threading
 import time
@@ -28,11 +29,13 @@ from netgear_switch.transport.cli.session import (
     CliSession,
     CliTimeoutError,
     CliTransportError,
+    CliUnansweredError,
     ShellDriver,
     ShellTransport,
 )
 from netgear_switch.transport.cli.ssh import SshCliTransport
 from netgear_switch.transport.cli.telnet import TelnetCliTransport
+from netgear_switch.virtual.faces import cli_shell
 from netgear_switch.virtual.faces.cli import VirtualCliFace
 from netgear_switch.virtual.server import VirtualSwitch
 
@@ -219,7 +222,13 @@ class _Script:
 
 @pytest.mark.parametrize("end", [b"", ConnectionResetError("reset")])
 def test_only_a_hang_up_after_the_question_is_a_reboot(end: bytes | Exception) -> None:
-    asked = _Script(b"reload\r\n", b"Reload the switch? (y/", b"n) ", b"y\r\n", end)
+    asked = _Script(
+        b"reload\r\n",
+        b"Are you sure you want to reload the stack? (y/",
+        b"n) ",
+        b"y\r\n",
+        end,
+    )
     asked.driver.run_reload()
     assert asked.sent == [b"reload\r", b"y"]
     unasked = _Script(b"reload\r\n", end)
@@ -229,42 +238,101 @@ def test_only_a_hang_up_after_the_question_is_a_reboot(end: bytes | Exception) -
 
 
 def test_a_prompt_after_the_confirm_is_not_a_reboot() -> None:
-    script = _Script(b"Reload? (y/n) ", b"y\r\nNot now.\r\n\r\n(SW) #")
+    script = _Script(
+        b"Are you sure you want to reload the stack? (y/n) ",
+        b"y\r\nNot now.\r\n\r\n(SW) #",
+    )
     with pytest.raises(CliCommandError, match="Not now"):
         script.driver.run_reload()
 
 
-@pytest.mark.parametrize(
-    "question",
-    [
-        b"The system has unsaved changes.\r\nWould you like to save them now? (y/n) ",
-        b"Configuration changes are not SAVED. Reload the switch? (y/n) ",
-        b"Saving is needed before a reset. Go on? (Y/N) (y/n)",
-    ],
-)
-def test_a_question_that_mentions_saving_is_answered_no(question: bytes) -> None:
-    script = _Script(b"reload\r\n" + question, b"n\r\nReset the unit? (y/n) ", b"")
+STACK = "Are you sure you want to reload the stack? (y/n) "
+SYSTEM = "Are you sure you would like to reset the system? (y/n) "
+SAVE = "The system has unsaved changes.\r\nWould you like to save them now? (y/n) "
+
+UNANSWERED = [
+    "Reset to factory settings? (y/n) ",
+    "Reset all settings? (y/n) ",
+    "Reload and wipe the switch? (y/n) ",
+    "<189> Jan 1 00:00:00 trapmgr: link reset on 1/0/3\r\nAre you sure? (y/n) ",
+    "\x07Are you sure? (y/n) ",
+    "Are you sure? (y/n) ",
+    f"Erase everything. {STACK}",
+    "Do you want to reload? (yes/no) ",
+    "Continue? [Y/N] ",
+    "Reset to factory settings?",  # it never says how to answer
+]
+ANSWERED = [
+    STACK,
+    SYSTEM,
+    "ARE YOU SURE  you want to\x07 reload the stack?(Y/N)",
+    f"<189> Jan 1 00:00:00 trapmgr: link reset on 1/0/3\r\n{STACK}",
+]
+SAVING = [
+    SAVE,
+    "The system has unsaved changes. Would you like to save them now? (y/n) ",
+    "Save the configuration? (y/n)",
+]
+
+
+@pytest.mark.parametrize("question", UNANSWERED)
+@pytest.mark.parametrize("echo", ["reload\r\n", "\x07reload\r\n"])
+def test_an_unknown_question_is_quoted_and_not_answered(
+    question: str, echo: str
+) -> None:
+    script = _Script((echo + question).encode(), TimeoutError("timed out"))
+    with pytest.raises(CliUnansweredError, match="did not answer") as asked:
+        script.driver.run_reload()
+    quoted = question.rpartition("\n")[2].replace("\x07", "").strip()
+    assert repr(quoted) in str(asked.value)
+    assert script.sent == [b"reload\r"]
+
+
+@pytest.mark.parametrize("question", ANSWERED)
+def test_a_known_reload_question_is_answered_wherever_it_is_cut(question: str) -> None:
+    raw = f"reload\r\n{question}".encode()
+    for cut in range(1, len(raw)):
+        script = _Script(raw[:cut], raw[cut:], b"y\r\n", b"")
+        script.driver.run_reload()
+        assert script.sent == [b"reload\r", b"y"], cut
+
+
+@pytest.mark.parametrize("question", SAVING)
+def test_an_offer_to_save_is_declined(question: str) -> None:
+    """The status line that follows mentions saving too, and asks nothing."""
+    script = _Script(
+        f"reload\r\n{question}".encode(),
+        f"n\r\nConfiguration Not Saved!\r\n{STACK}".encode(),
+        b"y\r\n",
+        b"",
+    )
     script.driver.run_reload()
     assert script.sent == [b"reload\r", b"n", b"y"]
 
 
-@pytest.mark.parametrize(
-    "question",
-    [
-        b"Are you sure? (y/n) ",  # the echoed "reload" does not count
-        b"Erase the startup configuration? (y/n) ",
-        b"Do you want to reload? (yes/no) ",  # not answered by one key
-        b"Save the configuration? [Y/N] ",
-        b"Write the configuration to flash before the reload? (y/n) ",
-        b"Reset to factory defaults? (y/n) ",
-    ],
-)
-def test_an_unknown_question_is_quoted_and_not_answered(question: bytes) -> None:
-    script = _Script(b"reload\r\n" + question)
-    with pytest.raises(CliCommandError, match="did not answer") as asked:
-        script.driver.run_reload()
-    assert question.decode().strip() in str(asked.value)
-    assert script.sent == [b"reload\r"]
+@pytest.mark.parametrize("question", UNANSWERED)
+@pytest.mark.parametrize("kind", ["ssh", "telnet"])
+def test_an_unknown_question_reboots_nothing(
+    kind: str, question: str, mock: VirtualSwitch, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cli_shell, "_RELOAD_QUESTION", f"\n{question}")
+    with pytest.raises(CliUnansweredError):
+        CliWriter(_transport(kind, mock, 2.0), MODEL).reboot(force=True)
+    assert mock.state.reboots == 0
+
+
+@pytest.mark.parametrize("question", ANSWERED)
+@pytest.mark.parametrize("kind", ["ssh", "telnet"])
+def test_a_status_line_after_the_refused_save_is_no_question(
+    kind: str, question: str, mock: VirtualSwitch, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mock.state.unsaved_changes = True
+    monkeypatch.setattr(
+        cli_shell, "_RELOAD_QUESTION", f"\nConfiguration Not Saved!\n{question}"
+    )
+    CliWriter(_transport(kind, mock, 10.0), MODEL).reboot(force=True)
+    assert mock.state.reboots == 1
+    assert mock.state.unsaved_changes
 
 
 @pytest.mark.parametrize("kind", ["ssh", "telnet"])
@@ -314,24 +382,33 @@ def test_a_session_class_without_a_method_does_not_pretend() -> None:
 
 
 @contextlib.contextmanager
-def _console(answers: dict[bytes, bytes], timeout: float) -> Iterator[ShellTransport]:
-    """A console transport on a pty. A line without an entry is answered with a
-    prompt, ``b""`` is silence."""
+def _console(
+    answers: dict[bytes, bytes], timeout: float, typed: list[bytes] | None = None
+) -> Iterator[ShellTransport]:
+    """A console transport on a pty that is logged in already.
+
+    A line without an entry in ``answers`` is answered with a prompt, ``b""`` is
+    silence. After an answer that ends in ``) `` the next key is a line of its own.
+    ``typed`` collects what the transport sent."""
     pytest.importorskip("serial")
     from netgear_switch.transport.cli.console import ConsoleCliTransport
 
     master, slave = os.openpty()
     tty.setraw(slave)
+    typed = [] if typed is None else typed
 
     def answer() -> None:
-        buf = b""
+        line, one_key = b"", False
         with contextlib.suppress(OSError):
             while data := os.read(master, 4096):
-                buf += data.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
-                while b"\n" in buf:
-                    line, _, buf = buf.partition(b"\n")
-                    if line:
-                        os.write(master, answers.get(line, line + b"\r\n(SW) #"))
+                typed.append(data)
+                for byte in data.replace(b"\n", b""):
+                    if byte != 0x0D:
+                        line += bytes((byte,))
+                    if byte == 0x0D or one_key:
+                        reply = answers.get(line, line + b"\r\n(SW) #")
+                        os.write(master, reply)
+                        line, one_key = b"", reply.endswith(b") ")
 
     threading.Thread(target=answer, daemon=True).start()
     session = ConsoleCliTransport(
@@ -347,12 +424,79 @@ def _console(answers: dict[bytes, bytes], timeout: float) -> Iterator[ShellTrans
 
 def test_a_console_reload_has_an_unknown_outcome() -> None:
     """No connection drops there, and no capture shows what a reboot prints."""
-    answers = {b"reload": b"reload\r\nReload the switch? (y/n) "}
+    answers = {b"reload": b"reload\r\n" + STACK.encode(), b"y": b"y\r\n"}
     with (
         _console(answers, 0.6) as session,
         pytest.raises(CliTimeoutError, match="'reload' was sent, outcome unknown"),
     ):
         CliWriter(session, MODEL).reboot(force=True)
+
+
+@pytest.mark.parametrize("question", ANSWERED)
+def test_a_console_reload_answers_known_questions(question: str) -> None:
+    typed: list[bytes] = []
+    status = f"n\r\nConfiguration Not Saved!\r\n{question.strip()} "
+    answers = {
+        b"reload": b"reload\r\n" + SAVE.encode(),
+        b"n": status.encode(),
+        b"y": b"y\r\n",
+    }
+    with (
+        _console(answers, 0.6, typed) as session,
+        pytest.raises(CliTimeoutError, match="'reload' was sent, outcome unknown"),
+    ):
+        CliWriter(session, MODEL).reboot(force=True)
+    assert b"".join(typed).endswith(b"reload\rny")
+
+
+@pytest.mark.parametrize("question", UNANSWERED)
+def test_a_console_is_left_alone_with_a_question_it_does_not_know(
+    question: str,
+) -> None:
+    typed: list[bytes] = []
+    answers = {b"reload": b"reload\r\n" + question.encode()}
+    with _console(answers, 0.6, typed) as session:
+        with pytest.raises(CliUnansweredError):
+            CliWriter(session, MODEL).reboot(force=True)
+        for _ in range(2):
+            with pytest.raises(CliConnectError, match="still waiting for an answer"):
+                session.connect()
+    assert b"".join(typed).endswith(b"reload\r")
+
+
+@pytest.mark.parametrize(
+    ("screen", "says"),
+    [
+        (b"\r\nReset all settings? (y/n) ", "Reset all settings"),
+        (b"\r\nReset all settings?", "Reset all settings"),
+        (b"\r\n" + STACK.encode(), "reload the stack"),
+        (b"\r\nPress a key to stop the boot", "Press a key"),
+        (b"", "shows ''"),
+    ],
+)
+def test_no_credential_is_typed_into_a_strange_console(
+    screen: bytes, says: str
+) -> None:
+    """A question left by somebody else: a "y" in a password would answer it."""
+    typed: list[bytes] = []
+    with (
+        _console({b"": screen}, 0.6, typed) as session,
+        pytest.raises(CliConnectError, match=re.escape(says)),
+    ):
+        session.connect()
+    assert b"".join(typed) == b"\r"
+
+
+def test_the_console_login_types_what_it_is_asked_for() -> None:
+    typed: list[bytes] = []
+    answers = {
+        b"": b"\r\nUser:",
+        b"admin": b"admin\r\nPassword:",
+        b"password": b"********\r\n(SW) >",
+    }
+    with _console(answers, 0.6, typed) as session:
+        session.connect()
+    assert b"".join(typed).startswith(b"\radmin\r\npassword\r\nenable\r")
 
 
 def test_a_refused_console_reload_is_an_error_with_the_answer() -> None:
@@ -391,7 +535,7 @@ def test_the_console_refuses_commands_after_a_late_answer() -> None:
         buf = b""
         with contextlib.suppress(OSError):
             while data := os.read(master, 4096):
-                buf += data
+                buf += data.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
                 while b"\n" in buf:
                     line, _, buf = buf.partition(b"\n")
                     line = line.strip()

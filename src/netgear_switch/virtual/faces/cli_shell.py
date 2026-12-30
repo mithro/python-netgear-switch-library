@@ -52,12 +52,13 @@ if TYPE_CHECKING:
 _CR, _LF = 0x0D, 0x0A
 _ERASE = (0x08, 0x7F)
 
-# ASSUMED, both the wording and that the first is asked at all, and only while
-# something is unsaved: no reload dialogue has been recorded on any switch.
+# No reload dialogue has been captured. The first is ASSUMED, both its wording and
+# that it is asked, and only while something is unsaved. The second is REPORTED for
+# an M4300 (transport/cli/session.py, _RELOAD_QUESTIONS) and assumed for the others.
 _SAVE_QUESTION = (
     "\nThe system has unsaved changes.\nWould you like to save them now? (y/n) "
 )
-_RELOAD_QUESTION = "\nAre you sure you want to reload the switch? (y/n) "
+_RELOAD_QUESTION = "\nAre you sure you want to reload the stack? (y/n) "
 _JOIN_TIMEOUT = 10.0
 
 _COPY_SCP_RE = re.compile(r"^copy\s+scp://\S+\s+\S+$")
