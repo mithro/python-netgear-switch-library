@@ -331,8 +331,8 @@ def test_gs110emx_http_pvids_grounded_in_real_capture() -> None:
 def test_gs110emx_http_vlans_grounded_in_real_capture() -> None:
     """Cf8021q.html VLAN list + one vlanMembership.html page per VLAN (real
     captures, gs110emx1 firmware 1.0.2.8): all 12 VLANs, each with ITS OWN
-    membership. Port 6 is the access port for VLAN 4 on that switch (PVID 4), so
-    it is the one port that is tagged in VLAN 1 and untagged in VLAN 4."""
+    membership. The web UI shows port 6 (PVID 4) tagged in VLAN 1 and untagged in
+    VLAN 4; NSDP on the same switch reports it tagged in VLAN 4 (issue #20)."""
     reader = HttpReader(_FakeSession(_gs110emx_pages()), get_model("gs110emx"))
     vlans = {v.vlan_id: v for v in reader.get_vlans()}
     assert set(vlans) == set(_GS110EMX_VIDS)

@@ -41,10 +41,13 @@ _VIDS = (1, 4, 5, 6, 7, 10, 20, 21, 41, 90, 99, 121)
 def emx() -> Iterator[tuple[VirtualSwitch, HttpClient]]:
     sw = VirtualSwitch(model="gs110emx")
     sw.state = seed_gs110emx_fw1028()
-    # The seed's VLAN table was read over NSDP, which reports port 6 TAGGED in
-    # VLAN 4. That switch's own web UI shows it UNTAGGED there (hiddenMem
-    # "2222212222", and port 6's PVID is 4), and these tests compare against
-    # web-UI captures, so the web UI's answer is used here.
+    # The two backends disagree about one port on the real switch (gs110emx1,
+    # 10.1.5.25, firmware 1.0.2.8, measured 2026-10-14): NSDP reports port 6
+    # TAGGED in VLAN 4, the web UI shows it UNTAGGED (hiddenMem "2222212222").
+    # Both report PVID 4 for port 6 and agree on VLAN 1. Which is right is not
+    # known: the raw NSDP record was not captured. Issue #20 tracks it. The seed
+    # holds NSDP's answer; these tests compare against web-UI captures, so they
+    # need the web UI's.
     sw.state.vlans[4].untagged = {6}
     sw.start()
     client = HttpClient(f"127.0.0.1:{sw.http_port}", "password", _SPEC)
