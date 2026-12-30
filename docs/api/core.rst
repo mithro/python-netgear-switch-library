@@ -20,6 +20,11 @@ Capabilities
 
 .. automodule:: netgear_switch.capabilities
 
+Matrix export
+-------------
+
+.. automodule:: netgear_switch.parity
+
 Configuration
 -------------
 
