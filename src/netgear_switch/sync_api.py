@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from typing import TYPE_CHECKING, Any, TypeVar
 
@@ -29,6 +30,8 @@ from .nsdp_write import NsdpWriter
 from .registry import Backend
 from .snmp_read import SnmpReader, read_system_info
 from .snmp_write import PoeCycleTimeouts, SnmpWriter
+
+_log = logging.getLogger(__name__)
 
 _DEFAULT_POE_TIMEOUTS = PoeCycleTimeouts()
 
@@ -252,12 +255,13 @@ class SyncSwitch:
         # caller lets the facade build the SSH transport on demand). Only the
         # CLI cert-deploy path uses it today.
         self._cli_client = cli_client
-        # A self-built HttpClient is the ONLY backend that holds a persistent
-        # connection worth closing (SNMP/NSDP clients are built fresh per call
-        # and need no equivalent teardown). Tracked separately from
-        # `_http_client` so `close()` only ever tears down a client THIS facade
-        # built -- never one the caller injected and therefore owns.
+        # The sessions THIS facade built and close() must end: one HttpClient,
+        # and a CLI session (SSH/telnet) for each of the reader and the writer.
+        # Tracked apart from `_http_client`/`_cli_client` so close() never
+        # touches one the caller injected and therefore owns. SNMP and NSDP
+        # hold no connection and need no teardown.
         self._built_http_client: HttpClient | None = None
+        self._built_cli_sessions: list[CliSession] = []
         self._reader_cache: dict[Backend, _AnyReader] = {}
         self._writer_cache: dict[Backend, _AnyWriter] = {}
         self.protected_ports = protected_ports
@@ -274,11 +278,36 @@ class SyncSwitch:
         self.close()
 
     def close(self) -> None:
-        """Release the HTTP client THIS facade built (never one injected by
-        the caller). Safe to call even when no HTTP op was ever dispatched."""
+        """Close every session THIS facade built -- web UI, SSH and telnet --
+        and never one the caller injected. Safe to call twice, or when nothing
+        was ever opened; an op after it opens a new session.
+
+        Does not raise: it runs in cleanup paths, where raising would replace
+        the error that led there. A session that fails to close is logged, with
+        the host and model, and the others are still closed."""
+        sessions: list[HttpClient | CliSession] = [*self._built_cli_sessions]
         if self._built_http_client is not None:
-            self._built_http_client.close()
-            self._built_http_client = None
+            sessions.append(self._built_http_client)
+        self._built_cli_sessions = []
+        self._built_http_client = None
+        # A cached CLI reader/writer holds its session, and would quietly reopen
+        # it where the next close() could not find it.
+        self._reader_cache.clear()
+        self._writer_cache.clear()
+        for session in sessions:
+            self._close_session(session)
+
+    def _close_session(self, session: HttpClient | CliSession) -> None:
+        try:
+            session.close()
+        except Exception:
+            _log.warning(
+                "%s (%s): closing the %s failed",
+                self.host,
+                self.model.key,
+                type(session).__name__,
+                exc_info=True,
+            )
 
     @classmethod
     def from_config(
@@ -1032,12 +1061,15 @@ class SyncSwitch:
     def _cli_session(self) -> CliSession:
         """Return a ready CLI session: the injected one, else a freshly-built SSH
         transport (username ``admin``, reusing the web-admin password as the CLI
-        password by default -- exactly like ``_reader_for(CLI)``)."""
+        password by default -- exactly like ``_reader_for(CLI)``). A built one is
+        tracked, so ``close()`` ends it."""
         if self._cli_client is not None:
             return self._cli_client
-        return build_sync_cli_client(
+        session = build_sync_cli_client(
             self.host, "admin", self._resolve_http_password(), self.model
         )
+        self._built_cli_sessions.append(session)
+        return session
 
     def upload_certificate_scp(
         self,
@@ -1095,4 +1127,5 @@ class SyncSwitch:
         finally:
             # Only tear down a session THIS facade built; never one injected.
             if self._cli_client is None:
-                session.close()
+                self._built_cli_sessions.remove(session)
+                self._close_session(session)

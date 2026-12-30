@@ -8,7 +8,7 @@ from netgear_switch.models import VlanMode
 from netgear_switch.protocols.snmp import oids
 from netgear_switch.protocols.snmp.client import SnmpRow
 from netgear_switch.protocols.snmp.write import SetVarbind, encode_port_bitmap
-from netgear_switch.registry import get_model
+from netgear_switch.registry import Backend, get_model
 from netgear_switch.snmp_write import PoeCycleTimeouts
 from netgear_switch.sync_api import SyncSwitch, detect_model
 from snmp_fakes import walk_by_prefix
@@ -850,9 +850,7 @@ def test_http_password_resolved_lazily(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_http_client_closed_after_http_routed_op(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # HTTP is the only one of the three backends holding a persistent
-    # connection (SNMP/NSDP build fresh per call and need no teardown); the
-    # facade must close any HttpClient IT builds, via context-manager exit.
+    # The facade must close any HttpClient IT builds, via context-manager exit.
     from netgear_switch.registry import get_model
     from netgear_switch.sync_api import SyncSwitch
 
@@ -935,6 +933,87 @@ def test_injected_http_client_is_never_closed_by_facade() -> None:
         sw.get_poe(backend=Backend.HTTP)
     # __exit__ ran close() above; no AssertionError means the injected
     # session's close() was correctly never invoked.
+
+
+# --- close() ends every session the facade built ---------------------------
+
+
+class _CliSpy:
+    """A CLI session that records being closed, and can fail to close."""
+
+    def __init__(self, *, fail: bool = False) -> None:
+        self.closes = 0
+        self._fail = fail
+
+    def run(self, command: str) -> str:
+        return ""
+
+    def close(self) -> None:
+        self.closes += 1
+        if self._fail:
+            raise OSError("the link is gone")
+
+
+def _switch_with_built_cli(
+    monkeypatch: pytest.MonkeyPatch, sessions: list[_CliSpy], key: str = "gsm7252ps"
+) -> SyncSwitch:
+    pending = iter(sessions)
+    monkeypatch.setattr(
+        "netgear_switch.sync_api.build_sync_cli_client",
+        lambda host, username, password, model: next(pending),
+    )
+    return SyncSwitch(get_model(key), "sw.example", http_password="x")
+
+
+@pytest.mark.parametrize(
+    ("key", "backend"),
+    [("gsm7252ps", Backend.SSH), ("gsm7228ps", Backend.TELNET)],
+)
+def test_close_ends_the_cli_sessions_the_facade_built(
+    monkeypatch: pytest.MonkeyPatch, key: str, backend: Backend
+) -> None:
+    """The reader and the writer each open one. Unclosed, the long-lived MCP
+    server left an SSH or telnet login behind on the switch per call."""
+    spies = [_CliSpy(), _CliSpy(), _CliSpy()]
+    sw = _switch_with_built_cli(monkeypatch, spies, key)
+    sw._read(lambda r: r.session.run("x"), backend)
+    sw._write(lambda w: w.session.run("x"), backend)
+    sw.close()
+    sw.close()  # safe twice: nothing is closed again
+    assert [s.closes for s in spies] == [1, 1, 0]
+    # An op after close() opens a new session, which the next close() ends.
+    sw._read(lambda r: r.session.run("x"), backend)
+    sw.close()
+    assert [s.closes for s in spies] == [1, 1, 1]
+
+
+def test_an_injected_cli_session_is_never_closed_by_the_facade() -> None:
+    spy = _CliSpy()
+    with SyncSwitch(get_model("gsm7252ps"), "sw.example", cli_client=spy) as sw:
+        sw._read(lambda r: r.session.run("x"), Backend.SSH)
+    assert spy.closes == 0
+
+
+def test_one_failing_close_neither_stops_the_others_nor_hides_the_error(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    spies = [_CliSpy(fail=True), _CliSpy()]
+    http = _CliSpy()
+    monkeypatch.setattr(
+        "netgear_switch.sync_api.build_sync_http_client",
+        lambda host, password, model: http,
+    )
+    sw = _switch_with_built_cli(monkeypatch, spies)
+    sw._read(lambda r: r.session.run("x"), Backend.SSH)
+    sw._write(lambda w: w.session.run("x"), Backend.SSH)
+    sw._http_session()
+    with pytest.raises(ValueError, match="the original error"), sw:
+        raise ValueError("the original error")
+    assert [s.closes for s in (*spies, http)] == [1, 1, 1]
+    [record] = caplog.records
+    assert "sw.example" in record.getMessage()
+    assert "gsm7252ps" in record.getMessage()
+    assert "the link is gone" in caplog.text
 
 
 # --- Task 2: model detection (detect_model / SyncSwitch.identify) ----------
