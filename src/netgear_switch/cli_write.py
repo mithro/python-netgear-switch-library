@@ -52,6 +52,7 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING
 
+from ._read_back import read_back
 from .cli_read import CliReader
 from .errors import (
     CliCommandError,
@@ -623,7 +624,8 @@ class CliWriter:
         )
         deadline = clock() + (limits.off_timeout if not on else limits.on_timeout)
         while True:
-            after = self._poe_status(port)
+            with read_back(f"PoE admin for port {port} -> {on}", before):
+                after = self._poe_status(port)
             if after is not None and after.admin_enabled == on:
                 return
             if clock() >= deadline:
@@ -659,13 +661,18 @@ class CliWriter:
             [self._spec.configure_cmd, self._spec.interface(port)],
             [self._spec.poe_reset_cmd],
         )
+
+        def status() -> PoEStatus | None:
+            with read_back(f"PoE reset of port {port}", before):
+                return self._poe_status(port)
+
         deadline = clock() + timeouts.on_timeout
-        while not recovered(self._poe_status(port)):
+        while not recovered(status()):
             if clock() >= deadline:
                 raise WriteVerificationError(
                     timeout_message.format(timeout=timeouts.on_timeout),
                     before=before,
-                    after=self._poe_status(port),
+                    after=status(),
                 )
             sleep(timeouts.poll_interval)
 

@@ -14,6 +14,7 @@ import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from ._read_back import port_may_stay_off, read_back
 from .errors import (
     ProtectedPortError,
     UnsupportedCapabilityError,
@@ -435,7 +436,8 @@ class SnmpWriter:
             self._guard(port, force)  # turning PoE off is disruptive
         before = self._poe_status(port)
         self.client.set(SetVarbind(_poe_admin_oid(port), 1 if on else 2, "i"))
-        after = self._poe_status(port)
+        with read_back(f"PoE admin for port {port} -> {on}", before):
+            after = self._poe_status(port)
         if after is None or after.admin_enabled != on:
             raise WriteVerificationError(
                 f"PoE admin for port {port} did not read back as {on}",
@@ -461,26 +463,38 @@ class SnmpWriter:
         Shared by ``cycle_poe`` (recovery = delivering) and ``clear_poe_fault``
         (recovery = delivering OR searching, i.e. detect has left FAULT)."""
         before = self._poe_status(port)
+        step = f"PoE port {port} off, the first half of a power cycle,"
+
+        def status() -> PoEStatus | None:
+            with read_back(step, before):
+                return self._poe_status(port)
+
+        def is_off() -> bool:
+            with read_back(step, before):
+                return _poe_is_off(self._poe_status(port), self._port_up(port))
+
         # Phase 1: off, poll until unused/searching + link down.
         self.client.set(SetVarbind(_poe_admin_oid(port), 2, "i"))
         deadline = clock() + timeouts.off_timeout
-        while not _poe_is_off(self._poe_status(port), self._port_up(port)):
+        while not is_off():
             if clock() >= deadline:
                 raise WriteVerificationError(
                     f"PoE port {port} did not turn off within {timeouts.off_timeout}s",
                     before=before,
-                    after=self._poe_status(port),
+                    after=status(),
                 )
             sleep(timeouts.poll_interval)
         # Phase 2: on, poll until the caller's recovery predicate is met.
-        self.client.set(SetVarbind(_poe_admin_oid(port), 1, "i"))
+        step = f"PoE port {port} on, the second half of a power cycle,"
+        with port_may_stay_off(port, before):
+            self.client.set(SetVarbind(_poe_admin_oid(port), 1, "i"))
         deadline = clock() + timeouts.on_timeout
-        while not on_recovered(before, self._poe_status(port)):
+        while not on_recovered(before, status()):
             if clock() >= deadline:
                 raise WriteVerificationError(
                     on_timeout_message.format(timeout=timeouts.on_timeout),
                     before=before,
-                    after=self._poe_status(port),
+                    after=status(),
                 )
             sleep(timeouts.poll_interval)
 
@@ -1069,7 +1083,8 @@ class AsyncSnmpWriter:
             self._guard(port, force)
         before = await self._poe_status(port)
         await self.client.set(SetVarbind(_poe_admin_oid(port), 1 if on else 2, "i"))
-        after = await self._poe_status(port)
+        with read_back(f"PoE admin for port {port} -> {on}", before):
+            after = await self._poe_status(port)
         if after is None or after.admin_enabled != on:
             raise WriteVerificationError(
                 f"PoE admin for port {port} did not read back as {on}",
@@ -1097,26 +1112,40 @@ class AsyncSnmpWriter:
         undefined for a repeated OID, so a real agent may reject it or
         collapse it and silently defeat the off->on re-arm)."""
         before = await self._poe_status(port)
+        step = f"PoE port {port} off, the first half of a power cycle,"
+
+        async def status() -> PoEStatus | None:
+            with read_back(step, before):
+                return await self._poe_status(port)
+
+        async def is_off() -> bool:
+            with read_back(step, before):
+                return _poe_is_off(
+                    await self._poe_status(port), await self._port_up(port)
+                )
+
         # Phase 1: off, poll until unused/searching + link down.
         await self.client.set(SetVarbind(_poe_admin_oid(port), 2, "i"))
         deadline = clock() + timeouts.off_timeout
-        while not _poe_is_off(await self._poe_status(port), await self._port_up(port)):
+        while not await is_off():
             if clock() >= deadline:
                 raise WriteVerificationError(
                     f"PoE port {port} did not turn off within {timeouts.off_timeout}s",
                     before=before,
-                    after=await self._poe_status(port),
+                    after=await status(),
                 )
             await sleep(timeouts.poll_interval)
         # Phase 2: on, poll until the caller's recovery predicate is met.
-        await self.client.set(SetVarbind(_poe_admin_oid(port), 1, "i"))
+        step = f"PoE port {port} on, the second half of a power cycle,"
+        with port_may_stay_off(port, before):
+            await self.client.set(SetVarbind(_poe_admin_oid(port), 1, "i"))
         deadline = clock() + timeouts.on_timeout
-        while not on_recovered(before, await self._poe_status(port)):
+        while not on_recovered(before, await status()):
             if clock() >= deadline:
                 raise WriteVerificationError(
                     on_timeout_message.format(timeout=timeouts.on_timeout),
                     before=before,
-                    after=await self._poe_status(port),
+                    after=await status(),
                 )
             await sleep(timeouts.poll_interval)
 
