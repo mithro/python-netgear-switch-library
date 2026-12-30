@@ -30,6 +30,8 @@ import tty
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import pytest
+
 if TYPE_CHECKING:
     from collections.abc import Callable
 
@@ -317,10 +319,16 @@ def assert_reader_reads_real_gsm7252ps(reader: CliReader) -> None:
     assert lldp[0].local_port == 1
     assert lldp[0].remote_sys_name == "rpi5-pmod"
 
-    # get_poe -> `show poe port info all`.
+    # `show poe port info all`: the capture holds 15 of the 48 ports. So its bytes
+    # are parsed here directly, and get_poe refuses them.
+    from netgear_switch.errors import CliCommandError
     from netgear_switch.models import PoEDetect
 
-    poe = {p.port: p for p in reader.get_poe()}
+    text = reader.session.run("show poe port info all")
+    poe = {p.port: p for p in parse.parse_poe(text)}
+    assert len(poe) == 15
+    with pytest.raises(CliCommandError, match="answered 15: missing"):
+        reader.get_poe()
     assert poe[1].detect is PoEDetect.DELIVERING
     assert poe[1].power_mw == 3600
 

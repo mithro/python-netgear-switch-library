@@ -4,6 +4,7 @@ import asyncio
 
 import pytest
 
+from http_specs import GS305EP_POE_PAGE
 from netgear_switch.aio_api import AsyncSwitch, async_detect_model
 from netgear_switch.config import SwitchConfig
 from netgear_switch.errors import UnsupportedCapabilityError
@@ -13,7 +14,7 @@ from netgear_switch.protocols.snmp.client import SnmpRow
 from netgear_switch.protocols.snmp.write import SetVarbind, encode_port_bitmap
 from netgear_switch.registry import get_model
 from netgear_switch.snmp_write import PoeCycleTimeouts
-from snmp_fakes import walk_by_prefix
+from snmp_fakes import walk_by_prefix, whole_poe_table
 
 
 class FakeAsyncClient:
@@ -99,10 +100,7 @@ def test_snapshot_on_plus_model_uses_nsdp_and_skips_unsupported_sections() -> No
         async def login(self) -> None: ...
         async def get_page(self, path: str) -> str:
             if path == "/getPoePortStatus.cgi":
-                return (
-                    '<tr class="portID"><td>1</td><td>Delivering</td>'
-                    "<td>12800</td></tr>"
-                )
+                return GS305EP_POE_PAGE
             return "<input name='hash' value='h'>"
 
         async def post_form(self, path: str, data: dict[str, str]) -> str:
@@ -145,7 +143,9 @@ def test_reader_builds_default_client_when_not_injected(
     """When no client injected, _reader() calls builder; verify the default branch."""
     build_calls: list[tuple[str, str | None]] = []
 
-    def fake_build(host: str, community: str | None) -> FakeAsyncClient:
+    def fake_build(
+        host: str, community: str | None, *, timeout: float | None = None
+    ) -> FakeAsyncClient:
         build_calls.append((host, community))
         return FakeAsyncClient(_ports_tables())
 
@@ -196,10 +196,14 @@ def _all_writes_tables() -> dict[str, list[SnmpRow]]:
     tables = _ports_tables()
     tables.update(
         {
-            oids.PETH_PSE_PORT_TABLE: [
-                SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.3.1.1", 1, "INTEGER"),
-                SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.6.1.1", 3, "INTEGER"),
-            ],
+            oids.PETH_PSE_PORT_TABLE: whole_poe_table(
+                [
+                    SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.3.1.1", 1, "INTEGER"),
+                    SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.6.1.1", 3, "INTEGER"),
+                    SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.7.1.1", 4, "INTEGER"),
+                    SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.10.1.1", 1, "INTEGER"),
+                ]
+            ),
             oids.DOT1Q_PVID: [SnmpRow(f"{oids.DOT1Q_PVID}.1", 1, "Gauge32")],
             oids.DOT1Q_VLAN_STATIC_NAME: [
                 SnmpRow(
@@ -267,10 +271,12 @@ class AllWritesRecordingAsyncClient(FakeAsyncClient):
             port = int(vb.oid.rsplit(".", 1)[1])
             on = int(vb.value) == 1
             pse = oids.PETH_PSE_PORT_TABLE
-            self._tables[pse] = [
-                SnmpRow(f"{pse}.3.1.{port}", 1 if on else 2, "INTEGER"),
-                SnmpRow(f"{pse}.6.1.{port}", 3 if on else 1, "INTEGER"),
-            ]
+            self._tables[pse] = whole_poe_table(
+                [
+                    SnmpRow(f"{pse}.3.1.{port}", 1 if on else 2, "INTEGER"),
+                    SnmpRow(f"{pse}.6.1.{port}", 3 if on else 1, "INTEGER"),
+                ]
+            )
             self._tables[oids.IF_OPER_STATUS] = [
                 SnmpRow(f"{oids.IF_OPER_STATUS}.{port}", 1 if on else 2, "INTEGER")
             ]
@@ -442,7 +448,7 @@ def test_from_config_write_community_resolves_lazily_not_at_construction(
     monkeypatch.delenv("NETGEAR_WRITE_UNSET", raising=False)
     monkeypatch.setattr(
         "netgear_switch.aio_api.build_async_snmp_client",
-        lambda host, community: FakeAsyncClient(_ports_tables()),
+        lambda host, community, timeout=None: FakeAsyncClient(_ports_tables()),
     )
 
     # Construction resolves nothing -> no CredentialError here.
@@ -463,11 +469,13 @@ def test_from_config_write_community_resolves_and_writes_when_set(
     monkeypatch.setenv("NETGEAR_WRITE_OK", "wcomm")
     monkeypatch.setattr(
         "netgear_switch.aio_api.build_async_snmp_client",
-        lambda host, community: FakeAsyncClient(_ports_tables()),
+        lambda host, community, timeout=None: FakeAsyncClient(_ports_tables()),
     )
     build_calls: list[tuple[str, str | None]] = []
 
-    def fake_build_write(host: str, community: str | None) -> RecordingAsyncWriteClient:
+    def fake_build_write(
+        host: str, community: str | None, *, timeout: float | None = None
+    ) -> RecordingAsyncWriteClient:
         build_calls.append((host, community))
         return RecordingAsyncWriteClient(_ports_tables())
 
@@ -506,7 +514,9 @@ def test_write_community_resolver_invoked_at_most_once_across_writes(
 
     monkeypatch.setattr(
         "netgear_switch.aio_api.build_async_snmp_write_client",
-        lambda host, community: RecordingAsyncWriteClient(_ports_tables()),
+        lambda host, community, timeout=None: RecordingAsyncWriteClient(
+            _ports_tables()
+        ),
     )
 
     sw = AsyncSwitch(
@@ -526,7 +536,9 @@ def test_resolve_write_community_explicit_value_wins_over_resolver(
     the first write, without even consulting the resolver closure."""
     build_calls: list[tuple[str, str | None]] = []
 
-    def fake_build_write(host: str, community: str | None) -> RecordingAsyncWriteClient:
+    def fake_build_write(
+        host: str, community: str | None, *, timeout: float | None = None
+    ) -> RecordingAsyncWriteClient:
         build_calls.append((host, community))
         return RecordingAsyncWriteClient(_ports_tables())
 
@@ -554,7 +566,9 @@ def test_resolve_write_community_defaults_to_none_without_community_or_resolver(
     client is built with ``community=None``."""
     build_calls: list[tuple[str, str | None]] = []
 
-    def fake_build_write(host: str, community: str | None) -> RecordingAsyncWriteClient:
+    def fake_build_write(
+        host: str, community: str | None, *, timeout: float | None = None
+    ) -> RecordingAsyncWriteClient:
         build_calls.append((host, community))
         return RecordingAsyncWriteClient(_ports_tables())
 
@@ -677,10 +691,7 @@ def test_gs305ep_poe_needs_an_explicit_http_backend() -> None:
         async def login(self) -> None: ...
         async def get_page(self, path: str) -> str:
             if path == "/getPoePortStatus.cgi":
-                return (
-                    '<tr class="portID"><td>1</td><td>Delivering</td>'
-                    "<td>12800</td></tr>"
-                )
+                return GS305EP_POE_PAGE
             return "<input name='hash' value='h'>"
 
         async def post_form(self, path: str, data: dict[str, str]) -> str:
@@ -776,10 +787,7 @@ def test_http_client_closed_after_http_routed_op(
 
         async def get_page(self, path: str) -> str:
             if path == "/getPoePortStatus.cgi":
-                return (
-                    '<tr class="portID"><td>1</td><td>Delivering</td>'
-                    "<td>12800</td></tr>"
-                )
+                return GS305EP_POE_PAGE
             return "<input name='hash' value='h'>"
 
         async def post_form(self, path: str, data: dict[str, str]) -> str:
@@ -823,10 +831,7 @@ def test_injected_http_client_is_never_closed_by_facade() -> None:
 
         async def get_page(self, path: str) -> str:
             if path == "/getPoePortStatus.cgi":
-                return (
-                    '<tr class="portID"><td>1</td><td>Delivering</td>'
-                    "<td>12800</td></tr>"
-                )
+                return GS305EP_POE_PAGE
             return "<input name='hash' value='h'>"
 
         async def post_form(self, path: str, data: dict[str, str]) -> str:
@@ -934,7 +939,9 @@ def test_async_detect_model_builds_default_client_when_not_injected(
 ) -> None:
     build_calls: list[tuple[str, str | None]] = []
 
-    def fake_build(host: str, community: str | None) -> FakeAsyncClient:
+    def fake_build(
+        host: str, community: str | None, *, timeout: float | None = None
+    ) -> FakeAsyncClient:
         build_calls.append((host, community))
         return FakeAsyncClient(_system_info_tables("NETGEAR GSM7252PS"))
 
@@ -959,3 +966,21 @@ def test_async_switch_identify_reflects_device_not_bound_model() -> None:
     sw = AsyncSwitch(get_model("gsm7252ps"), "host", snmp_client=client)
     detected = asyncio.run(sw.identify())
     assert detected.key == "gs110emx"
+
+
+def test_identify_waits_as_long_as_the_model_needs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    timeouts: list[float | None] = []
+
+    def fake_build(
+        host: str, community: str | None, *, timeout: float | None = None
+    ) -> FakeAsyncClient:
+        timeouts.append(timeout)
+        return FakeAsyncClient(_system_info_tables("NETGEAR GSM7252PS"))
+
+    monkeypatch.setattr("netgear_switch.aio_api.build_async_snmp_client", fake_build)
+    for key in ("gs728tpp", "gsm7252ps"):
+        switch = AsyncSwitch(get_model(key), "sw.example", snmp_community="read")
+        asyncio.run(switch.identify())
+    assert timeouts == [10.0, None]

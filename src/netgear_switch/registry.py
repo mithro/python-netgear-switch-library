@@ -121,6 +121,9 @@ class SwitchModel:
     # the GSM7252PS, but firmware differs between SKUs of one family
     # (CLAUDE.md principle 3), so they stay False until one is captured.
     snmp_event_log: bool = False
+    # Seconds the async SNMP client waits for one answer; None is its default (2).
+    # The sync client always waits 10.
+    snmp_async_timeout: float | None = None
 
     @property
     def has_mac_table(self) -> bool:
@@ -142,6 +145,7 @@ def _model(
     snmp_vlan_split_membership_writes: bool = False,
     snmp_can_create_vlan: bool = True,
     snmp_event_log: bool = False,
+    snmp_async_timeout: float | None = None,
 ) -> SwitchModel:
     return SwitchModel(
         key=key,
@@ -156,6 +160,7 @@ def _model(
         snmp_vlan_split_membership_writes=snmp_vlan_split_membership_writes,
         snmp_can_create_vlan=snmp_can_create_vlan,
         snmp_event_log=snmp_event_log,
+        snmp_async_timeout=snmp_async_timeout,
     )
 
 
@@ -384,6 +389,11 @@ _MODELS: dict[str, SwitchModel] = {
             # surface (membership, PVID, destroy) works over SNMP, and creation
             # works over HTTP.
             snmp_can_create_vlan=False,
+            # Its PoE table takes about 0.35 s a row, so an answer of 10 rows takes
+            # 3.5 s, and the async client's default of 2 s, tried twice, failed on
+            # 10.2.5.10 (2026-12-30). 10 s is the sync client's
+            # value. With it the async get_poe read all 24 ports there (same day).
+            snmp_async_timeout=10.0,
         ),
         _model(
             "gs105pe",

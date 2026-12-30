@@ -17,7 +17,9 @@ from ...models import (
     LLDPNeighbor,
     MacEntry,
     MgmtIpConfig,
+    PoEClass,
     PoEDetect,
+    PoEPriority,
     PoEStatus,
     PortStats,
     PortStatus,
@@ -628,19 +630,93 @@ DETECT_MAP: dict[int, PoEDetect] = {
 }
 
 
+# pethPsePortPowerPriority. RFC 3621 defines critical(1), high(2), low(3), and the
+# FASTPATH switches do not follow it: all 112 PoE ports of a gsm7252ps, a
+# gsm7228ps and an m4300-16x answer 4 (tests/fixtures/snmp/*_poe.txt, 2026-12-30).
+# Their web pages said "Low" for the same 112 ports, but were captured in July
+# 2026, so the two were not read at the same time.
+#
+# Only the one code each family was seen to answer is named. The others stay
+# numbers: FASTPATH has four levels, so its 3 may well be medium, and the
+# GS728TPP's page has High/Medium/Low where the standard has critical/high/low.
+FASTPATH_POE_PRIORITY: Mapping[int, PoEPriority] = MappingProxyType(
+    {4: PoEPriority.LOW}
+)
+STANDARD_POE_PRIORITY: Mapping[int, PoEPriority] = MappingProxyType(
+    {3: PoEPriority.LOW}
+)
+
+# pethPsePortPowerClassifications: class0(1) .. class4(5). Checked per port
+# against the older web and CLI captures: see tests/test_poe_config.py.
+POE_CLASS_MAP: Mapping[int, PoEClass] = MappingProxyType(
+    {
+        1: PoEClass.CLASS0,
+        2: PoEClass.CLASS1,
+        3: PoEClass.CLASS2,
+        4: PoEClass.CLASS3,
+        5: PoEClass.CLASS4,
+    }
+)
+
+
+class PoeClassRowMissingError(SnmpError):
+    """A port was delivering power in one walk and had no class row in a later one.
+
+    Either the class walk was cut short, or the port stopped delivering between
+    the two walks. Reading again tells them apart.
+    """
+
+
+def _poe_class(
+    port: int, code: int | None, *, delivering: bool, on_every_port: bool
+) -> PoEClass:
+    if code is None:
+        if on_every_port:
+            raise SnmpError(f"PoE port {port} missing class (col 10)")
+        if delivering:
+            raise PoeClassRowMissingError(
+                f"PoE port {port} is delivering power but has no class row (col 10)"
+            )
+        return PoEClass.UNKNOWN
+    if code not in POE_CLASS_MAP:
+        raise SnmpError(f"PoE port {port} has class code {code}, outside 1-5 (col 10)")
+    return POE_CLASS_MAP[code]
+
+
+def _poe_priority(
+    port: int, codes: Mapping[int, PoEPriority], code: int | None
+) -> PoEPriority | str:
+    if code is None:
+        raise SnmpError(f"PoE port {port} missing priority (col 7)")
+    return codes.get(code, str(code))
+
+
 def parse_poe(
-    status: Sequence[SnmpRow], power_mw: Sequence[SnmpRow]
+    status: Sequence[SnmpRow],
+    power_mw: Sequence[SnmpRow] | None,
+    *,
+    priority_codes: Mapping[int, PoEPriority] | None = None,
+    class_on_every_port: bool = False,
 ) -> list[PoEStatus]:
     """Build PoE port status from RFC3621 pethPsePortTable + vendor mW.
 
-    ``status`` is a walk of pethPsePortTable; only columns 3 (admin) and 6
-    (detect) are honoured (the hard-won fix: never column 1). Rows are
+    ``status`` is a walk of pethPsePortTable; columns 3 (admin) and 6 (detect)
+    are required (the hard-won fix: never column 1). ``priority_codes`` says that
+    columns 7 (priority) and 10 (class) were walked too, and how this switch
+    numbers its priorities; without it both fields are ``None``. Every port has a
+    priority row. ``class_on_every_port`` says the same of class rows, as on the
+    GS728TPP. The FASTPATH switches have one only for a port that is delivering
+    power (65 of 65 on three switches, 2026-12-30, and on no other port), so there
+    an idle port reads ``PoEClass.UNKNOWN``, as on their web page. A row that
+    should be there and is not raises, since a walk can be cut short. Rows are
     grouped by ``(group, port)`` from the ``<col>.<group>.<port>`` instance
     suffix. A port present in the walk but missing either tracked column is
     drift (not absence) and raises SnmpError naming the offending port.
     ``power_mw`` is the vendor per-port power walk, matched to a port by the
-    final OID suffix component; a port without a vendor mW row gets
-    ``power_mw=None``.
+    final OID suffix component. ``None`` says the model has no such column (the
+    GS728TPP), and every port reads ``power_mw=None``. Otherwise an enabled port
+    without a row raises: idle ports have one too (48 of 48 on a gsm7252ps and a
+    gsm7228ps, 16 of 16 on an m4300-16x, four reads each, 2026-12-30).
     """
     from . import oids
 
@@ -653,7 +729,7 @@ def parse_poe(
         if len(parts) != 3:
             continue
         column = int(parts[0])
-        if column not in (3, 6):
+        if column not in (3, 6, 7, 10):
             continue
         try:
             key = (int(parts[1]), int(parts[2]))
@@ -665,12 +741,25 @@ def parse_poe(
 
     # vendor mW keyed by port index (2nd suffix component)
     mw: dict[int, int] = {}
-    for row in power_mw:
-        parts = row.oid.split(".")
+    for row in power_mw or ():
         try:
-            mw[int(parts[-1])] = int(row.value)
-        except ValueError:
-            continue
+            mw[int(row.oid.rsplit(".", 1)[1])] = int(row.value)
+        except ValueError as exc:
+            raise SnmpError(
+                f"non-integer PoE power {row.value!r} at {row.oid}"
+            ) from exc
+    if power_mw is not None:
+        # A port whose PoE is turned off may lack the row, and then reads None. A
+        # gsm7252ps has it, holding 0 (10.1.5.23, ports 12 and 16, 2026-12-30). No
+        # gsm7228ps or m4300-16x port was off, so they are not measured, and raising
+        # there would fail a set_poe(off) that the switch had accepted.
+        unpowered = sorted(
+            port
+            for (_group, port), c in cols.items()
+            if c.get(3) == 1 and port not in mw
+        )
+        if unpowered:
+            raise SnmpError(f"PoE ports {unpowered} have no vendor power row")
 
     result: list[PoEStatus] = []
     for (_group, port), c in sorted(cols.items()):
@@ -684,6 +773,21 @@ def parse_poe(
                 admin_enabled=c[3] == 1,
                 detect=DETECT_MAP.get(c[6], PoEDetect.UNKNOWN),
                 power_mw=mw.get(port),
+                priority=(
+                    None
+                    if priority_codes is None
+                    else _poe_priority(port, priority_codes, c.get(7))
+                ),
+                pd_class=(
+                    None
+                    if priority_codes is None
+                    else _poe_class(
+                        port,
+                        c.get(10),
+                        delivering=c[6] == 3,
+                        on_every_port=class_on_every_port,
+                    )
+                ),
             )
         )
     return result
