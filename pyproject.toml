@@ -39,8 +39,10 @@ http = ["httpx>=0.27"]
 # the pin is belt-and-suspenders. pyserial drives the serial-console transport;
 # the telnet transport needs nothing beyond the standard library.
 ssh = ["paramiko>=2.12,<3", "pyserial>=3.5"]
-# paramiko: the mock switch's SSH listener.
-testing = ["pysnmp>=7.0", "mcp>=1.2,<3", "paramiko>=2.12,<3"]
+# paramiko: the mock switch's SSH listener, i.e. its SERVER side, which the reason
+# for the [ssh] pin does not touch. Tested with 2.12, 3.5.1 and 4.0.0. paramiko 5
+# has no diffie-hellman-group14-sha1, the only key exchange of the gsm7252ps.
+testing = ["pysnmp>=7.0", "mcp>=1.2,<3", "paramiko>=2.12,<5"]
 # MCP server (ngsw-mcp): exposes the read/write API as MCP tools over stdio.
 mcp = ["mcp>=1.2,<3"]
 # Documentation build (docs/, published to Read the Docs). This extra pulls in
