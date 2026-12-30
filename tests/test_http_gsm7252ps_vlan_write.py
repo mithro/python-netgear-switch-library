@@ -213,8 +213,61 @@ def test_an_unreadable_read_back_says_the_write_was_sent(
     assert sent == [True]
 
 
+_WRITES = pytest.mark.parametrize(
+    ("op", "args"), [("create_vlan", (VLAN, "x")), ("delete_vlan", (141,))]
+)
+_BOTH_APIS = pytest.mark.parametrize("use_async", [False, True])
+
+
+def _edit_pages(
+    monkeypatch: pytest.MonkeyPatch, old: str, new: str, *, after_write: bool
+) -> list[str]:
+    """Replace ``old`` in each page served; returns the log of requests."""
+    respond = web_gsm7252ps_vlan.respond
+    log: list[str] = []
+
+    def edited(state: object, path: str, form: dict[str, str]) -> str:
+        log.append("POST" if form else "GET")
+        html = respond(state, path, form)  # type: ignore[arg-type]
+        if form or (after_write and "POST" not in log):
+            return html
+        assert html.count(old) == 1
+        return html.replace(old, new)
+
+    monkeypatch.setattr(web_gsm7252ps_vlan, "respond", edited)
+    return log
+
+
+@_BOTH_APIS
+@_WRITES
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ('VALUE="wifi"', 'VALUE="renamed"'),
+        ('v_2_1_3 VALUE="Default"', 'v_2_1_3 VALUE="Static"'),
+        ('NAME=v_4_1_1 VALUE="4093"', 'NAME=v_4_1_1 VALUE="1"'),
+        ('VALUE="Descending"', 'VALUE="Ascending"'),
+    ],
+    ids=["name", "type", "allocation-base", "allocation-policy"],
+)
+def test_changing_anything_else_is_not_a_success(
+    live: _Live,
+    op: str,
+    args: tuple[object, ...],
+    old: str,
+    new: str,
+    use_async: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    log = _edit_pages(monkeypatch, old, new, after_write=True)
+    with pytest.raises(WriteVerificationError, match="did not read back"):
+        live.run(op, *args, use_async=use_async)
+    assert log == ["GET", "POST", "GET"]
+
+
+@_BOTH_APIS
 def test_losing_another_vlan_is_not_a_success(
-    live: _Live, monkeypatch: pytest.MonkeyPatch
+    live: _Live, use_async: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     respond = web_gsm7252ps_vlan.respond
 
@@ -226,7 +279,110 @@ def test_losing_another_vlan_is_not_a_success(
 
     monkeypatch.setattr(web_gsm7252ps_vlan, "respond", lossy)
     with pytest.raises(WriteVerificationError):
-        live.run("create_vlan", VLAN, "x")
+        live.run("create_vlan", VLAN, "x", use_async=use_async)
+
+
+@_BOTH_APIS
+def test_a_delete_that_hit_the_wrong_row_is_reported(
+    live: _Live, use_async: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The race: the table changes after the read, and the index is obeyed."""
+    respond = web_gsm7252ps_vlan.respond
+    victim: list[int] = []
+
+    def obeys_the_index(state: object, path: str, form: dict[str, str]) -> str:
+        if not form:
+            return respond(state, path, form)  # type: ignore[arg-type]
+        index = next(int(k.split(".")[1]) for k in form if k.endswith("gecb302"))
+        live.state.vlans[2] = dataclasses.replace(live.state.vlans[141], name="new")
+        victim.append(sorted(live.state.vlans)[index])
+        del live.state.vlans[victim[0]]
+        return web_gsm7252ps_vlan.render(live.state, path)
+
+    monkeypatch.setattr(web_gsm7252ps_vlan, "respond", obeys_the_index)
+    with pytest.raises(WriteVerificationError) as error:
+        live.run("delete_vlan", 141, use_async=use_async)
+    assert victim != [141]
+    assert str(victim[0]) not in error.value.after.vlans  # type: ignore[attr-defined]
+
+
+@_BOTH_APIS
+@_WRITES
+def test_the_page_is_read_immediately_before_the_write(
+    live: _Live,
+    op: str,
+    args: tuple[object, ...],
+    use_async: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    live.client.login()
+    requests: list[str] = []
+    for client in (HttpClient, AsyncHttpClient):
+        for method in ("get_page", "post_form"):
+            real = getattr(client, method)
+
+            def spy(
+                self: object,
+                *a: object,
+                _real: object = real,
+                _name: str = method,
+                **kw: object,
+            ) -> object:
+                requests.append(_name)
+                return _real(self, *a, **kw)  # type: ignore[operator]
+
+            monkeypatch.setattr(client, method, spy)
+    live.run(op, *args, use_async=use_async)
+    assert requests == ["get_page", "post_form", "get_page"]
+
+
+_CELL = 'NAME=1.13.14.v_2_1_1 VALUE="141">'
+_BOX = 'name="1.13.14.gecb302" xgc >'
+_NO_BOX = "cannot be selected"
+_LABELS = "labels its buttons"
+_FIELDS = "unexpected fields"
+
+
+@_BOTH_APIS
+@pytest.mark.parametrize(
+    ("op", "old", "new", "message"),
+    [
+        ("delete_vlan", _BOX, 'name="1.13.14.gecb302" xgc DISABLED>', _NO_BOX),
+        ("delete_vlan", _BOX, ">", _NO_BOX),
+        ("create_vlan", 'VALUE="ADD"', 'VALUE="DELETE"', _LABELS),
+        ("delete_vlan", 'VALUE="DELETE"', 'VALUE="ADD"', _LABELS),
+        ("create_vlan", 'v_6_1_4 VALUE="APPLY"', 'v_6_1_4 VALUE="CANCEL"', _LABELS),
+        (
+            "delete_vlan",
+            _CELL,
+            _CELL + '<INPUT TYPE=hidden NAME=v_1_1_1 VALUE="Enable">',
+            _FIELDS,
+        ),
+        (
+            "delete_vlan",
+            _CELL,
+            _CELL + '<INPUT TYPE=hidden NAME=1.0.14.v_2_1_4 VALUE="Delete">',
+            _FIELDS,
+        ),
+        ("create_vlan", 'NAME="clazz_information"', "", _FIELDS),
+        ("delete_vlan", 'NAME="clazz_information"', "", _FIELDS),
+        ("delete_vlan", 'v_2_1_1 VALUE="4"', 'v_2_1_1 VALUE="141"', "shown twice"),
+    ],
+)
+def test_nothing_is_sent_from_a_malformed_page(
+    live: _Live,
+    op: str,
+    old: str,
+    new: str,
+    message: str,
+    use_async: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    log = _edit_pages(monkeypatch, old, new, after_write=False)
+    args = (VLAN, "x") if op == "create_vlan" else (141,)
+    with pytest.raises(HttpUnexpectedPageError, match=message):
+        live.run(op, *args, use_async=use_async)
+    assert log == ["GET"]
 
 
 @pytest.mark.parametrize("use_async", [False, True])

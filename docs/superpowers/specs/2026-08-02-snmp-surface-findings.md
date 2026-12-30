@@ -615,6 +615,14 @@ Both are implemented for gsm7252ps, in `HttpWriter` and `AsyncHttpWriter`.
 UNVERIFIED until `HttpModelSpec.vlan_rows_verified` is set. How the switch
 answers these forms is unmeasured, and so is the emulator's answer.
 
+**A delete can race with another change.** The form names a row by its index in the
+table (`1.<row>.<count>.`) and also carries the VLAN id. If the table changes
+between the read and the write, which of the two the firmware obeys is unknown, so
+it might delete another VLAN. The writer reads the page immediately before it
+writes, with no request in between. That shortens the window but cannot close it.
+The read-back compares every VLAN's id, name and type, and the page's settings, so
+it reports such a loss, but cannot undo it.
+
 **The forms were produced by the page itself, in a browser.**
 `tests/browser_vlan_forms.py` loads the captured page with the switch's own
 scripts, unchanged, in headless Chromium with no network, and presses the

@@ -52,7 +52,7 @@ import asyncio
 import re
 import time
 from types import MappingProxyType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 from xml.sax.saxutils import escape as _xml_escape
 
 from .errors import (
@@ -628,13 +628,28 @@ _XUI_VLAN_MAX = 4093
 _XUI_VLAN_NAME_RE = re.compile(r"[A-Za-z0-9 _-]{0,32}")
 
 
-def _xui_vlans(page: XuiListPage) -> dict[str, str]:
-    """``{VLAN id: name}`` as the VLAN Configuration page renders them."""
-    return {
-        vid: row.field("v_2_1_2") or ""
-        for row in page.rows
-        if (vid := row.field("v_2_1_1")) is not None
-    }
+class _XuiVlanState(NamedTuple):
+    """Everything a VLAN Configuration page shows that a write could change."""
+
+    #: ``{VLAN id: (name, type)}``
+    vlans: dict[str, tuple[str | None, str | None]]
+    #: The internal VLAN allocation settings, which every write sends back.
+    settings: dict[str, str | None]
+
+
+def _xui_vlan_state(page: XuiListPage) -> _XuiVlanState:
+    vlans: dict[str, tuple[str | None, str | None]] = {}
+    for row in page.rows:
+        vid = row.field("v_2_1_1")
+        if vid is None or vid in vlans:
+            raise HttpUnexpectedPageError(
+                f"{page.action}: row {row.prefix!r} shows VLAN id {vid!r}, which is "
+                "missing or shown twice"
+            )
+        vlans[vid] = (row.field("v_2_1_2"), row.field("v_2_1_3"))
+    return _XuiVlanState(
+        vlans, {name: page.nav.get(name) for name in forms.XUI_VLAN_PAGE_SETTINGS}
+    )
 
 
 def _xui_vlan_add_body(page: XuiListPage, vlan: int, name: str) -> dict[str, str]:
@@ -646,7 +661,7 @@ def _xui_vlan_add_body(page: XuiListPage, vlan: int, name: str) -> dict[str, str
             f"VLAN name {name!r}: this web UI takes up to 32 letters, digits, "
             "dashes, spaces and underscores"
         )
-    if str(vlan) in _xui_vlans(page):
+    if str(vlan) in _xui_vlan_state(page).vlans:
         raise HttpUnexpectedPageError(f"VLAN {vlan} already exists")
     try:
         return forms.xui_vlan_add_form(page, vlan=vlan, name=name)
@@ -671,36 +686,36 @@ def _xui_vlan_delete_body(page: XuiListPage, vlan: int) -> dict[str, str]:
 
 
 def _verify_xui_vlans(
-    before: XuiListPage,
-    after: XuiListPage,
-    expected: dict[str, str],
+    before: _XuiVlanState,
+    after: _XuiVlanState,
+    expected: _XuiVlanState,
     what: str,
     answer: str,
 ) -> None:
-    """Raise unless the whole VLAN table reads back exactly as ``expected``.
+    """Raise unless the whole page reads back exactly as ``expected``.
 
-    The whole table, not just the one VLAN: this page can also erase all of
-    them, so a write that changed another VLAN must not pass. ``answer`` is the
+    Every VLAN's id, name and type, and the page's settings, not just the one
+    VLAN: this page can also erase all of them, and every write sends the settings
+    back, so a write that changed anything else must not pass. ``answer`` is the
     reply to the write, quoted when it was not one of this UI's pages.
     """
-    found = _xui_vlans(after)
-    if found != expected:
+    if after != expected:
         odd = "" if "err_flag" in answer else f"; it answered {answer[:80]!r}"
         raise WriteVerificationError(
             f"{what}: the VLAN table did not read back as expected{odd}",
-            before=_xui_vlans(before),
-            after=found,
+            before=before,
+            after=after,
         )
 
 
 def _xui_vlans_unread(
-    before: XuiListPage, what: str, exc: HttpError
+    before: _XuiVlanState, what: str, exc: HttpError
 ) -> WriteVerificationError:
     """The error for a VLAN write that WAS sent, but could not be read back."""
     return WriteVerificationError(
         f"{what} was sent, but the VLAN table could not be read back, so whether "
         f"it took effect is unknown: {exc}",
-        before=_xui_vlans(before),
+        before=before,
         after=None,
     )
 
@@ -1285,19 +1300,23 @@ class HttpWriter:
         first live run should use a throwaway VLAN id.
 
         A blank name is sent blank. What the firmware then stores is unknown, so
-        it must read back blank or this raises.
+        it must read back blank or this raises. The new VLAN must also read back
+        as type ``Static``: every VLAN but the default is, on the captured page,
+        but the type of one made this way has not been measured.
         """
-        before = self._xui_vlan_page(path)
+        page = self._xui_vlan_page(path)
+        before = _xui_vlan_state(page)
         what = f"create VLAN {vlan}"
         applied = self.session.post_form(
-            before.action, _xui_vlan_add_body(before, vlan, name)
+            page.action, _xui_vlan_add_body(page, vlan, name)
         )
         _raise_on_fastpath_err_flag(applied, what)
         try:
-            after = self._xui_vlan_page(path)
+            after = _xui_vlan_state(self._xui_vlan_page(path))
         except HttpError as exc:
             raise _xui_vlans_unread(before, what, exc) from exc
-        expected = {**_xui_vlans(before), str(vlan): name}
+        created = {str(vlan): (name, "Static")}
+        expected = before._replace(vlans=before.vlans | created)
         _verify_xui_vlans(before, after, expected, what, applied)
 
     def _xui_delete_vlan(self, path: str, vlan: int) -> None:
@@ -1305,18 +1324,25 @@ class HttpWriter:
 
         NEVER RUN ON A REAL SWITCH; see ``_xui_create_vlan``. Only ``Static``
         VLANs: the request differs for the other types.
+
+        NOT ATOMIC. The request names a row of the table by index, and also
+        carries the VLAN id. If someone else adds or deletes a VLAN between the
+        read and the write, the index may point at another VLAN, and which of the
+        two the firmware obeys is unknown. The read comes immediately before the
+        write, which shortens that window but cannot close it. The read-back
+        raises if another VLAN went instead; it cannot bring that VLAN back.
         """
-        before = self._xui_vlan_page(path)
+        page = self._xui_vlan_page(path)
+        before = _xui_vlan_state(page)
         what = f"delete VLAN {vlan}"
-        applied = self.session.post_form(
-            before.action, _xui_vlan_delete_body(before, vlan)
-        )
+        applied = self.session.post_form(page.action, _xui_vlan_delete_body(page, vlan))
         _raise_on_fastpath_err_flag(applied, what)
         try:
-            after = self._xui_vlan_page(path)
+            after = _xui_vlan_state(self._xui_vlan_page(path))
         except HttpError as exc:
             raise _xui_vlans_unread(before, what, exc) from exc
-        expected = {v: n for v, n in _xui_vlans(before).items() if v != str(vlan)}
+        rest = {vid: cells for vid, cells in before.vlans.items() if vid != str(vlan)}
+        expected = before._replace(vlans=rest)
         _verify_xui_vlans(before, after, expected, what, applied)
 
     def _read_plus_membership(self, path: str, vlan: int) -> str:
@@ -2339,32 +2365,36 @@ class AsyncHttpWriter:
 
     async def _xui_create_vlan(self, path: str, vlan: int, name: str) -> None:
         """Async twin of ``HttpWriter._xui_create_vlan`` (see its docs)."""
-        before = await self._xui_vlan_page(path)
+        page = await self._xui_vlan_page(path)
+        before = _xui_vlan_state(page)
         what = f"create VLAN {vlan}"
         applied = await self.session.post_form(
-            before.action, _xui_vlan_add_body(before, vlan, name)
+            page.action, _xui_vlan_add_body(page, vlan, name)
         )
         _raise_on_fastpath_err_flag(applied, what)
         try:
-            after = await self._xui_vlan_page(path)
+            after = _xui_vlan_state(await self._xui_vlan_page(path))
         except HttpError as exc:
             raise _xui_vlans_unread(before, what, exc) from exc
-        expected = {**_xui_vlans(before), str(vlan): name}
+        created = {str(vlan): (name, "Static")}
+        expected = before._replace(vlans=before.vlans | created)
         _verify_xui_vlans(before, after, expected, what, applied)
 
     async def _xui_delete_vlan(self, path: str, vlan: int) -> None:
         """Async twin of ``HttpWriter._xui_delete_vlan`` (see its docs)."""
-        before = await self._xui_vlan_page(path)
+        page = await self._xui_vlan_page(path)
+        before = _xui_vlan_state(page)
         what = f"delete VLAN {vlan}"
         applied = await self.session.post_form(
-            before.action, _xui_vlan_delete_body(before, vlan)
+            page.action, _xui_vlan_delete_body(page, vlan)
         )
         _raise_on_fastpath_err_flag(applied, what)
         try:
-            after = await self._xui_vlan_page(path)
+            after = _xui_vlan_state(await self._xui_vlan_page(path))
         except HttpError as exc:
             raise _xui_vlans_unread(before, what, exc) from exc
-        expected = {v: n for v, n in _xui_vlans(before).items() if v != str(vlan)}
+        rest = {vid: cells for vid, cells in before.vlans.items() if vid != str(vlan)}
+        expected = before._replace(vlans=rest)
         _verify_xui_vlans(before, after, expected, what, applied)
 
     async def _read_plus_membership(self, path: str, vlan: int) -> str:
