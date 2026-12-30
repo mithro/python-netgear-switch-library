@@ -63,6 +63,15 @@ than the default.
 both dropped from paramiko 3.0's defaults. The dependency is pinned below 3.0
 *and* the transport re-inserts those algorithms explicitly.
 
+**A failed command ends the session.** An answer is recognised by the prompt after
+it, so after a timeout the late answer would be taken for the next command's. Every
+failure closes the connection and raises ``CliTransportError``; the next command
+opens a new session. A serial console cannot be closed at the switch's end, so there
+the next command is refused until ``connect()`` is called.
+
+``timeout`` limits the whole login. For a command it limits each wait for more of the
+answer, since a long answer or a file copy may take longer in all.
+
 Commands per model
 ------------------
 

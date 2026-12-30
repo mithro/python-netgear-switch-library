@@ -63,7 +63,7 @@ from .models import PoEDetect, VlanMode
 from .protocols.cli import parse
 from .protocols.cli.commands import cli_spec
 from .snmp_write import PoeCycleTimeouts
-from .transport.cli.session import CliTransportError
+from .transport.cli.session import CliConnectError, CliTimeoutError, CliTransportError
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -262,6 +262,11 @@ class CliWriter:
                 entered += 1
             for command in body:
                 self._run(command)
+        except CliTransportError:
+            # The transport closed the session, and its modes with it. An
+            # ``exit`` now would only open another one.
+            entered = 0
+            raise
         finally:
             for _ in range(entered):
                 self.session.run(self._spec.exit_cmd)
@@ -857,6 +862,8 @@ class CliWriter:
             raise ProtectedPortError("reboot is disruptive; pass force=True")
         try:
             self.session.run_write_memory(self._spec.reload_cmd, prestuff=True)
+        except (CliConnectError, CliTimeoutError):
+            raise  # never sent, or the session was NOT torn down
         except CliTransportError:
             # Expected: the switch tore the session down while rebooting.
             return

@@ -13,7 +13,7 @@ from __future__ import annotations
 import contextlib
 from typing import TYPE_CHECKING, Any
 
-from .session import CliSession, CliTransportError, ShellDriver
+from .session import CliTransportError, ShellDriver, ShellTransport
 
 if TYPE_CHECKING:
     from ...protocols.cli.commands import CliModelSpec
@@ -23,8 +23,19 @@ _DEFAULT_BAUD = 115200
 _DEFAULT_TIMEOUT = 20.0
 
 
-class ConsoleCliTransport(CliSession):
-    """A serial-console interactive-shell CLI session over ``pyserial``."""
+class ConsoleCliTransport(ShellTransport):
+    """A serial-console interactive-shell CLI session over ``pyserial``.
+
+    A serial line is not a connection: closing it ends nothing at the switch, whose
+    late answer would reach the next session. So after a failed command this
+    transport refuses further ones, until ``connect()`` is called on purpose.
+    """
+
+    _connect_text = "console open/login failed"
+    # Each read takes the whole timeout unless 4096 bytes come first, and login and
+    # setup make four or five of them.
+    _connect_windows = 6
+    _reopens = False
 
     def __init__(
         self,
@@ -36,14 +47,13 @@ class ConsoleCliTransport(CliSession):
         baudrate: int = _DEFAULT_BAUD,
         timeout: float = _DEFAULT_TIMEOUT,
     ) -> None:
+        super().__init__(timeout)
         self._device = device
         self._username = username
         self._password = password
         self._spec = spec
         self._baudrate = baudrate
-        self._timeout = timeout
         self._serial: Any = None
-        self._driver: ShellDriver | None = None
 
     def _login(self, ser: Any) -> None:
         # Prod the console (it may already be at a prompt) then answer the
@@ -52,52 +62,33 @@ class ConsoleCliTransport(CliSession):
         ser.write(self._username.encode("latin-1") + b"\r\n")
         ser.write(self._password.encode("latin-1") + b"\r\n")
 
-    def connect(self) -> None:
+    def _open(self) -> ShellDriver:
         try:
             import serial
         except ImportError as exc:  # pragma: no cover - depends on optional extra
             raise CliTransportError(
                 "console CLI transport requires pyserial (install the '[ssh]' extra)"
             ) from exc
-        try:
-            ser = serial.Serial(
-                self._device, baudrate=self._baudrate, timeout=self._timeout
-            )
-            self._login(ser)
-        except Exception as exc:
-            self.close()
-            raise CliTransportError(f"console open/login failed: {exc}") from exc
-        self._serial = ser
-        self._driver = ShellDriver(
+        self._serial = ser = serial.Serial(
+            self._device, baudrate=self._baudrate, timeout=self._timeout
+        )
+        self._login(ser)
+        return ShellDriver(
             ser.write,
-            ser.read,
+            self._recv,
             enable_cmd=self._spec.enable_cmd,
             paging_off_cmd=self._spec.paging_off_cmd,
             enable_password=self._password,
         )
-        self._driver.setup()
 
-    def run(self, command: str) -> str:
-        if self._driver is None:
-            self.connect()
-        assert self._driver is not None
-        return self._driver.run(command)
+    def _recv(self, n: int) -> bytes:
+        # pyserial returns what came within its own timeout, b"" for nothing.
+        self._time_left()  # raises once connect() has taken too long in all
+        data: bytes = self._serial.read(n)
+        return data
 
-    def run_scp_copy(self, command: str, scp_password: str) -> str:
-        if self._driver is None:
-            self.connect()
-        assert self._driver is not None
-        return self._driver.run_scp_copy(command, scp_password)
-
-    def run_write_memory(self, command: str = "write memory", *, prestuff: bool) -> str:
-        if self._driver is None:
-            self.connect()
-        assert self._driver is not None
-        return self._driver.run_write_memory(command, prestuff=prestuff)
-
-    def close(self) -> None:
+    def _close_connection(self) -> None:
         if self._serial is not None:
             with contextlib.suppress(Exception):  # teardown must not raise
                 self._serial.close()
             self._serial = None
-        self._driver = None

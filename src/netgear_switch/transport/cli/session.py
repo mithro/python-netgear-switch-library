@@ -17,10 +17,14 @@ frames them into per-command text, and the parsers turn that text into models.
 from __future__ import annotations
 
 import re
-from typing import TYPE_CHECKING, Protocol
+import time
+from abc import abstractmethod
+from typing import TYPE_CHECKING, Protocol, TypeVar
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+_T = TypeVar("_T")
 
 # FASTPATH prompts look like "(GSM7252PS) #" (privileged) or "(GSM7252PS) >"
 # (unprivileged); some pages also show "(GSM7252PS) (Config)#". Match a ")"
@@ -74,6 +78,15 @@ class CliSession(Protocol):
 
 class CliTransportError(Exception):
     """A CLI transport failed to connect, authenticate, or read a prompt."""
+
+
+class CliConnectError(CliTransportError):
+    """No session could be opened, so the command was not sent."""
+
+
+class CliTimeoutError(CliTransportError):
+    """The command was sent and the switch stayed connected, but its answer did not
+    come in time. Whether the command took effect is not known."""
 
 
 class ShellDriver:
@@ -239,3 +252,110 @@ class ShellDriver:
         while lines and _PROMPT_RE.search(lines[-1]):
             lines = lines[:-1]
         return "\n".join(lines).strip("\n")
+
+
+class ShellTransport(CliSession):
+    """What the SSH, telnet and console transports share: one ``ShellDriver`` on
+    one connection, opened by the first command.
+
+    An answer is recognised only by the prompt after it, so once a command has
+    failed part way -- a timeout above all -- its answer may still arrive, and the
+    next command would read it as its own. Any failure therefore closes the
+    connection and is raised as ``CliTransportError``. The next command opens a
+    new one, which starts in EXEC mode.
+
+    ``timeout`` limits ``connect()`` as a whole. For a command it limits each wait
+    for more of the answer, because a long answer or a file copy may rightly take
+    longer in all.
+    """
+
+    #: Leads the message of a failed ``connect()``.
+    _connect_text: str
+    #: ``connect()``, login and setup included, may take this many times
+    #: ``timeout`` in all, however often the switch sends something.
+    _connect_windows = 1
+    #: Whether a command after a failure may open a new connection.
+    _reopens = True
+
+    def __init__(self, timeout: float) -> None:
+        self._timeout = timeout
+        self._driver: ShellDriver | None = None
+        self._connect_deadline: float | None = None
+        self._failure: str | None = None
+
+    @abstractmethod
+    def _open(self) -> ShellDriver:
+        """Connect, log in, and return a driver whose shell is not set up yet."""
+
+    @abstractmethod
+    def _close_connection(self) -> None:
+        """Close whatever ``_open`` opened, even if it failed part way."""
+
+    def _time_left(self) -> float:
+        """Seconds the next wait for the switch may take."""
+        left = self._timeout
+        if self._connect_deadline is not None:
+            left = min(left, self._connect_deadline - time.monotonic())
+        if left <= 0:
+            raise TimeoutError(f"not logged in within {self._timeout} s")
+        return left
+
+    def connect(self) -> None:
+        self.close()
+        self._connect_deadline = (
+            time.monotonic() + self._timeout * self._connect_windows
+        )
+        try:
+            driver = self._open()
+            driver.setup()
+        except BaseException as exc:
+            self.close()
+            self._failure = self._connect_text
+            if not isinstance(exc, Exception):
+                raise
+            raise CliConnectError(f"{self._connect_text}: {exc or repr(exc)}") from exc
+        finally:
+            self._connect_deadline = None
+        self._driver = driver
+        self._failure = None
+
+    def _do(self, command: str, action: Callable[[ShellDriver], _T]) -> _T:
+        if self._driver is None:
+            if self._failure is not None and not self._reopens:
+                raise CliConnectError(
+                    f"{command!r} not sent: {self._failure}, and what is still "
+                    "arriving on this line cannot be told from a new answer; "
+                    "call connect() to start over"
+                )
+            self.connect()
+        assert self._driver is not None
+        try:
+            return action(self._driver)
+        except BaseException as exc:
+            self.close()
+            self._failure = f"{command!r} failed earlier"
+            if not isinstance(exc, Exception):
+                raise
+            kind = (
+                CliTimeoutError if isinstance(exc, TimeoutError) else CliTransportError
+            )
+            raise kind(
+                f"no complete answer to {command!r}: {exc or repr(exc)}"
+            ) from exc
+
+    def run(self, command: str) -> str:
+        return self._do(command, lambda driver: driver.run(command))
+
+    def run_scp_copy(self, command: str, scp_password: str) -> str:
+        return self._do(
+            command, lambda driver: driver.run_scp_copy(command, scp_password)
+        )
+
+    def run_write_memory(self, command: str = "write memory", *, prestuff: bool) -> str:
+        return self._do(
+            command, lambda driver: driver.run_write_memory(command, prestuff=prestuff)
+        )
+
+    def close(self) -> None:
+        self._driver = None
+        self._close_connection()
