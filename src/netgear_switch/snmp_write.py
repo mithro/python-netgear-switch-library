@@ -14,7 +14,14 @@ import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from ._read_back import port_may_stay_off, read_back
+from ._read_back import (
+    SentWrite,
+    description_write,
+    membership_write,
+    mgmt_ip_write,
+    poe_left_off,
+    poe_on_again,
+)
 from .errors import (
     ProtectedPortError,
     UnsupportedCapabilityError,
@@ -124,6 +131,15 @@ def _port_membership(
         frozenset(v.vlan_id for v in vlans if port in v.tagged_ports),
         frozenset(v.vlan_id for v in vlans if port in v.untagged_ports),
     )
+
+
+#: What an error calls each switchport column.
+_SWITCHPORT_STEPS = {
+    oids.FASTPATH_SWITCHPORT_ALLOWED_VLANS: "allowed VLANs",
+    oids.FASTPATH_SWITCHPORT_NATIVE_VLAN: "native VLAN",
+    oids.FASTPATH_SWITCHPORT_ACCESS_VLAN: "access VLAN",
+    oids.FASTPATH_SWITCHPORT_MODE: "switchport mode",
+}
 
 
 @dataclass(frozen=True)
@@ -435,8 +451,10 @@ class SnmpWriter:
         if not on:
             self._guard(port, force)  # turning PoE off is disruptive
         before = self._poe_status(port)
-        self.client.set(SetVarbind(_poe_admin_oid(port), 1 if on else 2, "i"))
-        with read_back(f"PoE admin for port {port} -> {on}", before):
+        write = SentWrite(f"PoE admin of port {port} -> {on}", before)
+        with write.step():
+            self.client.set(SetVarbind(_poe_admin_oid(port), 1 if on else 2, "i"))
+        with write.read_back():
             after = self._poe_status(port)
         if after is None or after.admin_enabled != on:
             raise WriteVerificationError(
@@ -463,31 +481,47 @@ class SnmpWriter:
         Shared by ``cycle_poe`` (recovery = delivering) and ``clear_poe_fault``
         (recovery = delivering OR searching, i.e. detect has left FAULT)."""
         before = self._poe_status(port)
-        step = f"PoE port {port} off, the first half of a power cycle,"
+        write = SentWrite(f"PoE power cycle of port {port}", before)
 
         def status() -> PoEStatus | None:
-            with read_back(step, before):
+            with write.read_back():
                 return self._poe_status(port)
 
         def is_off() -> bool:
-            with read_back(step, before):
+            with write.read_back():
                 return _poe_is_off(self._poe_status(port), self._port_up(port))
 
+        def switch(on: bool) -> None:
+            self.client.set(SetVarbind(_poe_admin_oid(port), 1 if on else 2, "i"))
+
         # Phase 1: off, poll until unused/searching + link down.
-        self.client.set(SetVarbind(_poe_admin_oid(port), 2, "i"))
-        deadline = clock() + timeouts.off_timeout
-        while not is_off():
-            if clock() >= deadline:
-                raise WriteVerificationError(
-                    f"PoE port {port} did not turn off within {timeouts.off_timeout}s",
-                    before=before,
-                    after=status(),
-                )
-            sleep(timeouts.poll_interval)
+        try:
+            with write.step("PoE off"):
+                switch(on=False)
+            deadline = clock() + timeouts.off_timeout
+            while not is_off():
+                if clock() >= deadline:
+                    raise WriteVerificationError(
+                        f"PoE port {port} did not turn off within "
+                        f"{timeouts.off_timeout}s",
+                        before=before,
+                        after=status(),
+                    )
+                sleep(timeouts.poll_interval)
+        except WriteVerificationError as exc:
+            # The port is off, or may be. A power cycle that stops here must not
+            # leave its device without power, so send the second half anyway.
+            try:
+                switch(on=True)
+            except Exception as again:
+                raise poe_left_off(port, exc, again) from exc.__cause__ or exc
+            raise poe_on_again(port, exc) from exc.__cause__ or exc
         # Phase 2: on, poll until the caller's recovery predicate is met.
-        step = f"PoE port {port} on, the second half of a power cycle,"
-        with port_may_stay_off(port, before):
-            self.client.set(SetVarbind(_poe_admin_oid(port), 1, "i"))
+        try:
+            with write.step("PoE on"):
+                switch(on=True)
+        except WriteVerificationError as exc:
+            raise poe_left_off(port, exc) from exc.__cause__ or exc
         deadline = clock() + timeouts.on_timeout
         while not on_recovered(before, status()):
             if clock() >= deadline:
@@ -557,10 +591,13 @@ class SnmpWriter:
         if not enabled:
             self._guard(port, force)  # disabling a port is disruptive
         before = self._port_status(port)
-        self.client.set(
-            SetVarbind(f"{oids.IF_ADMIN_STATUS}.{port}", 1 if enabled else 2, "i")
-        )
-        after = self._port_status(port)
+        write = SentWrite(f"admin state of port {port} -> {enabled}", before)
+        with write.step():
+            self.client.set(
+                SetVarbind(f"{oids.IF_ADMIN_STATUS}.{port}", 1 if enabled else 2, "i")
+            )
+        with write.read_back():
+            after = self._port_status(port)
         if after is None or after.admin_enabled != enabled:
             raise WriteVerificationError(
                 f"admin state for port {port} did not read back as {enabled}",
@@ -585,8 +622,13 @@ class SnmpWriter:
         """
         self._guard(port, force)
         before = self._port_status(port)
-        self.client.set(SetVarbind(f"{oids.IF_ALIAS}.{port}", description, "s"))
-        after = self._port_status(port)
+        write = description_write(
+            port, description, before.description if before else None
+        )
+        with write.step():
+            self.client.set(SetVarbind(f"{oids.IF_ALIAS}.{port}", description, "s"))
+        with write.read_back():
+            after = self._port_status(port)
         # The reader maps an empty alias to None, so compare on that footing.
         want = description or None
         if after is None or after.description != want:
@@ -609,8 +651,11 @@ class SnmpWriter:
         if not any(v.vlan_id == vlan for v in self._reader.get_vlans()):
             raise SnmpError(f"VLAN {vlan} does not exist")
         before = self._reader.get_pvids()
-        self.client.set(SetVarbind(f"{oids.DOT1Q_PVID}.{port}", vlan, "u"))
-        after = self._reader.get_pvids()
+        write = SentWrite(f"PVID of port {port} -> {vlan}", before)
+        with write.step():
+            self.client.set(SetVarbind(f"{oids.DOT1Q_PVID}.{port}", vlan, "u"))
+        with write.read_back():
+            after = self._reader.get_pvids()
         if (port, vlan) not in after:
             raise WriteVerificationError(
                 f"PVID for port {port} did not read back as {vlan}",
@@ -648,16 +693,21 @@ class SnmpWriter:
             current_untagged=current_untagged,
             existing_vlans=frozenset(v.vlan_id for v in vlans),
         )
+        write = membership_write(vlan, port, mode, before)
         for vb in plan.varbinds:
             # One PDU per varbind, DATA columns before the MODE selector: the mode
             # decides which columns are in force, so landing col6/col4/col3 first
             # means membership never passes through a wrong intermediate state
             # (a stale all-4093 allowed list plus an early mode:=trunk is exactly
             # the over-grant this rewrite removes). Verified live in this order.
-            self.client.set(vb)
-        problem = _switchport_divergence(plan, vlan, port, self._reader.get_vlans())
+            with write.step(_SWITCHPORT_STEPS[vb.oid.rsplit(".", 1)[0]]):
+                self.client.set(vb)
+        with write.read_back():
+            now = self._reader.get_vlans()
+        problem = _switchport_divergence(plan, vlan, port, now)
         if problem is not None:
-            raise WriteVerificationError(problem, before=before, after=self._vlan(vlan))
+            after = next((v for v in now if v.vlan_id == vlan), None)
+            raise WriteVerificationError(problem, before=before, after=after)
 
     def _switchport_vlan_bitmap(self, base_oid: str, port: int) -> bytes:
         """A switchport VLAN-list column's octets, or an all-zero 512-byte map."""
@@ -713,22 +763,27 @@ class SnmpWriter:
         untagged_vb = SetVarbind(
             f"{oids.DOT1Q_VLAN_STATIC_UNTAGGED}.{vlan}", new_untagged, "x"
         )
+        write = membership_write(vlan, port, mode, before)
         if self.model.snmp_vlan_split_membership_writes:
             # Egress FIRST, then untagged, in separate PDUs: this firmware
             # auto-untags a port when its egress bit is set, and that side effect
             # overrides an untagged varbind in the same PDU (see the field's
             # docstring for the live before/after evidence).
-            self.client.set(egress_vb)
-            self.client.set(untagged_vb)
+            with write.step("egress ports"):
+                self.client.set(egress_vb)
+            with write.step("untagged ports"):
+                self.client.set(untagged_vb)
         else:
             # One atomic PDU everywhere else -- the device applies both or neither.
-            self.client.set_many([egress_vb, untagged_vb])
-        after = self._vlan(vlan)
+            with write.step():
+                self.client.set_many([egress_vb, untagged_vb])
         # Verify BOTH columns this op wrote: egress membership AND the untagged
         # set. A mock/device that accepts the egress SET but silently drops the
         # untagged SET must be caught (review item 1). Compare on the same
         # footing get_vlans reports -- physical ports only (see _physical).
-        keep = self._physical()
+        with write.read_back():
+            after = self._vlan(vlan)
+            keep = self._physical()
         want_egress = frozenset(decode_port_bitmap(new_egress))
         want_untagged = frozenset(decode_port_bitmap(new_untagged))
         if keep is not None:
@@ -762,17 +817,20 @@ class SnmpWriter:
         # signature symmetry with delete_vlan (review item 3).
         _require_snmp_vlan_creation(self.model)
         before = self._vlan(vlan)
-        self.client.set_many(
-            [
-                SetVarbind(
-                    f"{oids.DOT1Q_VLAN_STATIC_ROW_STATUS}.{vlan}",
-                    oids.ROW_STATUS_CREATE_AND_GO,
-                    "i",
-                ),
-                SetVarbind(f"{oids.DOT1Q_VLAN_STATIC_NAME}.{vlan}", name, "s"),
-            ]
-        )
-        after = self._vlan(vlan)
+        write = SentWrite(f"creation of VLAN {vlan}", before)
+        with write.step():
+            self.client.set_many(
+                [
+                    SetVarbind(
+                        f"{oids.DOT1Q_VLAN_STATIC_ROW_STATUS}.{vlan}",
+                        oids.ROW_STATUS_CREATE_AND_GO,
+                        "i",
+                    ),
+                    SetVarbind(f"{oids.DOT1Q_VLAN_STATIC_NAME}.{vlan}", name, "s"),
+                ]
+            )
+        with write.read_back():
+            after = self._vlan(vlan)
         if after is None or (after.name or "") != name:
             raise WriteVerificationError(
                 f"VLAN {vlan} was not created with name {name!r}",
@@ -799,14 +857,17 @@ class SnmpWriter:
                     f"VLAN {vlan} includes protected port(s) {sorted(clash)}; "
                     f"pass force=True to delete it anyway"
                 )
-        self.client.set(
-            SetVarbind(
-                f"{oids.DOT1Q_VLAN_STATIC_ROW_STATUS}.{vlan}",
-                oids.ROW_STATUS_DESTROY,
-                "i",
+        write = SentWrite(f"deletion of VLAN {vlan}", before)
+        with write.step():
+            self.client.set(
+                SetVarbind(
+                    f"{oids.DOT1Q_VLAN_STATIC_ROW_STATUS}.{vlan}",
+                    oids.ROW_STATUS_DESTROY,
+                    "i",
+                )
             )
-        )
-        after = self._vlan(vlan)
+        with write.read_back():
+            after = self._vlan(vlan)
         if after is not None:
             raise WriteVerificationError(
                 f"VLAN {vlan} still exists after destroy",
@@ -916,10 +977,13 @@ class SnmpWriter:
         if row.index is None:  # pragma: no cover -- the SNMP reader always fills it
             raise SnmpError(f"the syslog collector for {host!r} carries no table index")
         vo = oids.vendor_oids(self.model)
-        self.client.set(
-            SetVarbind(f"{vo.syslog_host_status}.{row.index}", _ROW_DESTROY, "i")
-        )
-        after = self._reader.get_syslog()
+        write = SentWrite(f"removal of syslog collector {host!r}", before.servers)
+        with write.step():
+            self.client.set(
+                SetVarbind(f"{vo.syslog_host_status}.{row.index}", _ROW_DESTROY, "i")
+            )
+        with write.read_back():
+            after = self._reader.get_syslog()
         if any(s.host == host for s in after.servers):
             raise WriteVerificationError(
                 f"syslog collector {host!r} is still configured after destroy",
@@ -956,10 +1020,13 @@ class SnmpWriter:
             )
         vo = oids.vendor_oids(self.model)
         before = self._reader.get_syslog()
-        self.client.set_many(
-            [SetVarbind(vo.syslog_admin_mode, 1 if enabled else 2, "i")]
-        )
-        after = self._reader.get_syslog()
+        write = SentWrite(f"remote logging -> {enabled}", before)
+        with write.step():
+            self.client.set_many(
+                [SetVarbind(vo.syslog_admin_mode, 1 if enabled else 2, "i")]
+            )
+        with write.read_back():
+            after = self._reader.get_syslog()
         if after.enabled != enabled:
             raise WriteVerificationError(
                 f"syslog enabled is {after.enabled} after writing {enabled}",
@@ -982,8 +1049,11 @@ class SnmpWriter:
         """
         del force  # accepted for a uniform writer signature; nothing to gate
         before = self._reader.get_hostname()
-        self.client.set_many([SetVarbind(oids.SYS_NAME, name, "s")])
-        after = self._reader.get_hostname()
+        write = SentWrite(f"host name -> {name!r}", before)
+        with write.step():
+            self.client.set_many([SetVarbind(oids.SYS_NAME, name, "s")])
+        with write.read_back():
+            after = self._reader.get_hostname()
         if after != name:
             raise WriteVerificationError(
                 f"sysName is {after!r} after writing {name!r}",
@@ -1009,14 +1079,17 @@ class SnmpWriter:
             )
         vo = oids.vendor_oids(self.model)
         before = self._reader.get_mgmt_ip()
-        self.client.set_many(
-            [
-                SetVarbind(vo.mgmt_write_addr_unverified, address, "a"),
-                SetVarbind(vo.mgmt_write_netmask_unverified, netmask, "a"),
-                SetVarbind(vo.mgmt_write_gateway_unverified, gateway, "a"),
-            ]
-        )
-        after = self._reader.get_mgmt_ip()
+        write = mgmt_ip_write(address, netmask, gateway, before)
+        with write.step():
+            self.client.set_many(
+                [
+                    SetVarbind(vo.mgmt_write_addr_unverified, address, "a"),
+                    SetVarbind(vo.mgmt_write_netmask_unverified, netmask, "a"),
+                    SetVarbind(vo.mgmt_write_gateway_unverified, gateway, "a"),
+                ]
+            )
+        with write.read_back():
+            after = self._reader.get_mgmt_ip()
         # Highest strand-risk op: verify EVERY field written (address, netmask,
         # AND gateway), naming whichever diverged (review item 2).
         for field, want, got in (
@@ -1082,8 +1155,10 @@ class AsyncSnmpWriter:
         if not on:
             self._guard(port, force)
         before = await self._poe_status(port)
-        await self.client.set(SetVarbind(_poe_admin_oid(port), 1 if on else 2, "i"))
-        with read_back(f"PoE admin for port {port} -> {on}", before):
+        write = SentWrite(f"PoE admin of port {port} -> {on}", before)
+        with write.step():
+            await self.client.set(SetVarbind(_poe_admin_oid(port), 1 if on else 2, "i"))
+        with write.read_back():
             after = await self._poe_status(port)
         if after is None or after.admin_enabled != on:
             raise WriteVerificationError(
@@ -1112,33 +1187,49 @@ class AsyncSnmpWriter:
         undefined for a repeated OID, so a real agent may reject it or
         collapse it and silently defeat the off->on re-arm)."""
         before = await self._poe_status(port)
-        step = f"PoE port {port} off, the first half of a power cycle,"
+        write = SentWrite(f"PoE power cycle of port {port}", before)
 
         async def status() -> PoEStatus | None:
-            with read_back(step, before):
+            with write.read_back():
                 return await self._poe_status(port)
 
         async def is_off() -> bool:
-            with read_back(step, before):
+            with write.read_back():
                 return _poe_is_off(
                     await self._poe_status(port), await self._port_up(port)
                 )
 
+        async def switch(on: bool) -> None:
+            await self.client.set(SetVarbind(_poe_admin_oid(port), 1 if on else 2, "i"))
+
         # Phase 1: off, poll until unused/searching + link down.
-        await self.client.set(SetVarbind(_poe_admin_oid(port), 2, "i"))
-        deadline = clock() + timeouts.off_timeout
-        while not await is_off():
-            if clock() >= deadline:
-                raise WriteVerificationError(
-                    f"PoE port {port} did not turn off within {timeouts.off_timeout}s",
-                    before=before,
-                    after=await status(),
-                )
-            await sleep(timeouts.poll_interval)
+        try:
+            with write.step("PoE off"):
+                await switch(on=False)
+            deadline = clock() + timeouts.off_timeout
+            while not await is_off():
+                if clock() >= deadline:
+                    raise WriteVerificationError(
+                        f"PoE port {port} did not turn off within "
+                        f"{timeouts.off_timeout}s",
+                        before=before,
+                        after=await status(),
+                    )
+                await sleep(timeouts.poll_interval)
+        except WriteVerificationError as exc:
+            # The port is off, or may be. A power cycle that stops here must not
+            # leave its device without power, so send the second half anyway.
+            try:
+                await switch(on=True)
+            except Exception as again:
+                raise poe_left_off(port, exc, again) from exc.__cause__ or exc
+            raise poe_on_again(port, exc) from exc.__cause__ or exc
         # Phase 2: on, poll until the caller's recovery predicate is met.
-        step = f"PoE port {port} on, the second half of a power cycle,"
-        with port_may_stay_off(port, before):
-            await self.client.set(SetVarbind(_poe_admin_oid(port), 1, "i"))
+        try:
+            with write.step("PoE on"):
+                await switch(on=True)
+        except WriteVerificationError as exc:
+            raise poe_left_off(port, exc) from exc.__cause__ or exc
         deadline = clock() + timeouts.on_timeout
         while not on_recovered(before, await status()):
             if clock() >= deadline:
@@ -1201,10 +1292,13 @@ class AsyncSnmpWriter:
         if not enabled:
             self._guard(port, force)
         before = await self._port_status(port)
-        await self.client.set(
-            SetVarbind(f"{oids.IF_ADMIN_STATUS}.{port}", 1 if enabled else 2, "i")
-        )
-        after = await self._port_status(port)
+        write = SentWrite(f"admin state of port {port} -> {enabled}", before)
+        with write.step():
+            await self.client.set(
+                SetVarbind(f"{oids.IF_ADMIN_STATUS}.{port}", 1 if enabled else 2, "i")
+            )
+        with write.read_back():
+            after = await self._port_status(port)
         if after is None or after.admin_enabled != enabled:
             raise WriteVerificationError(
                 f"admin state for port {port} did not read back as {enabled}",
@@ -1218,8 +1312,15 @@ class AsyncSnmpWriter:
         """Async twin of ``SnmpWriter.set_port_description`` -- see it."""
         self._guard(port, force)
         before = await self._port_status(port)
-        await self.client.set(SetVarbind(f"{oids.IF_ALIAS}.{port}", description, "s"))
-        after = await self._port_status(port)
+        write = description_write(
+            port, description, before.description if before else None
+        )
+        with write.step():
+            await self.client.set(
+                SetVarbind(f"{oids.IF_ALIAS}.{port}", description, "s")
+            )
+        with write.read_back():
+            after = await self._port_status(port)
         want = description or None
         if after is None or after.description != want:
             raise WriteVerificationError(
@@ -1235,8 +1336,11 @@ class AsyncSnmpWriter:
         if not any(v.vlan_id == vlan for v in await self._reader.get_vlans()):
             raise SnmpError(f"VLAN {vlan} does not exist")
         before = await self._reader.get_pvids()
-        await self.client.set(SetVarbind(f"{oids.DOT1Q_PVID}.{port}", vlan, "u"))
-        after = await self._reader.get_pvids()
+        write = SentWrite(f"PVID of port {port} -> {vlan}", before)
+        with write.step():
+            await self.client.set(SetVarbind(f"{oids.DOT1Q_PVID}.{port}", vlan, "u"))
+        with write.read_back():
+            after = await self._reader.get_pvids()
         if (port, vlan) not in after:
             raise WriteVerificationError(
                 f"PVID for port {port} did not read back as {vlan}",
@@ -1283,17 +1387,18 @@ class AsyncSnmpWriter:
             current_untagged=current_untagged,
             existing_vlans=frozenset(v.vlan_id for v in vlans),
         )
+        write = membership_write(vlan, port, mode, before)
         for vb in plan.varbinds:
             # Data columns before the mode selector, one PDU each -- see the sync
             # twin for why the order matters.
-            await self.client.set(vb)
-        problem = _switchport_divergence(
-            plan, vlan, port, await self._reader.get_vlans()
-        )
+            with write.step(_SWITCHPORT_STEPS[vb.oid.rsplit(".", 1)[0]]):
+                await self.client.set(vb)
+        with write.read_back():
+            now = await self._reader.get_vlans()
+        problem = _switchport_divergence(plan, vlan, port, now)
         if problem is not None:
-            raise WriteVerificationError(
-                problem, before=before, after=await self._vlan(vlan)
-            )
+            after = next((v for v in now if v.vlan_id == vlan), None)
+            raise WriteVerificationError(problem, before=before, after=after)
 
     async def set_vlan_membership(
         self, vlan: int, port: int, mode: VlanMode, *, force: bool = False
@@ -1331,16 +1436,21 @@ class AsyncSnmpWriter:
         untagged_vb = SetVarbind(
             f"{oids.DOT1Q_VLAN_STATIC_UNTAGGED}.{vlan}", new_untagged, "x"
         )
+        write = membership_write(vlan, port, mode, before)
         if self.model.snmp_vlan_split_membership_writes:
             # See SnmpWriter.set_vlan_membership: egress first, separate PDUs.
-            await self.client.set(egress_vb)
-            await self.client.set(untagged_vb)
+            with write.step("egress ports"):
+                await self.client.set(egress_vb)
+            with write.step("untagged ports"):
+                await self.client.set(untagged_vb)
         else:
-            await self.client.set_many([egress_vb, untagged_vb])
-        after = await self._vlan(vlan)
+            with write.step():
+                await self.client.set_many([egress_vb, untagged_vb])
         # Verify BOTH written columns (egress AND untagged) — review item 1 —
         # on the same physical-port footing get_vlans reports (see _physical).
-        keep = await self._physical()
+        with write.read_back():
+            after = await self._vlan(vlan)
+            keep = await self._physical()
         want_egress = frozenset(decode_port_bitmap(new_egress))
         want_untagged = frozenset(decode_port_bitmap(new_untagged))
         if keep is not None:
@@ -1372,17 +1482,20 @@ class AsyncSnmpWriter:
         # Empty VLAN creation is non-disruptive; force is for symmetry only.
         _require_snmp_vlan_creation(self.model)
         before = await self._vlan(vlan)
-        await self.client.set_many(
-            [
-                SetVarbind(
-                    f"{oids.DOT1Q_VLAN_STATIC_ROW_STATUS}.{vlan}",
-                    oids.ROW_STATUS_CREATE_AND_GO,
-                    "i",
-                ),
-                SetVarbind(f"{oids.DOT1Q_VLAN_STATIC_NAME}.{vlan}", name, "s"),
-            ]
-        )
-        after = await self._vlan(vlan)
+        write = SentWrite(f"creation of VLAN {vlan}", before)
+        with write.step():
+            await self.client.set_many(
+                [
+                    SetVarbind(
+                        f"{oids.DOT1Q_VLAN_STATIC_ROW_STATUS}.{vlan}",
+                        oids.ROW_STATUS_CREATE_AND_GO,
+                        "i",
+                    ),
+                    SetVarbind(f"{oids.DOT1Q_VLAN_STATIC_NAME}.{vlan}", name, "s"),
+                ]
+            )
+        with write.read_back():
+            after = await self._vlan(vlan)
         if after is None or (after.name or "") != name:
             raise WriteVerificationError(
                 f"VLAN {vlan} was not created with name {name!r}",
@@ -1405,14 +1518,17 @@ class AsyncSnmpWriter:
                     f"VLAN {vlan} includes protected port(s) {sorted(clash)}; "
                     f"pass force=True to delete it anyway"
                 )
-        await self.client.set(
-            SetVarbind(
-                f"{oids.DOT1Q_VLAN_STATIC_ROW_STATUS}.{vlan}",
-                oids.ROW_STATUS_DESTROY,
-                "i",
+        write = SentWrite(f"deletion of VLAN {vlan}", before)
+        with write.step():
+            await self.client.set(
+                SetVarbind(
+                    f"{oids.DOT1Q_VLAN_STATIC_ROW_STATUS}.{vlan}",
+                    oids.ROW_STATUS_DESTROY,
+                    "i",
+                )
             )
-        )
-        after = await self._vlan(vlan)
+        with write.read_back():
+            after = await self._vlan(vlan)
         if after is not None:
             raise WriteVerificationError(
                 f"VLAN {vlan} still exists after destroy",
@@ -1483,10 +1599,13 @@ class AsyncSnmpWriter:
         if row.index is None:  # pragma: no cover -- the reader always fills it
             raise SnmpError(f"the syslog collector for {host!r} carries no table index")
         vo = oids.vendor_oids(self.model)
-        await self.client.set(
-            SetVarbind(f"{vo.syslog_host_status}.{row.index}", _ROW_DESTROY, "i")
-        )
-        after = await self._reader.get_syslog()
+        write = SentWrite(f"removal of syslog collector {host!r}", before.servers)
+        with write.step():
+            await self.client.set(
+                SetVarbind(f"{vo.syslog_host_status}.{row.index}", _ROW_DESTROY, "i")
+            )
+        with write.read_back():
+            after = await self._reader.get_syslog()
         if any(s.host == host for s in after.servers):
             raise WriteVerificationError(
                 f"syslog collector {host!r} is still configured after destroy",
@@ -1504,10 +1623,13 @@ class AsyncSnmpWriter:
             )
         vo = oids.vendor_oids(self.model)
         before = await self._reader.get_syslog()
-        await self.client.set_many(
-            [SetVarbind(vo.syslog_admin_mode, 1 if enabled else 2, "i")]
-        )
-        after = await self._reader.get_syslog()
+        write = SentWrite(f"remote logging -> {enabled}", before)
+        with write.step():
+            await self.client.set_many(
+                [SetVarbind(vo.syslog_admin_mode, 1 if enabled else 2, "i")]
+            )
+        with write.read_back():
+            after = await self._reader.get_syslog()
         if after.enabled != enabled:
             raise WriteVerificationError(
                 f"syslog enabled is {after.enabled} after writing {enabled}",
@@ -1519,8 +1641,11 @@ class AsyncSnmpWriter:
         """Async twin of ``SnmpWriter.set_hostname`` -- see there."""
         del force  # accepted for a uniform writer signature; nothing to gate
         before = await self._reader.get_hostname()
-        await self.client.set_many([SetVarbind(oids.SYS_NAME, name, "s")])
-        after = await self._reader.get_hostname()
+        write = SentWrite(f"host name -> {name!r}", before)
+        with write.step():
+            await self.client.set_many([SetVarbind(oids.SYS_NAME, name, "s")])
+        with write.read_back():
+            after = await self._reader.get_hostname()
         if after != name:
             raise WriteVerificationError(
                 f"sysName is {after!r} after writing {name!r}",
@@ -1546,14 +1671,17 @@ class AsyncSnmpWriter:
             )
         vo = oids.vendor_oids(self.model)
         before = await self._reader.get_mgmt_ip()
-        await self.client.set_many(
-            [
-                SetVarbind(vo.mgmt_write_addr_unverified, address, "a"),
-                SetVarbind(vo.mgmt_write_netmask_unverified, netmask, "a"),
-                SetVarbind(vo.mgmt_write_gateway_unverified, gateway, "a"),
-            ]
-        )
-        after = await self._reader.get_mgmt_ip()
+        write = mgmt_ip_write(address, netmask, gateway, before)
+        with write.step():
+            await self.client.set_many(
+                [
+                    SetVarbind(vo.mgmt_write_addr_unverified, address, "a"),
+                    SetVarbind(vo.mgmt_write_netmask_unverified, netmask, "a"),
+                    SetVarbind(vo.mgmt_write_gateway_unverified, gateway, "a"),
+                ]
+            )
+        with write.read_back():
+            after = await self._reader.get_mgmt_ip()
         # Verify EVERY field written (address, netmask, AND gateway) — item 2.
         for field, want, got in (
             ("address", address, after.address),

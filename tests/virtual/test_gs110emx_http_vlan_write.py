@@ -301,7 +301,7 @@ def test_failed_read_back_says_the_apply_was_sent(
 
     monkeypatch.setattr(session, "get_page", get_page)
     with pytest.raises(
-        WriteVerificationError, match=r"was sent as.*session lost"
+        WriteVerificationError, match=r"was sent, .*session lost"
     ) as exc:
         HttpWriter(session, _MODEL).set_vlan_membership(90, 2, VlanMode.EXCLUDED)
     assert (exc.value.before, exc.value.after) == (VlanMode.TAGGED, None)
@@ -326,7 +326,7 @@ def test_async_failed_read_back_says_the_apply_was_sent(
 
             monkeypatch.setattr(client, "get_page", get_page)
             with pytest.raises(
-                WriteVerificationError, match=r"was sent as.*session lost"
+                WriteVerificationError, match=r"was sent, .*session lost"
             ) as exc:
                 await AsyncHttpWriter(client, _MODEL).set_vlan_membership(
                     90, 2, VlanMode.EXCLUDED
@@ -423,7 +423,7 @@ def test_empty_apply_reply_and_failed_read_back_says_it_was_sent(
     sw, _ = emx
     _answer_the_apply_with_nothing(monkeypatch, applies=True, readable_after=False)
     with pytest.raises(
-        WriteVerificationError, match=r"was sent as.*effect is unknown"
+        WriteVerificationError, match=r"was sent, .*effect is unknown"
     ) as exc:
         _exclude_port_2_from_vlan_90(sw, flavour)
     assert (exc.value.before, exc.value.after) == (VlanMode.TAGGED, None)

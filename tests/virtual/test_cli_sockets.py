@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from netgear_switch._read_back import SentWrite
 from netgear_switch.cli_read import CliReader
 from netgear_switch.cli_write import CliWriter, deploy_certificate_scp
 from netgear_switch.errors import (
@@ -186,7 +187,7 @@ def test_writes_take_effect(switch: VirtualSwitch, backend: Backend) -> None:
         writer.set_hostname("renamed")
         # A command the switch rejects is an error here as well.
         with pytest.raises(CliCommandError, match="Invalid input"):
-            writer._in_mode(["configure"], ["no logging host 1"])
+            writer._in_mode(SentWrite("test"), ["configure"], ["no logging host 1"])
     finally:
         session.close()
     reader = CliReader(switch.cli_session(), model)

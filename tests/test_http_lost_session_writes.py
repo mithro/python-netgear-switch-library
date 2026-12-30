@@ -71,7 +71,10 @@ def test_a_write_the_switch_bounced_is_an_error(
             try:
                 await settle(client.login())
                 drop[0] = True
-                with pytest.raises(HttpAuthError, match="was sent, outcome unknown"):
+                with pytest.raises(
+                    HttpAuthError if op == "reboot" else WriteVerificationError,
+                    match=r"was sent, .*unknown",
+                ):
                     await settle(write(*args, force=True))
                 drop[0] = False
                 if op == "reboot":  # logged in again; its reply is never trusted
@@ -146,19 +149,15 @@ def test_a_gs110emx_write_that_loses_its_session_says_it_was_sent(
         write = getattr(writer, op)
         try:
             before = copy.deepcopy((switch.state.vlans, switch.state.pvids))
-            with pytest.raises((HttpError, WriteVerificationError)) as caught:
+            with pytest.raises(WriteVerificationError) as caught:
                 await settle(write(*args))
             changed = (switch.state.vlans, switch.state.pvids) != before
             assert applies == 1
             assert changed is (lost_after > 0)
-            if lost_after:
-                assert isinstance(caught.value, WriteVerificationError)
-                assert "was sent as" in str(caught.value)
-                assert "whether it took effect is unknown" in str(caught.value)
-                assert isinstance(caught.value.__cause__, HttpAuthError)
-            else:
-                assert isinstance(caught.value, HttpAuthError)
-                assert "was sent, outcome unknown" in str(caught.value)
+            assert isinstance(caught.value, WriteVerificationError)
+            assert " was sent, " in str(caught.value)
+            assert "whether it took effect is unknown" in str(caught.value)
+            assert isinstance(caught.value.__cause__, HttpAuthError)
             armed = False
             await settle(write(*args))  # logs in again
         finally:
@@ -286,7 +285,7 @@ def test_a_managed_write_whose_read_back_is_lost_says_it_was_sent(
     )
     assert changed == [False, True, False]
     assert isinstance(error, WriteVerificationError)
-    assert "was sent as tagged" in str(error)
+    assert "-> tagged was sent" in str(error)
     assert "whether it took effect is unknown" in str(error)
 
 

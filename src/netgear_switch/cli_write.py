@@ -49,10 +49,11 @@ HONESTY, per path:
 
 from __future__ import annotations
 
+import logging
 import time
 from typing import TYPE_CHECKING
 
-from ._read_back import read_back
+from ._read_back import SentWrite, description_write, membership_write, mgmt_ip_write
 from .cli_read import CliReader
 from .errors import (
     CliCommandError,
@@ -72,6 +73,8 @@ if TYPE_CHECKING:
     from .models import PoEStatus, PortSpeed, PortStatus, SyslogConfig, VLANInfo
     from .registry import SwitchModel
     from .transport.cli.session import CliSession
+
+_log = logging.getLogger(__name__)
 
 # Same PoE polling deadlines the SNMP writer uses (design spec §6); tests inject
 # tiny values so a cycle finishes instantly against the mock.
@@ -129,18 +132,23 @@ def deploy_certificate_scp(
     4. ``ip http secure-server`` -- re-enable; loads the new cert, no reboot.
     5. ``write memory`` -- persist, with the per-model confirm (``writemem_stuff``).
     """
-    session.run(_HTTPS_OFF)
-    session.run_scp_copy(
-        _copy_cmd(scp_source, remote_dir, f"{base}{_SERVER_SUFFIX}", _SERVER_DEST),
-        scp_password,
-    )
+    write = SentWrite("HTTPS certificate deployment")
+
+    def copy(suffix: str, destination: str) -> None:
+        name = f"{base}{suffix}"
+        command = _copy_cmd(scp_source, remote_dir, name, destination)
+        with write.step(command):
+            session.run_scp_copy(command, scp_password)
+
+    with write.step(_HTTPS_OFF):
+        session.run(_HTTPS_OFF)
+    copy(_SERVER_SUFFIX, _SERVER_DEST)
     if chain:
-        session.run_scp_copy(
-            _copy_cmd(scp_source, remote_dir, f"{base}{_ROOT_SUFFIX}", _ROOT_DEST),
-            scp_password,
-        )
-    session.run(_HTTPS_ON)
-    session.run_write_memory(_WRITE_MEMORY, prestuff=writemem_stuff)
+        copy(_ROOT_SUFFIX, _ROOT_DEST)
+    with write.step(_HTTPS_ON):
+        session.run(_HTTPS_ON)
+    with write.step(_WRITE_MEMORY):
+        session.run_write_memory(_WRITE_MEMORY, prestuff=writemem_stuff)
 
 
 class CliWriter:
@@ -246,15 +254,16 @@ class CliWriter:
         if out:
             raise CliCommandError(f"CLI rejected {command!r}: {out}")
 
-    def _in_mode(self, enter: Sequence[str], body: Sequence[str]) -> None:
-        """Run ``body`` inside the config mode ``enter`` descends into.
+    def _in_mode(
+        self, write: SentWrite, enter: Sequence[str], body: Sequence[str]
+    ) -> None:
+        """Run ``body``, the steps of ``write``, inside the config mode ``enter``.
 
-        Always unwinds with one ``exit`` per level actually entered, even when a
+        Always leaves with one ``exit`` per level actually entered, even when a
         body command is rejected -- otherwise a failed write would leave the
         shared session parked in ``(Config)(Interface 1/0/4)#`` and every
         subsequent read (including this write's own verification) would run in
-        the wrong mode. The unwind uses the raw session, not ``_run``: an error
-        while backing out must not mask the real failure.
+        the wrong mode.
         """
         entered = 0
         try:
@@ -262,15 +271,30 @@ class CliWriter:
                 self._run(command)
                 entered += 1
             for command in body:
-                self._run(command)
-        except CliTransportError:
-            # The transport closed the session, and its modes with it. An
-            # ``exit`` now would only open another one.
-            entered = 0
+                with write.step(command):
+                    self._run(command)
+        except Exception as exc:
+            # If the connection failed, the transport closed the session, and its
+            # modes with it: an ``exit`` now would only open another one.
+            if not isinstance(exc.__cause__ or exc, CliTransportError):
+                self._leave_mode(entered)
             raise
-        finally:
-            for _ in range(entered):
+        self._leave_mode(entered)
+
+    def _leave_mode(self, levels: int) -> None:
+        """``exit`` ``levels`` times. A failure is logged, never raised.
+
+        It must not hide why a command was refused, and it says nothing about a
+        command that was accepted: the read-back does. The transport closes the
+        session then, so that runs in a new one, or fails and says that the write
+        was sent."""
+        try:
+            for _ in range(levels):
                 self.session.run(self._spec.exit_cmd)
+        except Exception:
+            _log.warning(
+                "%s: leaving the config mode failed", self.model.key, exc_info=True
+            )
 
     def _general_mode(self) -> list[str]:
         """The ``switchport mode general`` prelude, or nothing on an image that
@@ -309,11 +333,14 @@ class CliWriter:
         """
         del force
         before = self._vlan(vlan)
+        write = SentWrite(f"creation of VLAN {vlan}", before)
         self._in_mode(
+            write,
             [self._spec.vlan_database_cmd],
             [self._spec.vlan_create(vlan), self._spec.vlan_name(vlan, name)],
         )
-        after = self._vlan(vlan)
+        with write.read_back():
+            after = self._vlan(vlan)
         if after is None or (after.name or "") != name:
             raise WriteVerificationError(
                 f"VLAN {vlan} was not created with name {name!r}",
@@ -340,8 +367,12 @@ class CliWriter:
                     f"VLAN {vlan} includes protected port(s) {sorted(clash)}; "
                     f"pass force=True to delete it anyway"
                 )
-        self._in_mode([self._spec.vlan_database_cmd], [self._spec.vlan_delete(vlan)])
-        after = self._vlan(vlan)
+        write = SentWrite(f"deletion of VLAN {vlan}", before)
+        self._in_mode(
+            write, [self._spec.vlan_database_cmd], [self._spec.vlan_delete(vlan)]
+        )
+        with write.read_back():
+            after = self._vlan(vlan)
         if after is not None:
             raise WriteVerificationError(
                 f"VLAN {vlan} still exists after {self._spec.vlan_delete(vlan)!r}",
@@ -375,8 +406,12 @@ class CliWriter:
         else:
             body.append(self._spec.vlan_participation(vlan, include=True))
             body.append(self._spec.vlan_tagging(vlan, tagged=mode is VlanMode.TAGGED))
-        self._in_mode([self._spec.configure_cmd, self._spec.interface(port)], body)
-        after = self._vlan(vlan)
+        write = membership_write(vlan, port, mode, self._port_mode(before, port))
+        self._in_mode(
+            write, [self._spec.configure_cmd, self._spec.interface(port)], body
+        )
+        with write.read_back():
+            after = self._vlan(vlan)
         if after is None:
             raise WriteVerificationError(
                 f"VLAN {vlan} disappeared while setting membership for port {port}",
@@ -417,11 +452,14 @@ class CliWriter:
             )
 
         before = described()
+        write = description_write(port, description, before)
         self._in_mode(
+            write,
             [self._spec.configure_cmd, self._spec.interface(port)],
             [self._spec.port_description(description)],
         )
-        after = described()
+        with write.read_back():
+            after = described()
         want = description or None
         if after != want:
             raise WriteVerificationError(
@@ -479,11 +517,14 @@ class CliWriter:
                 "advertised rate. Use PortSpeed.auto() instead."
             )
         before = self._speed_config(port)
+        write = SentWrite(f"speed of port {port} -> {speed}", before)
         self._in_mode(
+            write,
             [self._spec.configure_cmd, self._spec.interface(port)],
             [self._spec.port_speed(speed)],
         )
-        after = self._speed_config(port)
+        with write.read_back():
+            after = self._speed_config(port)
         if after != speed:
             raise WriteVerificationError(
                 f"speed for port {port} did not read back as {speed} (got "
@@ -512,11 +553,14 @@ class CliWriter:
         """
         self._guard(port, force)
         before = self._flow_control(port)
+        write = SentWrite(f"flow control of port {port} -> {enabled}", before)
         self._in_mode(
+            write,
             [self._spec.configure_cmd, self._spec.interface(port)],
             [self._spec.port_flow_control(enabled=enabled)],
         )
-        after = self._flow_control(port)
+        with write.read_back():
+            after = self._flow_control(port)
         if after is not enabled:
             raise WriteVerificationError(
                 f"flow control for port {port} did not read back as {enabled}",
@@ -552,11 +596,14 @@ class CliWriter:
         if not any(v.vlan_id == vlan for v in self._reader.get_vlans()):
             raise CliCommandError(f"VLAN {vlan} does not exist")
         before = dict(self._reader.get_pvids())
+        write = SentWrite(f"PVID of port {port} -> {vlan}", before.get(port))
         self._in_mode(
+            write,
             [self._spec.configure_cmd, self._spec.interface(port)],
             [*self._general_mode(), self._spec.vlan_pvid(vlan)],
         )
-        after = dict(self._reader.get_pvids())
+        with write.read_back():
+            after = dict(self._reader.get_pvids())
         if after.get(port) != vlan:
             raise WriteVerificationError(
                 f"PVID for port {port} did not read back as {vlan} "
@@ -623,13 +670,15 @@ class CliWriter:
             self._guard(port, force)  # turning PoE off is disruptive
         limits = timeouts or _DEFAULT_POE_TIMEOUTS
         before = self._poe_status(port)
+        write = SentWrite(f"PoE admin of port {port} -> {on}", before)
         self._in_mode(
+            write,
             [self._spec.configure_cmd, self._spec.interface(port)],
             [self._spec.poe_admin(on=on)],
         )
         deadline = clock() + (limits.off_timeout if not on else limits.on_timeout)
         while True:
-            with read_back(f"PoE admin for port {port} -> {on}", before):
+            with write.read_back():
                 after = self._poe_status(port)
             if after is not None and after.admin_enabled == on:
                 return
@@ -662,13 +711,15 @@ class CliWriter:
         """
         self._require_poe()
         before = self._poe_status(port)
+        write = SentWrite(f"PoE reset of port {port}", before)
         self._in_mode(
+            write,
             [self._spec.configure_cmd, self._spec.interface(port)],
             [self._spec.poe_reset_cmd],
         )
 
         def status() -> PoEStatus | None:
-            with read_back(f"PoE reset of port {port}", before):
+            with write.read_back():
                 return self._poe_status(port)
 
         deadline = clock() + timeouts.on_timeout
@@ -743,11 +794,14 @@ class CliWriter:
         if not enabled:
             self._guard(port, force)  # disabling a port is disruptive
         before = self._port_status(port)
+        write = SentWrite(f"admin state of port {port} -> {enabled}", before)
         self._in_mode(
+            write,
             [self._spec.configure_cmd, self._spec.interface(port)],
             [self._spec.port_admin(enabled=enabled)],
         )
-        after = self._port_status(port)
+        with write.read_back():
+            after = self._port_status(port)
         if after is None or after.admin_enabled != enabled:
             raise WriteVerificationError(
                 f"admin state for port {port} did not read back as {enabled}",
@@ -792,11 +846,14 @@ class CliWriter:
                 "implement because it has not been verified on a device"
             )
         before = self._reader.get_hostname()
+        write = SentWrite(f"host name -> {name!r}", before)
         self._in_mode(
+            write,
             [self._spec.configure_cmd],
             [self._spec.hostname_config_cmd.format(name=name)],
         )
-        after = self._reader.get_hostname()
+        with write.read_back():
+            after = self._reader.get_hostname()
         if after != name:
             raise WriteVerificationError(
                 f"`show hosts` reports {after!r} after setting hostname {name!r}",
@@ -834,11 +891,14 @@ class CliWriter:
             )
         exec_cmds, config_cmds = self._spec.mgmt_ip(address, netmask, gateway)
         before = self._reader.get_mgmt_ip()
+        write = mgmt_ip_write(address, netmask, gateway, before)
         for command in exec_cmds:
-            self._run(command)
+            with write.step(command):
+                self._run(command)
         if config_cmds:
-            self._in_mode([self._spec.configure_cmd], config_cmds)
-        after = self._reader.get_mgmt_ip()
+            self._in_mode(write, [self._spec.configure_cmd], config_cmds)
+        with write.read_back():
+            after = self._reader.get_mgmt_ip()
         for field, want, got in (
             ("address", address, after.address),
             ("netmask", netmask, after.netmask),
@@ -904,10 +964,14 @@ class CliWriter:
         """
         del force
         before = self._syslog()
+        write = SentWrite(f"remote logging -> {enabled}", before.enabled)
         self._in_mode(
-            [self._spec.configure_cmd], [self._spec.logging_syslog(enabled=enabled)]
+            write,
+            [self._spec.configure_cmd],
+            [self._spec.logging_syslog(enabled=enabled)],
         )
-        after = self._syslog()
+        with write.read_back():
+            after = self._syslog()
         if after.enabled is not enabled:
             raise WriteVerificationError(
                 f"remote logging did not read back as enabled={enabled}",
@@ -935,11 +999,14 @@ class CliWriter:
         before = self._syslog()
         if any(s.host == host for s in before.servers):
             raise CliCommandError(f"a syslog collector for {host!r} already exists")
+        write = SentWrite(f"addition of syslog collector {host!r}", before.servers)
         self._in_mode(
+            write,
             [self._spec.configure_cmd],
             [self._spec.logging_host_add(host, port, severity)],
         )
-        after = self._syslog()
+        with write.read_back():
+            after = self._syslog()
         added = next((s for s in after.servers if s.host == host), None)
         if added is None or added.port != port or added.severity != severity:
             raise WriteVerificationError(
@@ -995,10 +1062,12 @@ class CliWriter:
                 f"the syslog collector for {host!r} carries no table index, so "
                 "it cannot be addressed for removal"
             )
+        write = SentWrite(f"removal of syslog collector {host!r}", before.servers)
         self._in_mode(
-            [self._spec.configure_cmd], [self._spec.logging_host_remove(index)]
+            write, [self._spec.configure_cmd], [self._spec.logging_host_remove(index)]
         )
-        after = self._syslog()
+        with write.read_back():
+            after = self._syslog()
         if any(s.host == host for s in after.servers):
             raise WriteVerificationError(
                 f"syslog collector {host!r} is still configured after removal",

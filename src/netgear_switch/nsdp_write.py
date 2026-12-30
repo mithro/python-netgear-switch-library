@@ -24,6 +24,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from ._read_back import SentWrite, membership_write, mgmt_ip_write
 from .errors import (
     ProtectedPortError,
     UnsupportedCapabilityError,
@@ -161,8 +162,11 @@ class NsdpWriter:
         if not name.strip():
             raise ValueError("hostname must not be empty")
         before = self._reader.get_hostname()
-        self.client.write([hostname_tlv(name)], password=self._password)
-        after = self._reader.get_hostname()
+        write = SentWrite(f"host name -> {name!r}", before)
+        with write.step():
+            self.client.write([hostname_tlv(name)], password=self._password)
+        with write.read_back():
+            after = self._reader.get_hostname()
         if after != name:
             raise WriteVerificationError(
                 f"host name is {after!r} after writing {name!r}",
@@ -184,8 +188,15 @@ class NsdpWriter:
         """
         self._guard(port, force)
         before = {p.port: p.description for p in self._reader.get_ports()}
-        self.client.write([port_name_tlv(port, description)], password=self._password)
-        after = {p.port: p.description for p in self._reader.get_ports()}
+        write = SentWrite(
+            f"description of port {port} -> {description!r}", before.get(port)
+        )
+        with write.step():
+            self.client.write(
+                [port_name_tlv(port, description)], password=self._password
+            )
+        with write.read_back():
+            after = {p.port: p.description for p in self._reader.get_ports()}
         want = description or None
         if after.get(port) != want:
             raise WriteVerificationError(
@@ -209,8 +220,11 @@ class NsdpWriter:
         # the library, on every backend, not in the hope that firmware objects.
         self._require_vlan_exists(vlan)
         before = dict(self._reader.get_pvids())
-        self.client.write([pvid_tlv(port, vlan)], password=self._password)
-        after = dict(self._reader.get_pvids())
+        write = SentWrite(f"PVID of port {port} -> {vlan}", before.get(port))
+        with write.step():
+            self.client.write([pvid_tlv(port, vlan)], password=self._password)
+        with write.read_back():
+            after = dict(self._reader.get_pvids())
         if after.get(port) != vlan:
             raise WriteVerificationError(
                 f"PVID for port {port} did not read back as {vlan}",
@@ -228,11 +242,14 @@ class NsdpWriter:
         self._guard(port, force)
         before = self._vlan(vlan)
         members, tagged = _members_after(before, port, mode)
-        self.client.write(
-            [vlan_members_tlv(vlan, members, tagged, self.model.port_count)],
-            password=self._password,
-        )
-        after = self._vlan(vlan)
+        write = membership_write(vlan, port, mode, before)
+        with write.step():
+            self.client.write(
+                [vlan_members_tlv(vlan, members, tagged, self.model.port_count)],
+                password=self._password,
+            )
+        with write.read_back():
+            after = self._vlan(vlan)
         if not _membership_ok(after, port, mode):
             raise WriteVerificationError(
                 f"VLAN {vlan} membership for port {port} did not read back as {mode}",
@@ -254,15 +271,18 @@ class NsdpWriter:
                 "set_mgmt_ip can strand the switch; pass force=True to override"
             )
         before = self._reader.get_mgmt_ip()
-        self.client.write(
-            [
-                ipv4_tlv(Tag.IP_ADDRESS, address),
-                ipv4_tlv(Tag.NETMASK, netmask),
-                ipv4_tlv(Tag.GATEWAY, gateway),
-            ],
-            password=self._password,
-        )
-        after = self._reader.get_mgmt_ip()
+        write = mgmt_ip_write(address, netmask, gateway, before)
+        with write.step():
+            self.client.write(
+                [
+                    ipv4_tlv(Tag.IP_ADDRESS, address),
+                    ipv4_tlv(Tag.NETMASK, netmask),
+                    ipv4_tlv(Tag.GATEWAY, gateway),
+                ],
+                password=self._password,
+            )
+        with write.read_back():
+            after = self._reader.get_mgmt_ip()
         if (after.address, after.netmask, after.gateway) != (address, netmask, gateway):
             raise WriteVerificationError(
                 "management IP did not read back as written",
@@ -315,11 +335,14 @@ class NsdpWriter:
         del name
         if any(v.vlan_id == vlan for v in self._reader.get_vlans()):
             return  # already present: creating it again is a no-op, not an error
-        self.client.write(
-            [vlan_members_tlv(vlan, (), (), self.model.port_count)],
-            password=self._password,
-        )
-        after = self._reader.get_vlans()
+        write = SentWrite(f"creation of VLAN {vlan}")
+        with write.step():
+            self.client.write(
+                [vlan_members_tlv(vlan, (), (), self.model.port_count)],
+                password=self._password,
+            )
+        with write.read_back():
+            after = self._reader.get_vlans()
         if not any(v.vlan_id == vlan for v in after):
             raise WriteVerificationError(
                 f"VLAN {vlan} was not created over NSDP",
@@ -341,8 +364,11 @@ class NsdpWriter:
                 "pass force=True to override"
             )
         before = [v.vlan_id for v in self._reader.get_vlans()]
-        self.client.write([vlan_destroy_tlv(vlan)], password=self._password)
-        after = [v.vlan_id for v in self._reader.get_vlans()]
+        write = SentWrite(f"deletion of VLAN {vlan}", before)
+        with write.step():
+            self.client.write([vlan_destroy_tlv(vlan)], password=self._password)
+        with write.read_back():
+            after = [v.vlan_id for v in self._reader.get_vlans()]
         if vlan in after:
             raise WriteVerificationError(
                 f"VLAN {vlan} was not deleted over NSDP",
@@ -462,10 +488,15 @@ class AsyncNsdpWriter:
         """Async twin of ``NsdpWriter.set_port_description`` -- see it."""
         self._guard(port, force)
         before = {p.port: p.description for p in await self._reader.get_ports()}
-        await self.client.write(
-            [port_name_tlv(port, description)], password=self._password
+        write = SentWrite(
+            f"description of port {port} -> {description!r}", before.get(port)
         )
-        after = {p.port: p.description for p in await self._reader.get_ports()}
+        with write.step():
+            await self.client.write(
+                [port_name_tlv(port, description)], password=self._password
+            )
+        with write.read_back():
+            after = {p.port: p.description for p in await self._reader.get_ports()}
         want = description or None
         if after.get(port) != want:
             raise WriteVerificationError(
@@ -483,8 +514,11 @@ class AsyncNsdpWriter:
         # Precondition -- see NsdpWriter._require_vlan_exists.
         await self._require_vlan_exists(vlan)
         before = dict(await self._reader.get_pvids())
-        await self.client.write([pvid_tlv(port, vlan)], password=self._password)
-        after = dict(await self._reader.get_pvids())
+        write = SentWrite(f"PVID of port {port} -> {vlan}", before.get(port))
+        with write.step():
+            await self.client.write([pvid_tlv(port, vlan)], password=self._password)
+        with write.read_back():
+            after = dict(await self._reader.get_pvids())
         if after.get(port) != vlan:
             raise WriteVerificationError(
                 f"PVID for port {port} did not read back as {vlan}",
@@ -502,11 +536,14 @@ class AsyncNsdpWriter:
         self._guard(port, force)
         before = await self._vlan(vlan)
         members, tagged = _members_after(before, port, mode)
-        await self.client.write(
-            [vlan_members_tlv(vlan, members, tagged, self.model.port_count)],
-            password=self._password,
-        )
-        after = await self._vlan(vlan)
+        write = membership_write(vlan, port, mode, before)
+        with write.step():
+            await self.client.write(
+                [vlan_members_tlv(vlan, members, tagged, self.model.port_count)],
+                password=self._password,
+            )
+        with write.read_back():
+            after = await self._vlan(vlan)
         if not _membership_ok(after, port, mode):
             raise WriteVerificationError(
                 f"VLAN {vlan} membership for port {port} did not read back as {mode}",
@@ -528,15 +565,18 @@ class AsyncNsdpWriter:
                 "set_mgmt_ip can strand the switch; pass force=True to override"
             )
         before = await self._reader.get_mgmt_ip()
-        await self.client.write(
-            [
-                ipv4_tlv(Tag.IP_ADDRESS, address),
-                ipv4_tlv(Tag.NETMASK, netmask),
-                ipv4_tlv(Tag.GATEWAY, gateway),
-            ],
-            password=self._password,
-        )
-        after = await self._reader.get_mgmt_ip()
+        write = mgmt_ip_write(address, netmask, gateway, before)
+        with write.step():
+            await self.client.write(
+                [
+                    ipv4_tlv(Tag.IP_ADDRESS, address),
+                    ipv4_tlv(Tag.NETMASK, netmask),
+                    ipv4_tlv(Tag.GATEWAY, gateway),
+                ],
+                password=self._password,
+            )
+        with write.read_back():
+            after = await self._reader.get_mgmt_ip()
         if (after.address, after.netmask, after.gateway) != (address, netmask, gateway):
             raise WriteVerificationError(
                 "management IP did not read back as written",
@@ -579,11 +619,14 @@ class AsyncNsdpWriter:
         del force, name
         if any(v.vlan_id == vlan for v in await self._reader.get_vlans()):
             return
-        await self.client.write(
-            [vlan_members_tlv(vlan, (), (), self.model.port_count)],
-            password=self._password,
-        )
-        after = await self._reader.get_vlans()
+        write = SentWrite(f"creation of VLAN {vlan}")
+        with write.step():
+            await self.client.write(
+                [vlan_members_tlv(vlan, (), (), self.model.port_count)],
+                password=self._password,
+            )
+        with write.read_back():
+            after = await self._reader.get_vlans()
         if not any(v.vlan_id == vlan for v in after):
             raise WriteVerificationError(
                 f"VLAN {vlan} was not created over NSDP",
@@ -599,8 +642,11 @@ class AsyncNsdpWriter:
                 "pass force=True to override"
             )
         before = [v.vlan_id for v in await self._reader.get_vlans()]
-        await self.client.write([vlan_destroy_tlv(vlan)], password=self._password)
-        after = [v.vlan_id for v in await self._reader.get_vlans()]
+        write = SentWrite(f"deletion of VLAN {vlan}", before)
+        with write.step():
+            await self.client.write([vlan_destroy_tlv(vlan)], password=self._password)
+        with write.read_back():
+            after = [v.vlan_id for v in await self._reader.get_vlans()]
         if vlan in after:
             raise WriteVerificationError(
                 f"VLAN {vlan} was not deleted over NSDP",
