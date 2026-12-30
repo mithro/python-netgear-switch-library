@@ -138,7 +138,10 @@ erases the VLANs again, so go on with B.
 If the web UI does not answer, do 2 to 4 with `backend=Backend.NSDP`.
 
 **C. The switch does not answer at all** on the direct cable. Reset it to factory
-defaults with its reset button, give it its recorded address, then do A if needed, and B.
+defaults with its reset button. That presumably resets the password too, and then A and B
+cannot log in with the recorded one. So log in with the factory password from its label
+or manual, set the recorded password first, then the recorded address, netmask and
+gateway, and the switch and port names. Then do A if needed, and B.
 
 **D. The switch's own configuration backup** could serve instead of B. Its scripts
 download `/iss/file/get/startup-config` (`backup_conf()`) and upload to
