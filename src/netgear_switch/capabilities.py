@@ -75,7 +75,8 @@ class Support(enum.Enum):
     UNSUPPORTED = "unsupported"
     #: Implemented, but gated off because the backend's per-model spec is not
     #: yet cross-verified against live hardware (``HttpModelSpec.reads_verified``
-    #: / ``CliModelSpec.reads_verified`` / ``writes_verified``). The facade
+    #: / ``vlan_rows_verified`` / ``CliModelSpec.reads_verified`` /
+    #: ``writes_verified``). The facade
     #: refuses to dispatch rather than return output nobody has checked.
     UNVERIFIED = "unverified"
 
@@ -103,7 +104,8 @@ class Operation:
 _CLI_BACKENDS = frozenset({Backend.SSH, Backend.TELNET, Backend.CONSOLE})
 
 #: HTTP writes implemented by scraping the Plus dialect's CSRF token. A dialect
-#: without that token cannot serve any of them -- see
+#: without that token needs a writer of its own: gsm7252ps has one
+#: (``HttpModelSpec.vlan_rows_path``), the other FASTPATH models do not yet. See
 #: ``endpoints.dialect_has_csrf_hash`` for the measurement.
 #:
 #: The XML-API dialect is exempt, and not as a special case: its writer posts an
@@ -641,8 +643,13 @@ def _http_path_for(spec: HttpModelSpec, op: Operation) -> str | None:
 
 
 def _http_support(model: SwitchModel, op: Operation) -> tuple[Support, str]:
-    from .http_write import CERT_UPLOAD_KNOWN_UNIMPLEMENTED, _is_xml_api_dialect
-    from .protocols.http.endpoints import dialect_has_csrf_hash, http_spec
+    from .http_write import (
+        CERT_UPLOAD_KNOWN_UNIMPLEMENTED,
+        _is_xml_api_dialect,
+        csrf_write_refusal,
+        unverified_vlan_write,
+    )
+    from .protocols.http.endpoints import http_spec
 
     spec = http_spec(model)
     if not spec.reads_verified:
@@ -665,21 +672,17 @@ def _http_support(model: SwitchModel, op: Operation) -> tuple[Support, str]:
                 f"this model takes a certificate by {mechanism}, not over the "
                 "web UI -- use upload_certificate_scp",
             )
-    if (
-        op.name in _CSRF_HTTP_WRITES
-        and not _is_xml_api_dialect(spec)
-        and not dialect_has_csrf_hash(spec.html_dialect)
-    ):
-        # These writers scrape an <input name="hash"> before posting, and this
-        # dialect's pages do not carry one -- MEASURED on gsm7252ps and
-        # gs110emx, see endpoints.dialect_has_csrf_hash. Driving them raises
-        # HttpUnexpectedPageError on real hardware, so claiming support here
-        # would publish a support table that contradicts the device.
-        return (
-            Support.UNSUPPORTED,
-            f"model {model.key!r} web UI carries no CSRF 'hash' token, which "
-            f"the HTTP {op.name} writer requires",
-        )
+    if op.name in _CSRF_HTTP_WRITES and not _is_xml_api_dialect(spec):
+        # These writers scrape an <input name="hash"> before posting, and some
+        # dialects' pages do not carry one -- MEASURED on gsm7252ps and
+        # gs110emx, see endpoints.dialect_has_csrf_hash. The writer's own
+        # refusal text, so the table and the code cannot drift apart.
+        refusal = csrf_write_refusal(spec, model.key, op.name)
+        if refusal is not None:
+            return Support.UNSUPPORTED, refusal
+        gate = unverified_vlan_write(spec, model.key, op.name)
+        if gate is not None:
+            return Support.UNVERIFIED, gate
     path = _http_path_for(spec, op)
     if path is None:
         return (

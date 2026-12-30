@@ -1,23 +1,16 @@
 # tests/transport/test_cli_telnet.py
 """End-to-end integration test for the telnet CLI transport.
 
-Drives the REAL ``TelnetCliTransport`` (stdlib ``telnetlib`` over a genuine
-loopback TCP socket) against a local fake FASTPATH shell that replays the real
-captured gsm7252ps ``show`` output. This exercises the transport's actual
-socket-open -> User/Password login -> ``ShellDriver`` (enable + paging-off +
-per-command read-until-prompt) byte path -- the strongest verification of the
-telnet access method achievable without live telnet hardware (the gsm7252ps has
-telnet disabled).
-
-``telnetlib`` was removed from the stdlib in Python 3.13; on such an interpreter
-this whole module skips cleanly with a clear reason instead of erroring.
+Drives the REAL ``TelnetCliTransport`` (over a genuine loopback TCP socket)
+against a local fake FASTPATH shell that replays the real captured gsm7252ps
+``show`` output. This exercises the transport's actual socket-open ->
+User/Password login -> ``ShellDriver`` (enable + paging-off + per-command
+read-until-prompt) byte path. ``tests/virtual/test_cli_sockets.py`` drives it
+against the virtual switch's telnet listener, for every model that has telnet.
 """
 
 from __future__ import annotations
 
-import importlib.util
-
-import pytest
 from _fastpath_fake import (
     FAKE_PASSWORD,
     FAKE_USERNAME,
@@ -29,12 +22,6 @@ from netgear_switch.cli_read import CliReader
 from netgear_switch.protocols.cli.commands import cli_spec
 from netgear_switch.registry import get_model
 from netgear_switch.transport.cli.telnet import TelnetCliTransport
-
-pytestmark = pytest.mark.skipif(
-    importlib.util.find_spec("telnetlib") is None,
-    reason="stdlib telnetlib was removed in Python 3.13; telnet transport "
-    "unavailable -- use the SSH or console transport instead",
-)
 
 
 def test_telnet_transport_reads_real_gsm7252ps_output() -> None:

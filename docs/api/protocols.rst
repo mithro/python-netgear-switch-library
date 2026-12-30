@@ -34,6 +34,8 @@ NSDP
 
 .. automodule:: netgear_switch.protocols.nsdp.auth
 
+.. automodule:: netgear_switch.protocols.nsdp.match
+
 .. automodule:: netgear_switch.protocols.nsdp.parsers
 
 .. automodule:: netgear_switch.protocols.nsdp.client

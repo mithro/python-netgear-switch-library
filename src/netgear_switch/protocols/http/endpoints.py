@@ -37,11 +37,14 @@ flows are grounded in captured prior art or still
   got 404s and WRONGLY concluded "NSDP-only" -- the real URLs
   (``port_settings``/``vlan_pvidsetting``/``Cf8021q``/``vlanMembership``) live
   only as JS string literals and were found live 2026-07-21. ``poe_*`` stay
-  ``None`` (this model genuinely has no PoE, confirmed 404), as do
-  ``reboot_path``/``logout_path`` (never captured, not guessed).
-  CAVEAT on ``reads_verified=True``: only VLAN 1's membership page was
-  captured, so the per-VLAN ``vlanIdSel`` select is live-confirmed but
-  fixture-proven for VLAN 1 only.
+  ``None`` (this model genuinely has no PoE, confirmed 404).
+  ``reboot_path`` and ``logout_path`` were found live 2026-07-31, among the
+  firmware's own page literals; the logout page really ends the session.
+  The per-VLAN membership select was WRONG until 2026-10-14 (issue #16): it
+  posted ``vlanIdSel`` = the requested VLAN, which on firmware 1.0.2.8 is the
+  page's Apply and is answered with a 0-byte body. All twelve VLANs' pages are
+  now captured (``gs110emx_fw1028_vlanmembership_vlan*.html``) and the request
+  rule is recorded in ``http_read._membership_form``.
 - ``gs105pe`` (Plus, 5-port): LIVE-VERIFIED on a real GS105PE (10.1.5.30,
   2026-07-21) -- registry ``verified=True``, and BOTH ``scheme_verified`` and
   ``reads_verified`` are ``True``, grounded in six real captures
@@ -320,6 +323,15 @@ class HttpModelSpec:
     # -- used for BOTH reads (``submt=0``, the VLAN <select>'s own onChange path)
     # and applies (``submt=16``). See ``parse.parse_fastpath_membership``.
     vlan_membership_post_path: str | None = None
+    # The page that creates and deletes VLANs, for a FASTPATH model where those
+    # requests are established from captures. ``vlan_config_path`` is the READ
+    # page there (``vlanStatus.html``), whose only button is Refresh. ``None`` on
+    # a FASTPATH model means the request is not established; see
+    # ``http_write.FASTPATH_VLAN_WRITE_MISSING``.
+    vlan_rows_path: str | None = None
+    # Whether a create and a delete through ``vlan_rows_path`` have been run on
+    # a real switch. While ``False`` the facades refuse to dispatch either one.
+    vlan_rows_verified: bool = False
     # Non-standard web-UI TCP port. ``None`` (the default) = the URL's implicit
     # 80/443. The M4300-16X-PoE serves its Cheetah UI on 49152; the facade forms
     # the host as ``<ip>:<web_port>`` when this is set.
@@ -585,7 +597,8 @@ _GS305EP = HttpModelSpec(
 # vlan_pvidsetting.html, VLAN list=Cf8021q.html (Advanced 802.1Q), VLAN
 # membership=vlanMembership.html (same `hiddenMem`/VLAN_ID scheme as gs305ep).
 # poe_*_path stay None -- gs110emx genuinely has NO PoE (confirmed 404).
-# reboot_path/logout_path were never captured and stay None rather than guessed.
+# reboot_path=sys_reload.html and logout_path=logout.html came from the same page
+# literals (2026-07-31); fetching the logout page ends the session.
 #
 # reads_verified=True covers ports/stats/PVIDs/VLANs/mgmt-IP. Caveat: within
 # sysInfo.html, only the STATIC-IP case was directly observed; parse_sysinfo's
@@ -1035,6 +1048,11 @@ _GSM7252PS = HttpModelSpec(
     # section, and for VLAN 1: hiddenTagged="1/0/6",
     # hiddenUnTagged="1/0/8,...,1/0/52,0/3/1..0/3/64", a 116-slot hiddenMem
     # (52 ports + 64 LAGs) and the older ``grey_[btu].gif`` port grid.
+    # Captured 2026-08-02 as gsm7252ps_vlan_configuration_live.html. A create and
+    # a delete were run on 10.1.5.23 (firmware 10.0.0.53) on 2026-12-30, with the
+    # sync and the async writer: gsm7252ps_vlan_live_write.json.
+    vlan_rows_path="/vlanConfiguration.html",
+    vlan_rows_verified=True,
     vlan_membership_path=_FASTPATH_VLAN_MEMBERSHIP,
     vlan_membership_post_path=_FASTPATH_VLAN_MEMBERSHIP_RW,
     pvid_path="/portPvidConfiguration.html",

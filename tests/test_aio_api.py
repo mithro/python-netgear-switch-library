@@ -968,6 +968,38 @@ def test_async_switch_identify_reflects_device_not_bound_model() -> None:
     assert detected.key == "gs110emx"
 
 
+def test_aclose_logs_a_failing_close_and_is_safe_twice(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Async twin of the SyncSwitch.close() tests: a failure is logged, naming
+    the host and model, and never replaces the error that led there."""
+    closes: list[bool] = []
+
+    class _Http:
+        async def aclose(self) -> None:
+            closes.append(True)
+            raise OSError("the link is gone")
+
+    monkeypatch.setattr(
+        "netgear_switch.aio_api.build_async_http_client",
+        lambda host, password, model: _Http(),
+    )
+
+    async def run() -> None:
+        sw = AsyncSwitch(get_model("gs110emx"), "sw.example", http_password="x")
+        sw._http_session()
+        with pytest.raises(ValueError, match="the original error"):
+            async with sw:
+                raise ValueError("the original error")
+        await sw.aclose()
+
+    asyncio.run(run())
+    assert closes == [True]
+    [record] = caplog.records
+    assert "sw.example (gs110emx)" in record.getMessage()
+    assert "the link is gone" in caplog.text
+
+
 def test_identify_waits_as_long_as_the_model_needs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

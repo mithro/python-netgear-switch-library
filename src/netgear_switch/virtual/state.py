@@ -578,6 +578,25 @@ class ScpCertDeploy:
     saved: bool = False
 
 
+#: Fields of VirtualSwitchState that are configuration as a whole. ``ports`` and
+#: ``poe`` mix it with status, see ``_running_config``.
+_CONFIG_FIELDS = (
+    "vlans",
+    "pvids",
+    "mgmt",
+    "hostname",
+    "syslog",
+    "users",
+    "services",
+    "switchport_mode",
+    "switchport_access_vlan",
+    "switchport_native_vlan",
+    "switchport_allowed_vlans",
+    "switchport_general_untagged",
+    "switchport_general_tagged",
+)
+
+
 @dataclass
 class VirtualSwitchState:
     """The one authoritative virtual-switch device state.
@@ -622,6 +641,12 @@ class VirtualSwitchState:
     serial: str = ""
     firmware: str = ""
     hostname: str = ""
+    #: The name the CLI prints between the brackets of its prompt. NOT
+    #: ``hostname``: on the S3300 (10.1.5.11, 2026-07-30) the prompt read
+    #: "(manage-sw-netgear-s3300-1) >" while sysName was "sw-netgear-s3300-1".
+    #: Whether a ``hostname`` write changes the prompt was never measured, so it
+    #: does not here. Each seed says where its value comes from.
+    cli_prompt_name: str = ""
     #: Remote-logging state. Only meaningful for a model with a vendor subtree;
     #: oid_map() projects it under <vendor base>.14 for those models only, which
     #: is what makes gs728tpp (no vendor OIDs) correctly unable to answer.
@@ -677,6 +702,14 @@ class VirtualSwitchState:
     nsdp_broadcast_filtering: bool | None = None
     # Loop detection (NSDP tag 0x9000): None = unseeded.
     nsdp_loop_detection: bool | None = None
+    # How many web-UI sessions a token-session (GS110EMX) face holds at
+    # once before it refuses a login. MEASURED 2026-10-14 on gs110emx1
+    # (10.1.5.25, firmware 1.0.2.8): one client logged in FIVE times and its
+    # sixth login was refused. Other clients share that table and could not
+    # be ruled out at that moment (an hour earlier a second login was
+    # refused, with others evidently holding four), so five is the most
+    # ever seen held, not a proven ceiling.
+    http_max_sessions: int = 5
     # Fixed seed MAC for device identity: the NSDP identity TLV (Tag.MAC /
     # server_mac) AND the SNMP dot1dBaseBridgeAddress scalar (see oid_map())
     # both project this same value -- on real hardware they're the same
@@ -710,6 +743,12 @@ class VirtualSwitchState:
     # restart, letting a test prove the right command was issued. Not part of any
     # SNMP/NSDP/HTTP projection.
     reboots: int = 0
+    # The configuration as last saved, i.e. what a reboot would bring back. This is
+    # the mock's bookkeeping and not part of what the switch is, so it does not
+    # count in ``==``. None = this model has no save step here, see mark_saved().
+    saved_config: dict[str, object] | None = field(
+        default=None, compare=False, repr=False
+    )
     # dot1dBaseBridgeAddress wire quirk: VERIFIED on the real M4300-24X (see
     # protocols/snmp/parse.py::_mac_from_ascii_text) -- that firmware answers
     # this scalar as a 17-character ASCII colon-hex STRING ("XX:XX:..:XX")
@@ -1258,6 +1297,51 @@ class VirtualSwitchState:
             )
 
         return m
+
+    def _running_config(self) -> dict[str, object]:
+        """A copy of what the user configures: no counters, link states, learned
+        addresses or measurements, which change without anybody writing."""
+        now = copy.deepcopy(self)
+        if now._switchport_model:
+            for port in now.ports:
+                # Filled in by the first READ of a port, which is not a change.
+                now._switchport_defaults(port)
+        status = {"link", "speed"}
+        config: dict[str, object] = {
+            "ports": {
+                port: {
+                    name: value
+                    for name, value in vars(sim).items()
+                    if name not in status and not name.startswith(("rx_", "tx_"))
+                }
+                for port, sim in now.ports.items()
+            },
+            "poe": {port: sim.admin for port, sim in now.poe.items()},
+        }
+        for name in _CONFIG_FIELDS:
+            config[name] = getattr(now, name)
+        return config
+
+    def mark_saved(self) -> None:
+        """Save the running configuration.
+
+        Called at the start only for a model with a FASTPATH CLI, whose ``write
+        memory`` is what makes saving a step of its own. The Plus models are ASSUMED
+        to keep every change at once: they have no such command, and no capture
+        shows an unsaved state. For the models with SNMP alone, and the GS728TPP,
+        nothing here asks.
+        """
+        self.saved_config = self._running_config()
+
+    @property
+    def unsaved_changes(self) -> bool:
+        """Whether the configuration differs from the saved one, whichever face
+        changed it. The CLI's ``reload`` asks about it (assumed, see
+        ``faces/cli_shell.py``)."""
+        return (
+            self.saved_config is not None
+            and self._running_config() != self.saved_config
+        )
 
     def snapshot(self) -> VirtualSwitchState:
         """Deep-copy this state, for atomic multi-varbind SET rollback.

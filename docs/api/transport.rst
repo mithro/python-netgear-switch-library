@@ -29,6 +29,11 @@ Asynchronous
 
 .. automodule:: netgear_switch.transport.aio.nsdp_udp
 
+Shared by both
+--------------
+
+.. automodule:: netgear_switch.transport.nsdp_turns
+
 HTTP
 ----
 
@@ -40,7 +45,7 @@ CLI
 ---
 
 Three transports for one command surface. All three satisfy the ``CliSession``
-protocol — and so does the mock's in-process CLI face.
+protocol — and so does the mock's command interpreter, in process.
 
 .. automodule:: netgear_switch.transport.cli
 

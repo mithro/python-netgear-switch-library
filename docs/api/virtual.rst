@@ -33,6 +33,12 @@ Protocol faces
 
 .. automodule:: netgear_switch.virtual.faces.cli
 
+.. automodule:: netgear_switch.virtual.faces.cli_shell
+
+.. automodule:: netgear_switch.virtual.faces.telnet
+
+.. automodule:: netgear_switch.virtual.faces.ssh
+
 .. automodule:: netgear_switch.virtual.cli_fastpath
 
 Web-UI renderers
@@ -49,6 +55,8 @@ One renderer per HTML dialect, producing each model's real pages from state.
 .. automodule:: netgear_switch.virtual.web_m4300
 
 .. automodule:: netgear_switch.virtual.web_gsm7252ps
+
+.. automodule:: netgear_switch.virtual.web_gsm7252ps_vlan
 
 .. automodule:: netgear_switch.virtual.web_gsm7228ps
 

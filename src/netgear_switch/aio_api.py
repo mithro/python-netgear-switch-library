@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from typing import TYPE_CHECKING, Any, TypeVar
 
@@ -13,6 +14,7 @@ from ._dispatch import (
     http_reads_supported,
     require_http_backend,
     require_mac_table,
+    require_verified_vlan_write,
     resolve_backend,
 )
 from ._poe_budget import require_poe_budget
@@ -25,6 +27,8 @@ from .nsdp_write import AsyncNsdpWriter
 from .registry import Backend
 from .snmp_read import AsyncSnmpReader, async_read_system_info
 from .snmp_write import AsyncSnmpWriter, PoeCycleTimeouts
+
+_log = logging.getLogger(__name__)
 
 _DEFAULT_POE_TIMEOUTS = PoeCycleTimeouts()
 
@@ -171,9 +175,9 @@ class AsyncSwitch:
         self._http_password = http_password
         self._http_password_resolver = http_password_resolver
         self._resolved_http_password: str | None | _Unset = _UNSET
-        # A self-built AsyncHttpClient is the ONLY backend that holds a
-        # persistent connection worth closing (SNMP/NSDP clients are built
-        # fresh per call and need no equivalent teardown). Tracked separately
+        # A self-built AsyncHttpClient is the ONLY session this facade can hold:
+        # SNMP and NSDP hold no connection, and the CLI transports (which do)
+        # are synchronous, so only SyncSwitch builds them. Tracked separately
         # from `_http_client` so `aclose()` only ever tears down a client THIS
         # facade built -- never one the caller injected and therefore owns.
         self._built_http_client: AsyncHttpClient | None = None
@@ -197,11 +201,23 @@ class AsyncSwitch:
         await self.aclose()
 
     async def aclose(self) -> None:
-        """Release the HTTP client THIS facade built (never one injected by
-        the caller). Safe to call even when no HTTP op was ever dispatched."""
-        if self._built_http_client is not None:
-            await self._built_http_client.aclose()
-            self._built_http_client = None
+        """Close the web-UI session THIS facade built (never one the caller
+        injected). Safe to call twice, or when nothing was ever opened; an op
+        after it opens a new session. Does not raise: a failure is logged with
+        the host and model -- see ``SyncSwitch.close``."""
+        session, self._built_http_client = self._built_http_client, None
+        if session is None:
+            return
+        try:
+            await session.aclose()
+        except Exception:
+            _log.warning(
+                "%s (%s): closing the %s failed",
+                self.host,
+                self.model.key,
+                type(session).__name__,
+                exc_info=True,
+            )
 
     @classmethod
     def from_config(
@@ -290,7 +306,7 @@ class AsyncSwitch:
                 _LazyAsyncHttpSession(self._http_session), self.model
             )
         else:  # a CLI backend (SSH/telnet/console)
-            # All three CLI transports are synchronous (paramiko / telnetlib /
+            # All three CLI transports are synchronous (paramiko / a socket /
             # pyserial) and none has an async twin, so the async facade cannot
             # serve a CLI read without blocking the event loop. Refuse honestly
             # instead; SyncSwitch has the full CLI surface, and a caller who
@@ -355,7 +371,7 @@ class AsyncSwitch:
         else:  # a CLI backend (SSH/telnet/console)
             # A CLI VLAN write backend DOES exist (cli_write.CliWriter, wired
             # into SyncSwitch), but only synchronously: all three CLI transports
-            # (paramiko SSH, telnetlib, pyserial console) are blocking and have
+            # (paramiko SSH, telnet, pyserial console) are blocking and have
             # no async twin, so the async facade has no CLI backend at all --
             # exactly like async CLI reads and upload_certificate_scp. Honest
             # UnsupportedCapabilityError naming the real reason; SNMP remains the
@@ -712,6 +728,7 @@ class AsyncSwitch:
         force: bool = False,
         backend: Backend | None = None,
     ) -> None:
+        self._require_verified_vlan_write("create_vlan", backend)
         await self._write(lambda w: w.create_vlan(vlan, name, force=force), backend)
 
     async def delete_vlan(
@@ -721,8 +738,17 @@ class AsyncSwitch:
         # neither the HTTP nor the NSDP writer guards protected member ports for
         # a VLAN delete, so the facade does it for every backend, reading over
         # the SAME backend the delete will use.
+        self._require_verified_vlan_write("delete_vlan", backend)
         await self._guard_vlan_delete_members(vlan, force=force, backend=backend)
         await self._write(lambda w: w.delete_vlan(vlan, force=force), backend)
+
+    def _require_verified_vlan_write(self, op: str, backend: Backend | None) -> None:
+        requested = backend or self.backend
+        chosen = self.resolve_backend(requested)
+        try:
+            require_verified_vlan_write(self.model, chosen, op)
+        except UnsupportedCapabilityError as exc:
+            raise self._cannot_serve(chosen, requested, exc) from exc
 
     async def _guard_vlan_delete_members(
         self, vlan: int, *, force: bool, backend: Backend | None

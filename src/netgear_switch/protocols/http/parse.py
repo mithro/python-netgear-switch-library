@@ -117,6 +117,35 @@ def parse_csrf_hash(html: str) -> str | None:
     return m.group(1) if m else None
 
 
+#: Longest login refusal quoted in an error; the real one is 57 characters.
+_LOGIN_ERR_LIMIT = 200
+# Everything outside an ordinary sentence. The one measured message uses only
+# letters, spaces and '.'.
+_NOT_LOGIN_SENTENCE = re.compile(r"[^A-Za-z0-9 .,:;!?'\"()/_%+-]")
+
+
+def parse_login_err_msg(html: str) -> str:
+    """The GS110EMX login page's own refusal text, or ``""`` when it has none.
+
+    The page carries an (ordinarily empty) ``<p id="login_err_msg">``. MEASURED
+    2026-10-14 on gs110emx1 (10.1.5.25, firmware 1.0.2.8) with its session table
+    full: ``Maximum number of sessions reached... Try After Some Time``, on the
+    login page re-rendered with no Gambit token. What it says for a wrong
+    password was deliberately NOT measured (that risks a real lockout).
+    """
+    m = re.search(r'id="login_err_msg"[^>]*>([^<]*)<', html)
+    if not m:
+        return ""
+    # Device text bound for an error message (and, through the MCP server, for
+    # a model). Only the characters of an ordinary sentence are kept; the rest
+    # -- control characters, newlines, and the ones that give text STRUCTURE
+    # (angle brackets, braces, square brackets, backticks, backslashes) --
+    # become spaces, so it cannot imitate markup or a delimiter. That bounds its
+    # form, not its meaning, which is why the caller quotes and labels it.
+    kept = _NOT_LOGIN_SENTENCE.sub(" ", unescape(m.group(1)))
+    return " ".join(kept.split())[:_LOGIN_ERR_LIMIT]
+
+
 def parse_gambit_token(html: str) -> str | None:
     """Scrape the GS110EMX post-login session token.
 
@@ -319,47 +348,109 @@ def parse_gs110emx_port_status(html: str) -> list[PortStatus]:
     return out
 
 
+def _emx_table_rows(
+    html: str, page: str, headers: tuple[str, ...], row_tag: str
+) -> list[list[str]]:
+    """The cells of each data row of a GS110EMX page's ``tbl1`` table.
+
+    Every row must be understood: the table's ``<tr>`` tags must be exactly
+    ``headers`` and then ``row_tag`` for each data row, as in the captures, and no
+    row of that class may stand outside it. A row that was skipped instead could be
+    a VLAN or a PVID the caller is told does not exist.
+    """
+    tables = re.findall(
+        r'<table\b[^>]*\bid="tbl1"[^>]*>(.*?)</table>', html, re.DOTALL | re.I
+    )
+    if len(tables) != 1:
+        raise HttpUnexpectedPageError(
+            f"{page}: expected one table 'tbl1', found {len(tables)}"
+        )
+    tags = re.findall(r"<tr\b[^>]*>", tables[0], re.I)
+    rows = tags[len(headers) :]
+    if tuple(tags[: len(headers)]) != headers or any(tag != row_tag for tag in rows):
+        odd = [t for t in tags if t not in headers and t != row_tag]
+        raise HttpUnexpectedPageError(
+            f"{page}: expected {row_tag} rows after {len(headers)} heading rows, but "
+            f"the table has {len(tags)} rows and these are not understood: {odd[:5]}"
+        )
+    if not rows:
+        raise HttpUnexpectedPageError(f"{page}: expected {row_tag} rows, found none")
+    marker = re.search(r'class="(\w+)', row_tag)
+    assert marker is not None
+    everywhere = re.findall(rf"<tr\b[^>]*\b{marker.group(1)}\b[^>]*>", html, re.I)
+    if len(everywhere) != len(rows):
+        raise HttpUnexpectedPageError(
+            f"{page}: {len(everywhere)} {marker.group(1)} rows on the page, but "
+            f"{len(rows)} in its table"
+        )
+    chunks = re.split(r"<tr\b[^>]*>", tables[0], flags=re.I)[1 + len(headers) :]
+    return [_cells(chunk) for chunk in chunks]
+
+
 def parse_gs110emx_pvids(html: str) -> list[tuple[int, int]]:
     """GS110EMX ``vlan_pvidsetting.html`` ``portID`` rows (OPEN-row shape):
-    [1]=port#, [2]=PVID. GROUNDED in ``gs110emx_pvid.html`` (a real capture)."""
-    rows = _OPEN_ROW_RE.findall(html)
-    if not rows:
-        raise HttpUnexpectedPageError(
-            'vlan_pvidsetting.html: expected <tr class="portID"> rows, found none'
-        )
-    out: list[tuple[int, int]] = []
-    for row in rows:
-        c = _cells(row)
-        if len(c) < 3:
-            raise HttpUnexpectedPageError(
-                f"vlan_pvidsetting.html: expected >=3 <td> columns per portID "
-                f"row, got {len(c)}"
-            )
-        port = _int(c[1])
-        pvid = _int(c[2])
-        if port is None or pvid is None:
+    [1]=port#, [2]=PVID. GROUNDED in ``gs110emx_pvid.html`` (a real capture).
+
+    A port shown twice, or a label that is not a plain port number, raises. No
+    capture shows a row for a LAG, so what one would mean is not known, and reading
+    ``LAG6`` as port 6 would hide that port's own PVID.
+    """
+    pvids: dict[int, int] = {}
+    for c in _emx_table_rows(
+        html,
+        "vlan_pvidsetting.html",
+        ("<tr>", '<tr id="g_1_1" exclusive="">'),
+        '<tr class="portID">',
+    ):
+        if len(c) != 3 or not c[1].isdecimal() or not c[2].isdecimal():
             raise HttpUnexpectedPageError(
                 f"vlan_pvidsetting.html: could not parse port/PVID from row {c!r}"
             )
-        out.append((port, pvid))
-    return out
+        if int(c[1]) in pvids:
+            raise HttpUnexpectedPageError(
+                f"vlan_pvidsetting.html: port {c[1]} is shown twice"
+            )
+        pvids[int(c[1])] = int(c[2])
+    return list(pvids.items())
+
+
+_EMX_VLAN_STATUS = re.compile(r'<tr data-select-value="([^"]*)">')
+
+
+def _emx_vlan_rows(html: str) -> dict[int, str]:
+    """``{VLAN id: "Port Members" cell}`` from ``Cf8021q.html``.
+
+    If the page also says that 802.1Q VLANs are off, so does the error: how the
+    table looks then is not known, and that is the likely reason it cannot be read.
+    """
+    vlans: dict[int, str] = {}
+    try:
+        for cells in _emx_table_rows(
+            html,
+            "Cf8021q.html",
+            ('<tr class="trBgColor">', '<tr id="g_1_1" class="tableHead">'),
+            '<tr class="vlanID tableTr">',
+        ):
+            if len(cells) != 3 or not cells[1].isdecimal() or int(cells[1]) in vlans:
+                raise HttpUnexpectedPageError(
+                    f"Cf8021q.html: VLAN row {cells!r} is not a checkbox, a new VLAN "
+                    "id and its ports"
+                )
+            vlans[int(cells[1])] = " ".join(cells[2].split())
+    except HttpUnexpectedPageError as exc:
+        if _EMX_VLAN_STATUS.findall(html) == ["Disable"]:
+            raise HttpUnexpectedPageError(
+                f"{exc} (Advanced 802.1Q VLANs are 'Disable' on this switch)"
+            ) from exc
+        raise
+    return vlans
 
 
 def parse_gs110emx_vlan_ids(html: str) -> list[int]:
-    """GS110EMX ``Cf8021q.html`` (Advanced 802.1Q) VLAN list: each
-    ``<tr class="vlanID tableTr">`` row's first ``<td class="def">`` is the VID.
+    """GS110EMX ``Cf8021q.html`` (Advanced 802.1Q) VLAN list. A row that cannot be
+    read raises: a VLAN left out would be reported as one the switch lacks.
     GROUNDED in ``gs110emx_cf8021q.html`` (a real capture)."""
-    ids = re.findall(
-        r'<tr class="vlanID tableTr">.*?<td class="def">\s*(\d+)\s*</td>',
-        html,
-        re.DOTALL,
-    )
-    if not ids:
-        raise HttpUnexpectedPageError(
-            'Cf8021q.html: expected <tr class="vlanID tableTr"> rows with a VID '
-            "cell, found none"
-        )
-    return sorted({int(i) for i in ids})
+    return sorted(_emx_vlan_rows(html))
 
 
 # GS105PE port rows: real firmware writes `<tr class="portID">` on status.cgi /
@@ -2149,20 +2240,39 @@ def vlan_options(html: str) -> list[str]:
     return re.findall(r"<option\b[^>]*>", html, re.IGNORECASE)[:20]
 
 
-def parse_membership(html: str, port_count: int) -> dict[int, VlanMode]:
-    """8021qMembe.cgi ``hiddenMem`` string: per-port 1=Untagged/2=Tagged/3=Excluded."""
+def parse_hidden_mem(html: str, *, page: str = "8021qMembe.cgi") -> str:
+    """The membership page's ``hiddenMem`` string exactly as the device sent it.
+
+    ``page`` names the page in errors: gs305ep/gs105pe serve this form as
+    ``8021qMembe.cgi``, the GS110EMX as ``vlanMembership.html``. An EMPTY body is
+    reported as such -- it is what a GS110EMX answers a POST it refuses (issue
+    #16), and "no hiddenMem input" described that as a page-shape problem when
+    the switch had sent no page at all.
+    """
+    if not html.strip():
+        raise HttpUnexpectedPageError(
+            f"{page}: the switch answered with an empty body ({len(html)} bytes) "
+            "where a VLAN membership page was expected"
+        )
     m = re.search(r'id="hiddenMem"[^>]*value="([^"]*)"', html) or re.search(
         r'name="hiddenMem"[^>]*value="([^"]*)"', html
     )
     if not m:
         raise HttpUnexpectedPageError(
-            "8021qMembe.cgi: expected a hiddenMem input with the per-port wire "
+            f"{page}: expected a hiddenMem input with the per-port wire "
             "codes, found none"
         )
-    raw = m.group(1)
+    return m.group(1)
+
+
+def parse_membership(
+    html: str, port_count: int, *, page: str = "8021qMembe.cgi"
+) -> dict[int, VlanMode]:
+    """``hiddenMem`` string: per-port 1=Untagged/2=Tagged/3=Excluded."""
+    raw = parse_hidden_mem(html, page=page)
     if len(raw) < port_count:
         raise HttpUnexpectedPageError(
-            f"8021qMembe.cgi: hiddenMem value {raw!r} has fewer than "
+            f"{page}: hiddenMem value {raw!r} has fewer than "
             f"port_count={port_count} codes"
         )
     result: dict[int, VlanMode] = {}
@@ -2170,10 +2280,71 @@ def parse_membership(html: str, port_count: int) -> dict[int, VlanMode]:
         mode = _WIRE_TO_MODE.get(ch)
         if mode is None:
             raise HttpUnexpectedPageError(
-                f"8021qMembe.cgi: unknown VLAN wire code {ch!r} at port {i + 1}"
+                f"{page}: unknown VLAN wire code {ch!r} at port {i + 1}"
             )
         result[i + 1] = mode
     return result
+
+
+def parse_gs110emx_shown_vlan(html: str) -> int:
+    """The VLAN a GS110EMX ``vlanMembership.html`` page is rendering.
+
+    The page does not mark an ``<option selected>``; its ``selectOption()`` JS
+    selects the dropdown from the hidden ``vlanIdSel`` input instead, so that
+    input is the only statement of which VLAN the ``hiddenMem`` belongs to.
+    """
+    m = re.search(r'name="vlanIdSel"[^>]*value="(\d+)"', html)
+    if not m:
+        raise HttpUnexpectedPageError(
+            "vlanMembership.html: expected a vlanIdSel input naming the VLAN "
+            "the page shows, found none"
+        )
+    return int(m.group(1))
+
+
+def parse_gs110emx_err_msg(html: str) -> str:
+    """A GS110EMX page's ``errMsg``: ``""`` when the request was accepted.
+
+    A refused apply answers HTTP 200 with the page re-rendered UNCHANGED and the
+    reason in this hidden input, which the page's ``initErrMsg()`` pops up.
+    MEASURED 2026-10-14 on gs110emx1 (10.1.5.25, firmware 1.0.2.8):
+
+    * vlanMembership.html, excluding a port from the VLAN its PVID names ->
+      ``You can not remove port 2 from this VLAN. Change its PVID first!``
+    * vlan_pvidsetting.html, a PVID naming a VLAN the port is not in ->
+      ``Port 3 is not a member of VLAN 4001!``
+    """
+    m = re.search(r'name="errMsg"[^>]*value="([^"]*)"', html)
+    return device_text(m.group(1)) if m else ""
+
+
+#: Longest device-supplied message quoted in an error. The real ones are a
+#: sentence; anything much longer is not a message worth repeating in full.
+_DEVICE_TEXT_LIMIT = 200
+
+
+def device_text(raw: str, limit: int = _DEVICE_TEXT_LIMIT) -> str:
+    """A device-supplied message, made fit to quote inside an error.
+
+    The firmware's own words are worth reporting, but they are INPUT: they end
+    up in exception text that callers log and that an MCP client hands to a
+    model. So entities are decoded and only the characters of an ordinary
+    sentence are kept -- letters, digits, spaces and plain punctuation.
+    Everything else becomes a space: control characters and newlines, and also
+    the characters that give text STRUCTURE (angle brackets, braces, square
+    brackets, backticks, backslashes), so the message cannot imitate markup or
+    a delimiter. Runs of whitespace collapse and the result is capped.
+
+    This bounds the form, not the meaning: what remains is still the device's
+    wording, which is why callers quote it and label it as what the switch said.
+    """
+    text = " ".join(_NOT_SENTENCE_TEXT.sub(" ", unescape(raw)).split())
+    return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
+# Everything a firmware message has been seen to use, and no more: the measured
+# ones are letters, digits, spaces, '.' and '!'.
+_NOT_SENTENCE_TEXT = re.compile(r"[^A-Za-z0-9 .,:;!?'\"()/_%+-]")
 
 
 # ---------------------------------------------------------------------------
@@ -2824,11 +2995,6 @@ def parse_gs110emx_port_form_fields(html: str) -> dict[int, dict[str, str]]:
             'port_settings.html: no <tr class="portID"> rows with a PORT_NO'
         )
     return out
-
-
-def parse_reboot_ok(html: str) -> bool:
-    """A reboot response that does not contain an error banner."""
-    return "error" not in html.lower()
 
 
 def _labeled_cell(html: str, label: str) -> str | None:

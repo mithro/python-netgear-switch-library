@@ -670,6 +670,26 @@ class HttpSchemeFacts(_GeneratedTable):
         )
 
 
+class HttpLogoutTable(_GeneratedTable):
+    """How each model's web session ends: its logout page, or none known."""
+
+    def body(self) -> str:
+        return _list_table(
+            "",
+            ["Switch", "Logout page"],
+            [
+                [
+                    f"``{spec.model_key}``",
+                    f"``{spec.logout_path}``"
+                    if spec.logout_path
+                    else "none known: the session stays open until the switch "
+                    "times it out",
+                ]
+                for spec in HTTP_SPECS.values()
+            ],
+        )
+
+
 class HttpSchemePages(_GeneratedTable):
     """Which pages each model on a scheme actually ships."""
 
@@ -902,6 +922,7 @@ def setup(app: Sphinx) -> dict[str, Any]:
     app.add_directive("ngsw-http-scheme-table", HttpSchemeTable)
     app.add_directive("ngsw-http-scheme", HttpSchemeFacts)
     app.add_directive("ngsw-http-scheme-pages", HttpSchemePages)
+    app.add_directive("ngsw-http-logout-table", HttpLogoutTable)
     app.add_post_transform(ReferenceLinks)
     app.connect("build-finished", _report_missing_photos)
     app.connect("build-finished", _report_reference_links)

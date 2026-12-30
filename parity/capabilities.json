@@ -3011,8 +3011,8 @@
     "model_key": "gsm7252ps",
     "backend": "http",
     "operation": "create_vlan",
-    "support": "unsupported",
-    "reason_nonempty": true,
+    "support": "supported",
+    "reason_nonempty": false,
     "caveat_nonempty": false
   },
   {
@@ -3027,8 +3027,8 @@
     "model_key": "gsm7252ps",
     "backend": "http",
     "operation": "delete_vlan",
-    "support": "unsupported",
-    "reason_nonempty": true,
+    "support": "supported",
+    "reason_nonempty": false,
     "caveat_nonempty": false
   },
   {
