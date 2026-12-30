@@ -25,6 +25,7 @@ from netgear_switch.protocols.nsdp.client import NsdpError, check_result
 from netgear_switch.protocols.nsdp.match import next_sequence
 from netgear_switch.protocols.nsdp.protocol import NSDPPacket, Op, Tag
 from netgear_switch.transport.aio.nsdp_udp import AsyncUdpNsdpClient
+from netgear_switch.transport.nsdp_turns import Turn, async_take_turn, take_turn
 from netgear_switch.transport.sync.nsdp_udp import UdpNsdpClient
 from netgear_switch.virtual.server import VirtualSwitch
 
@@ -443,6 +444,70 @@ def test_one_that_keeps_asking_does_not_shut_others_out(switch: _Switch) -> None
     finally:
         stop.set()
         greedy.join()
+
+
+def test_a_slow_event_loop_still_gets_its_turn() -> None:
+    """It looks only every 1.2 s, while two busy threads always want the port."""
+    stop = threading.Event()
+
+    def turn() -> Turn:
+        return Turn("a test", port=1, timeout=1)
+
+    def busy() -> None:
+        while not stop.is_set():
+            with take_turn(turn()):
+                time.sleep(0.05)
+
+    async def slow() -> float:
+        async def block() -> None:
+            while True:
+                time.sleep(1.2)
+                await asyncio.sleep(0)
+
+        blocker = asyncio.create_task(block())
+        start = time.monotonic()
+        try:
+            async with asyncio.timeout(12), async_take_turn(turn()):
+                return time.monotonic() - start
+        finally:
+            blocker.cancel()
+
+    threads = [threading.Thread(target=busy) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    try:
+        assert asyncio.run(slow()) < 8
+    finally:
+        stop.set()
+        for thread in threads:
+            thread.join()
+
+
+@pytest.mark.parametrize("ended", ["holder", "waiter"])
+def test_a_turn_ended_by_the_garbage_collector_hides_no_other(
+    monkeypatch: pytest.MonkeyPatch, ended: str
+) -> None:
+    """It may run while the turns are being looked through, and end one of them."""
+
+    class Collected(set[str]):
+        """What an abandoned turn needs. Looking at it ends that turn."""
+
+        def __and__(self, other: object) -> set[str]:
+            abandoned.end()
+            return set()
+
+    def turn(port: int) -> Turn:
+        return Turn(f"port {port}", port=port, timeout=1)
+
+    turns = "netgear_switch.transport.nsdp_turns"
+    abandoned, other, mine = turn(1), turn(2), turn(2)
+    abandoned.needs = Collected()
+    both = [abandoned, other]
+    other.looked = other.started = time.monotonic()
+    monkeypatch.setattr(f"{turns}._held", both if ended == "holder" else [])
+    monkeypatch.setattr(f"{turns}._line", [] if ended == "holder" else both)
+    assert mine.look() > 0
+    assert both[0] is other
 
 
 @pytest.mark.parametrize("fixed", [False, True])

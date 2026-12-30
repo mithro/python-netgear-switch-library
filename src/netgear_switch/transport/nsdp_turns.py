@@ -12,15 +12,19 @@ A v2 write takes both in one turn, so nobody holds one while waiting for the oth
 
 Turns are never handed over. Whoever wants one looks every few milliseconds, and
 takes it if it is free and nobody who came earlier wants it. Only those who looked
-within the last second count: a task that was cancelled, or whose event loop is
-closed, stopped or blocked, does not look, so it holds nobody up.
+lately count: within the last second, or, for one on a slow event loop, within twice
+the longest time it has taken to look again, up to ``_GONE_MAX``. A task that was
+cancelled, or whose event loop is closed, stopped or blocked, does not look, so it
+holds nobody up for longer than that.
 
 Every turn has a time limit. When the holder is past it, those waiting raise, having
-sent nothing. So a wait ends, however long the line: each turn ahead ends or
-raises. The limit does not free the turn: while a blocked event loop has it, every
-other exchange that needs it raises, because its request may still be answered. Only
-a turn whose event loop was closed is taken over. A child process made by ``fork``
-starts with no turns held.
+sent nothing. So a wait ends, however long the line: each turn ahead ends or raises.
+(Not promised to one whose event loop is blocked for more than ``_GONE_MAX`` at a
+time, again and again: others may take every turn while it is away.) The limit does
+not free the turn: while a blocked event loop has it, every other exchange that
+needs it raises, because its request may still be answered. Only a turn whose event
+loop was closed is taken over. A child process made by ``fork`` starts with no turns
+held.
 
 Other processes are kept off the port by binding it without ``SO_REUSEADDR``. With
 it, Linux gives every reply to one of the sockets, not always the one that asked.
@@ -49,7 +53,8 @@ PORT_WAIT = 10.0
 _BIND_RETRY = 0.02
 _LOOK_AGAIN = 0.005  # for the first in line; those behind look less often,
 _LOOK_AGAIN_MAX = 0.2  # but this often
-_GONE = 1.0  # one who has not looked for this long does not count
+_GONE = 1.0  # one who has not looked for this long does not count,
+_GONE_MAX = 5.0  # or for up to this long, if it was slow before and came back
 _OVERDUE = 5.0  # added to what a turn's exchanges can take
 
 
@@ -73,6 +78,7 @@ class Turn:
         self.loop: asyncio.AbstractEventLoop | None = None  # that runs it
         self.blocks: asyncio.AbstractEventLoop | None = None  # that waiting stops
         self.looked = 0.0
+        self.patience = _GONE  # how long after looking it still counts
         self.started = 0.0
         self._sock: socket.socket | None = None
 
@@ -90,23 +96,28 @@ class Turn:
     def look(self) -> float:
         """Take the turn if possible: 0, or in how many seconds to look again."""
         with _mutex:
-            self.looked = now = time.monotonic()
-            if self not in _line:
+            now = time.monotonic()
+            if self in _line:
+                slow = min(2 * (now - self.looked), _GONE_MAX)
+                self.patience = max(self.patience, slow)
+            else:
                 _line.append(self)
-            for holder in [held for held in _held if held.needs & self.needs]:
+            self.looked = now
+            # Copies: the garbage collector may call end() during these loops.
+            for holder in [held for held in tuple(_held) if held.needs & self.needs]:
                 if holder.loop is not None and holder.loop.is_closed():
                     holder.close_socket()
-                    _held.remove(holder)
+                    holder.end()
                 elif now - holder.started > holder.limit + _OVERDUE or (
                     holder.loop is not None and holder.loop is self.blocks
                 ):
                     raise self._stuck_behind(holder, now)
                 else:
                     return self._later()
-            for other in _line:
+            for other in tuple(_line):
                 if other is self:
                     break
-                if other.needs & self.needs and now - other.looked < _GONE:
+                if other.needs & self.needs and now - other.looked < other.patience:
                     return self._later()
             _line.remove(self)
             self.started = now
