@@ -23,7 +23,6 @@ import pytest
 from netgear_switch.aio_api import AsyncSwitch
 from netgear_switch.capabilities import Support, support
 from netgear_switch.errors import (
-    HttpError,
     HttpUnexpectedPageError,
     UnsupportedCapabilityError,
     WriteVerificationError,
@@ -291,7 +290,7 @@ def test_a_write_without_a_clear_answer_was_sent_and_is_unknown(
         f"{PATH}/a1", live.face._sessions.clear if how == "lost before" else None
     )
     before = set(live.state.vlans)
-    with pytest.raises((HttpError, WriteVerificationError)) as caught:
+    with pytest.raises(WriteVerificationError) as caught:
         live.run(op, *args, use_async=use_async)
     assert "was sent" in str(caught.value)
     assert "unknown" in str(caught.value)

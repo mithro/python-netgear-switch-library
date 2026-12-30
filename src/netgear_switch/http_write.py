@@ -697,6 +697,12 @@ def _gs110emx_vlan_changes(before: Gs110emxVlanPage, after: Gs110emxVlanPage) ->
     return "; ".join(changes)
 
 
+def _gs110emx_said(reply: str) -> str:
+    """The end of an error about a write that the switch answered with ``reply``."""
+    err = parse.parse_gs110emx_err_msg(reply)
+    return f". The switch said: {err!r}" if err else ""
+
+
 def _check_gs110emx_vlan_write(
     before: Gs110emxVlanPage,
     after: Gs110emxVlanPage,
@@ -728,20 +734,6 @@ def _check_gs110emx_vlan_write(
             before=(before.status, before.vlans),
             after=(after.status, after.vlans),
         )
-
-
-def _gs110emx_vlans_unread(
-    before: Gs110emxVlanPage, what: str, reply: str, exc: HttpError
-) -> WriteVerificationError:
-    """The error for a VLAN write that WAS sent, but could not be read back."""
-    err = parse.parse_gs110emx_err_msg(reply)
-    said = f" The switch said: {err!r}." if err else ""
-    return WriteVerificationError(
-        f"{what} was sent, but the VLAN table could not be read back, so whether "
-        f"it took effect is unknown.{said} Reading failed with: {exc}",
-        before=(before.status, before.vlans),
-        after=None,
-    )
 
 
 def _check_gs110emx_apply(text: str, what: str) -> None:
@@ -906,18 +898,6 @@ def _verify_xui_vlans(
             before=before,
             after=after,
         )
-
-
-def _xui_vlans_unread(
-    before: _XuiVlanState, what: str, exc: HttpError
-) -> WriteVerificationError:
-    """The error for a VLAN write that WAS sent, but could not be read back."""
-    return WriteVerificationError(
-        f"{what} was sent, but the VLAN table could not be read back, so whether "
-        f"it took effect is unknown: {exc}",
-        before=before,
-        after=None,
-    )
 
 
 def _require_membership_is_for(spec: HttpModelSpec, html: str, vlan: int) -> None:
@@ -1550,12 +1530,14 @@ class HttpWriter:
         _require_gs110emx_vlan_id(vlan)
         before = parse.parse_gs110emx_vlan_page(self.session.get_page(path))
         what = f"create VLAN {vlan}"
-        reply = self.session.post_form(path, _gs110emx_vlan_add_body(before, vlan))
+        body = _gs110emx_vlan_add_body(before, vlan)
         expected = {**before.vlans, vlan: ""}
-        try:
+        write = SentWrite(what, (before.status, before.vlans))
+        with write.step():
+            reply = self.session.post_form(path, body)
+        with write.read_back():
+            write.hint = _gs110emx_said(reply)
             after = parse.parse_gs110emx_vlan_page(self.session.get_page(path))
-        except HttpError as exc:
-            raise _gs110emx_vlans_unread(before, what, reply, exc) from exc
         _check_gs110emx_vlan_write(before, after, expected, what, reply)
 
     def _delete_gs110emx_vlan(self, vlan: int) -> None:
@@ -1573,12 +1555,14 @@ class HttpWriter:
         )
         before = parse.parse_gs110emx_vlan_page(self.session.get_page(path))
         what = f"delete VLAN {vlan}"
-        reply = self.session.post_form(path, _gs110emx_vlan_delete_body(before, vlan))
+        body = _gs110emx_vlan_delete_body(before, vlan)
         expected = {vid: ports for vid, ports in before.vlans.items() if vid != vlan}
-        try:
+        write = SentWrite(what, (before.status, before.vlans))
+        with write.step():
+            reply = self.session.post_form(path, body)
+        with write.read_back():
+            write.hint = _gs110emx_said(reply)
             after = parse.parse_gs110emx_vlan_page(self.session.get_page(path))
-        except HttpError as exc:
-            raise _gs110emx_vlans_unread(before, what, reply, exc) from exc
         _check_gs110emx_vlan_write(before, after, expected, what, reply)
 
     def _set_gs110emx_membership(
@@ -1725,15 +1709,13 @@ class HttpWriter:
         page = self._xui_vlan_page(path)
         before = _xui_vlan_state(page)
         what = f"create VLAN {vlan}"
-        applied = self.session.post_form(
-            page.action,
-            _xui_vlan_add_body(page, _xui_vlan_layout(self._spec), vlan, name),
-        )
-        _raise_on_fastpath_err_flag(applied, what)
-        try:
+        body = _xui_vlan_add_body(page, _xui_vlan_layout(self._spec), vlan, name)
+        write = SentWrite(what, before)
+        with write.step():
+            applied = self.session.post_form(page.action, body)
+            _raise_on_fastpath_err_flag(applied, what)
+        with write.read_back():
             after = _xui_vlan_state(self._xui_vlan_page(path))
-        except HttpError as exc:
-            raise _xui_vlans_unread(before, what, exc) from exc
         created = {str(vlan): (name, "Static")}
         expected = before._replace(vlans=before.vlans | created)
         _verify_xui_vlans(before, after, expected, what, applied)
@@ -1756,14 +1738,13 @@ class HttpWriter:
         page = self._xui_vlan_page(path)
         before = _xui_vlan_state(page)
         what = f"delete VLAN {vlan}"
-        applied = self.session.post_form(
-            page.action, _xui_vlan_delete_body(page, _xui_vlan_layout(self._spec), vlan)
-        )
-        _raise_on_fastpath_err_flag(applied, what)
-        try:
+        body = _xui_vlan_delete_body(page, _xui_vlan_layout(self._spec), vlan)
+        write = SentWrite(what, before)
+        with write.step():
+            applied = self.session.post_form(page.action, body)
+            _raise_on_fastpath_err_flag(applied, what)
+        with write.read_back():
             after = _xui_vlan_state(self._xui_vlan_page(path))
-        except HttpError as exc:
-            raise _xui_vlans_unread(before, what, exc) from exc
         rest = {vid: cells for vid, cells in before.vlans.items() if vid != str(vlan)}
         expected = before._replace(vlans=rest)
         _verify_xui_vlans(before, after, expected, what, applied)
@@ -2893,14 +2874,14 @@ class AsyncHttpWriter:
         _require_gs110emx_vlan_id(vlan)
         before = parse.parse_gs110emx_vlan_page(await self.session.get_page(path))
         what = f"create VLAN {vlan}"
-        reply = await self.session.post_form(
-            path, _gs110emx_vlan_add_body(before, vlan)
-        )
+        body = _gs110emx_vlan_add_body(before, vlan)
         expected = {**before.vlans, vlan: ""}
-        try:
+        write = SentWrite(what, (before.status, before.vlans))
+        with write.step():
+            reply = await self.session.post_form(path, body)
+        with write.read_back():
+            write.hint = _gs110emx_said(reply)
             after = parse.parse_gs110emx_vlan_page(await self.session.get_page(path))
-        except HttpError as exc:
-            raise _gs110emx_vlans_unread(before, what, reply, exc) from exc
         _check_gs110emx_vlan_write(before, after, expected, what, reply)
 
     async def _delete_gs110emx_vlan(self, vlan: int) -> None:
@@ -2913,14 +2894,14 @@ class AsyncHttpWriter:
         )
         before = parse.parse_gs110emx_vlan_page(await self.session.get_page(path))
         what = f"delete VLAN {vlan}"
-        reply = await self.session.post_form(
-            path, _gs110emx_vlan_delete_body(before, vlan)
-        )
+        body = _gs110emx_vlan_delete_body(before, vlan)
         expected = {vid: ports for vid, ports in before.vlans.items() if vid != vlan}
-        try:
+        write = SentWrite(what, (before.status, before.vlans))
+        with write.step():
+            reply = await self.session.post_form(path, body)
+        with write.read_back():
+            write.hint = _gs110emx_said(reply)
             after = parse.parse_gs110emx_vlan_page(await self.session.get_page(path))
-        except HttpError as exc:
-            raise _gs110emx_vlans_unread(before, what, reply, exc) from exc
         _check_gs110emx_vlan_write(before, after, expected, what, reply)
 
     async def _set_gs110emx_membership(
@@ -3016,15 +2997,13 @@ class AsyncHttpWriter:
         page = await self._xui_vlan_page(path)
         before = _xui_vlan_state(page)
         what = f"create VLAN {vlan}"
-        applied = await self.session.post_form(
-            page.action,
-            _xui_vlan_add_body(page, _xui_vlan_layout(self._spec), vlan, name),
-        )
-        _raise_on_fastpath_err_flag(applied, what)
-        try:
+        body = _xui_vlan_add_body(page, _xui_vlan_layout(self._spec), vlan, name)
+        write = SentWrite(what, before)
+        with write.step():
+            applied = await self.session.post_form(page.action, body)
+            _raise_on_fastpath_err_flag(applied, what)
+        with write.read_back():
             after = _xui_vlan_state(await self._xui_vlan_page(path))
-        except HttpError as exc:
-            raise _xui_vlans_unread(before, what, exc) from exc
         created = {str(vlan): (name, "Static")}
         expected = before._replace(vlans=before.vlans | created)
         _verify_xui_vlans(before, after, expected, what, applied)
@@ -3034,14 +3013,13 @@ class AsyncHttpWriter:
         page = await self._xui_vlan_page(path)
         before = _xui_vlan_state(page)
         what = f"delete VLAN {vlan}"
-        applied = await self.session.post_form(
-            page.action, _xui_vlan_delete_body(page, _xui_vlan_layout(self._spec), vlan)
-        )
-        _raise_on_fastpath_err_flag(applied, what)
-        try:
+        body = _xui_vlan_delete_body(page, _xui_vlan_layout(self._spec), vlan)
+        write = SentWrite(what, before)
+        with write.step():
+            applied = await self.session.post_form(page.action, body)
+            _raise_on_fastpath_err_flag(applied, what)
+        with write.read_back():
             after = _xui_vlan_state(await self._xui_vlan_page(path))
-        except HttpError as exc:
-            raise _xui_vlans_unread(before, what, exc) from exc
         rest = {vid: cells for vid, cells in before.vlans.items() if vid != str(vlan)}
         expected = before._replace(vlans=rest)
         _verify_xui_vlans(before, after, expected, what, applied)

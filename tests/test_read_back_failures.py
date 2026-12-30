@@ -20,7 +20,7 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
-from netgear_switch.capabilities import WRITE_OPERATIONS, support
+from netgear_switch.capabilities import WRITE_OPERATIONS, Support, support
 from netgear_switch.cli_write import CliWriter, deploy_certificate_scp
 from netgear_switch.errors import (
     CliCommandError,
@@ -122,7 +122,8 @@ _TIMED = {"cycle_poe", "clear_poe_fault"}
 
 
 def _a_vlan(state: VirtualSwitchState) -> int:
-    return max(state.vlans)
+    """The last VLAN that a person made: the S3300 has one of its own, 4089."""
+    return max(vlan for vlan in state.vlans if vlan != 4089)
 
 
 def _powered(state: VirtualSwitchState) -> int:
@@ -177,6 +178,9 @@ _CALLS: dict[
 #: Public, but not a write that this file can follow; each is tested elsewhere.
 _NOT_DRIVEN = {"reboot"}
 
+#: A write that the facades still refuse, for want of a live run, is driven too.
+_BUILT = {Support.SUPPORTED, Support.UNVERIFIED}
+
 _CASES = [
     (family, model, op.name)
     for family, backends in _BACKENDS.items()
@@ -184,7 +188,7 @@ _CASES = [
     for op in WRITE_OPERATIONS
     if op.name in _CALLS
     and any(
-        b in get_model(model).backends and support(model, b, op).supported
+        b in get_model(model).backends and support(model, b, op).support in _BUILT
         for b in backends
     )
     and not (family == "cli" and op.name == "upload_certificate")
@@ -486,6 +490,13 @@ def test_a_write_that_fails_before_it_is_sent(
     with pytest.raises(HttpUnexpectedPageError):
         _drive(*case, watch=sent.append)
     assert sent[0].writes == 0
+
+
+def test_the_web_writes_of_vlan_rows_are_driven() -> None:
+    """Whether the facades refuse them for now or not."""
+    for model in ("gsm7252ps", "gsm7228ps", "gs110emx"):
+        for op in ("create_vlan", "delete_vlan"):
+            assert ("http", model, op) in _CASES
 
 
 def test_every_public_method_of_every_writer_is_driven() -> None:

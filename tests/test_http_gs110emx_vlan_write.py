@@ -673,7 +673,7 @@ def test_an_unreadable_read_back_says_the_write_was_sent(
         return handle
 
     _wrap(monkeypatch, wrapper)
-    with pytest.raises(WriteVerificationError, match="was sent, but the VLAN table"):
+    with pytest.raises(WriteVerificationError, match="was sent, but could not be read"):
         live.run(op, *args, use_async=use_async)
     assert sent == [True]
 
@@ -783,7 +783,9 @@ def test_a_write_that_times_out_was_sent_with_an_unknown_outcome(
         httpx.Timeout(15.0, read=0.5),
     )
     before = set(live.state.vlans)
-    with pytest.raises(HttpError, match=f"POST {PATH} was sent, outcome unknown"):
+    with pytest.raises(
+        WriteVerificationError, match=f"POST {PATH} was sent, outcome unknown"
+    ):
         live.run(op, *args, use_async=use_async)
     assert len(posts) == 1  # never sent twice
     assert set(live.state.vlans) == before ^ {args[0]}
