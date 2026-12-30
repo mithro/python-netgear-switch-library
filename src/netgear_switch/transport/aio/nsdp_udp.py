@@ -64,7 +64,12 @@ async def _udp_transceive(
     loop = asyncio.get_running_loop()
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        # Only a FIXED port may be shared: a socket still open on 63321 must not
+        # stop the next query. For an ephemeral one Linux takes SO_REUSEADDR on
+        # both sockets as leave to hand out a port that is IN USE, so a reply
+        # could go to another socket -- a virtual switch's own, for one.
+        if client_port:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         if interface is not None:
             # Bind the query to the switch's interface so it egresses that
             # segment and its unicast reply is captured here (multi-homed host).

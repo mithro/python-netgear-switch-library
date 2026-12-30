@@ -81,7 +81,11 @@ class VirtualNsdpFace:
 
     def start(self) -> int:
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        # Never SO_REUSEADDR on an ephemeral port: when both sockets set it, Linux
+        # may hand out a port that is IN USE, and one of the two gets the other's
+        # datagrams. Seen as rare 2 s NSDP timeouts in parallel test runs.
+        if self._port:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sock.bind((self._host, self._port))
         sock.settimeout(0.2)  # so the serve loop can observe _stop promptly
         self._port = sock.getsockname()[1]
