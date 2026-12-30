@@ -37,6 +37,7 @@ from .. import (
     web_gs728tpp,
     web_gsm7228ps,
     web_gsm7252ps,
+    web_gsm7252ps_vlan,
     web_m4300,
 )
 
@@ -77,6 +78,7 @@ _XUI_WRITE_PATH_FIELDS = (
     "mgmt_ip_path",
     # The syslog page posts collector row add/delete to its own /a1.
     "syslog_path",
+    "vlan_rows_path",
 )
 
 
@@ -196,7 +198,10 @@ class VirtualHttpFace:
                 return self.rfile.read(length) if length else b""
 
             def _body(self, raw: bytes) -> dict[str, str]:
-                return {k: v[0] for k, v in parse_qs(raw.decode("latin-1")).items()}
+                # Blank fields are kept: a server receives them, and a page can
+                # tell "sent blank" from "not sent".
+                fields = parse_qs(raw.decode("latin-1"), keep_blank_values=True)
+                return {k: v[0] for k, v in fields.items()}
 
             def _send(
                 self, text: str, status: int = 200, *, cookie: bool = False
@@ -518,6 +523,8 @@ class VirtualHttpFace:
                 return None
             err = web_fastpath_xui.apply_syslog_rows(self.state, form)
             return web_fastpath_xui.render_syslog(self.state, page_path, err_msg=err)
+        if page_path == self.spec.vlan_rows_path:
+            return web_gsm7252ps_vlan.respond(self.state, page_path, form)
         if page_path not in (
             self.spec.port_config_path,
             self.spec.poe_config_path,

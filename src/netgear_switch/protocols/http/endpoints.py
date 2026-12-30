@@ -323,6 +323,15 @@ class HttpModelSpec:
     # -- used for BOTH reads (``submt=0``, the VLAN <select>'s own onChange path)
     # and applies (``submt=16``). See ``parse.parse_fastpath_membership``.
     vlan_membership_post_path: str | None = None
+    # The page that creates and deletes VLANs, for a FASTPATH model where those
+    # requests are established from captures. ``vlan_config_path`` is the READ
+    # page there (``vlanStatus.html``), whose only button is Refresh. ``None`` on
+    # a FASTPATH model means the request is not established; see
+    # ``http_write.FASTPATH_VLAN_WRITE_MISSING``.
+    vlan_rows_path: str | None = None
+    # Whether a create and a delete through ``vlan_rows_path`` have been run on
+    # a real switch. While ``False`` the facades refuse to dispatch either one.
+    vlan_rows_verified: bool = False
     # Non-standard web-UI TCP port. ``None`` (the default) = the URL's implicit
     # 80/443. The M4300-16X-PoE serves its Cheetah UI on 49152; the facade forms
     # the host as ``<ip>:<web_port>`` when this is set.
@@ -1032,6 +1041,11 @@ _GSM7252PS = HttpModelSpec(
     # section, and for VLAN 1: hiddenTagged="1/0/6",
     # hiddenUnTagged="1/0/8,...,1/0/52,0/3/1..0/3/64", a 116-slot hiddenMem
     # (52 ports + 64 LAGs) and the older ``grey_[btu].gif`` port grid.
+    # Captured 2026-08-02 as gsm7252ps_vlan_configuration_live.html. A create and
+    # a delete were run on 10.1.5.23 (firmware 10.0.0.53) on 2026-12-30, with the
+    # sync and the async writer: gsm7252ps_vlan_live_write.json.
+    vlan_rows_path="/vlanConfiguration.html",
+    vlan_rows_verified=True,
     vlan_membership_path=_FASTPATH_VLAN_MEMBERSHIP,
     vlan_membership_post_path=_FASTPATH_VLAN_MEMBERSHIP_RW,
     pvid_path="/portPvidConfiguration.html",

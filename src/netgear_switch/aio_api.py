@@ -14,6 +14,7 @@ from ._dispatch import (
     http_reads_supported,
     require_http_backend,
     require_mac_table,
+    require_verified_vlan_write,
     resolve_backend,
 )
 from .errors import CredentialError, ProtectedPortError, UnsupportedCapabilityError
@@ -713,6 +714,7 @@ class AsyncSwitch:
         force: bool = False,
         backend: Backend | None = None,
     ) -> None:
+        self._require_verified_vlan_write("create_vlan", backend)
         await self._write(lambda w: w.create_vlan(vlan, name, force=force), backend)
 
     async def delete_vlan(
@@ -722,8 +724,17 @@ class AsyncSwitch:
         # neither the HTTP nor the NSDP writer guards protected member ports for
         # a VLAN delete, so the facade does it for every backend, reading over
         # the SAME backend the delete will use.
+        self._require_verified_vlan_write("delete_vlan", backend)
         await self._guard_vlan_delete_members(vlan, force=force, backend=backend)
         await self._write(lambda w: w.delete_vlan(vlan, force=force), backend)
+
+    def _require_verified_vlan_write(self, op: str, backend: Backend | None) -> None:
+        requested = backend or self.backend
+        chosen = self.resolve_backend(requested)
+        try:
+            require_verified_vlan_write(self.model, chosen, op)
+        except UnsupportedCapabilityError as exc:
+            raise self._cannot_serve(chosen, requested, exc) from exc
 
     async def _guard_vlan_delete_members(
         self, vlan: int, *, force: bool, backend: Backend | None

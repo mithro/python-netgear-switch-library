@@ -55,6 +55,22 @@ def _no_cookies() -> CookieJar:
     return CookieJar(DefaultCookiePolicy(allowed_domains=[]))
 
 
+# How long the VLAN Configuration page (``vlan_rows_path``) may stay silent.
+# On gsm7252ps 10.1.5.23 (102 VLANs) one delete took 17.3 s for its three
+# requests, so at least one took 5.8 s or more. They were not timed one by one, so
+# one may have come close to 15 s, and a switch with more VLANs has a longer page.
+# Giving up early is costly here: after a write, nobody knows if it was applied.
+_VLAN_ROWS_TIMEOUT = httpx.Timeout(_TIMEOUT, read=60.0)
+
+
+def _timeout_for(spec: HttpModelSpec, path: str) -> httpx.Timeout:
+    """The timeout for one GET or form POST (pure; shared sync+async)."""
+    rows = spec.vlan_rows_path
+    if rows is not None and path in (rows, f"{rows}/a1"):
+        return _VLAN_ROWS_TIMEOUT
+    return httpx.Timeout(_TIMEOUT)
+
+
 # M4300 Cheetah login form CSRF field: ``<input ... name="CSRFToken"
 # value="...">`` (attribute case/quoting varies by firmware). Match the token
 # regardless of whether ``value`` precedes or follows ``name``.
@@ -767,6 +783,7 @@ class HttpClient(WebSession):
                 self._read_url(login, path),
                 params=_token_params(self._spec, login.token),
                 cookies=login.cookies_now(),
+                timeout=_timeout_for(self._spec, path),
             )
         )
         try:
@@ -818,6 +835,7 @@ class HttpClient(WebSession):
                 path,
                 data={**data, **_token_form_field(self._spec, login.token)},
                 cookies=login.cookies_now(),
+                timeout=_timeout_for(self._spec, path),
             ),
         )
 
@@ -1046,6 +1064,7 @@ class AsyncHttpClient(WebSession):
                 self._read_url(login, path),
                 params=_token_params(self._spec, login.token),
                 cookies=login.cookies_now(),
+                timeout=_timeout_for(self._spec, path),
             )
         )
         try:
@@ -1097,6 +1116,7 @@ class AsyncHttpClient(WebSession):
                 path,
                 data={**data, **_token_form_field(self._spec, login.token)},
                 cookies=login.cookies_now(),
+                timeout=_timeout_for(self._spec, path),
             ),
         )
 
