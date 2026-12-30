@@ -564,7 +564,7 @@ from its own moment, so they differ a little.
 
 That CLI read ran as `show poe` alone. The check of its units against
 `show poe port info all` was added afterwards, and the CLI reader was run again with
-it on both switches at about 16:35: 39300 of 384000 on the GSM7252PS over SSH, and
+it on both switches at about 16:32: 39300 of 384000 on the GSM7252PS over SSH, and
 128700 of 390000 on the S3300 over telnet, there with PR #38's telnet client.
 
 No stack has been read on any backend.
