@@ -71,6 +71,17 @@ mismatch raises :py:obj:`~netgear_switch.errors.WriteVerificationError`. A switc
 silently discards it — which does happen, see below — is caught rather than
 reported as success.
 
+The same error is raised whenever a write was sent and its effect is not known:
+the switch's answer was lost, the value could not be read back, or a write of
+several steps stopped partway. The message says which, what was being set, and
+which steps went out; the original error is its ``__cause__``. Any other error
+means that nothing was changed, with one exception: ``reboot`` raises the
+transport's own error, which says that the command was sent.
+
+If a power cycle fails after PoE was switched off, or may have been, it is
+switched on again before the error is raised. The error says so, or warns that
+the port may still be off.
+
 .. tab-set::
 
    .. tab-item:: Sync
@@ -85,7 +96,7 @@ reported as success.
                  4001, port=7, mode=VlanMode.TAGGED, force=True
              )
          except WriteVerificationError as exc:
-             print("the switch did not do what it said it did:", exc)
+             print("sent, but not seen to work:", exc)
 
    .. tab-item:: Async
       :sync: async
@@ -99,7 +110,7 @@ reported as success.
                  4001, port=7, mode=VlanMode.TAGGED, force=True
              )
          except WriteVerificationError as exc:
-             print("the switch did not do what it said it did:", exc)
+             print("sent, but not seen to work:", exc)
 
 Writes are model-specific in ways that matter
 ---------------------------------------------
