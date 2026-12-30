@@ -12,7 +12,6 @@ Telnet on a management switch is plaintext and best avoided where SSH exists.
 
 from __future__ import annotations
 
-import contextlib
 import socket
 import time
 from typing import TYPE_CHECKING
@@ -117,6 +116,7 @@ class TelnetStream:
 class TelnetCliTransport(ShellTransport):
     """A telnet interactive-shell CLI session."""
 
+    _connection_text = "telnet connection"
     _connect_text = "telnet connect/login failed"
 
     def __init__(
@@ -171,6 +171,5 @@ class TelnetCliTransport(ShellTransport):
 
     def _close_connection(self) -> None:
         if self._conn is not None:
-            with contextlib.suppress(OSError):  # teardown must not raise
-                self._conn.close()
+            self._close_quietly(f"{self._host} ({self._spec.model_key})", self._conn)
             self._conn = None
