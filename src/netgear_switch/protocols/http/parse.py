@@ -59,7 +59,14 @@ from ...models import (
     privileged_access,
     syslog_severity,
 )
-from .types import FastpathMembership, HttpSysInfo, XuiFormPage, XuiListPage, XuiRow
+from .types import (
+    FastpathMembership,
+    Gs110emxVlanPage,
+    HttpSysInfo,
+    XuiFormPage,
+    XuiListPage,
+    XuiRow,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -367,6 +374,46 @@ def parse_gs110emx_vlan_ids(html: str) -> list[int]:
             "cell, found none"
         )
     return sorted({int(i) for i in ids})
+
+
+_EMX_VLAN_ROW_RE = re.compile(
+    r'<tr class="vlanID tableTr">(.*?)(?=<tr|</table>)', re.DOTALL
+)
+
+
+def parse_gs110emx_vlan_page(html: str) -> Gs110emxVlanPage:
+    """All of the GS110EMX's ``Cf8021q.html`` that a VLAN write depends on.
+
+    Stricter than ``parse_gs110emx_vlan_ids``, which serves the reader: a row that
+    cannot be read, or an id shown twice, raises. GROUNDED in
+    ``gs110emx_cf8021q.html`` (a real capture).
+    """
+    actions = re.findall(r'<form method="post" action="([^"]*)">', html)
+    states = re.findall(r'<tr data-select-value="([^"]*)">', html)
+    if len(actions) != 1 or len(states) != 1:
+        raise HttpUnexpectedPageError(
+            "Cf8021q.html: expected one form and one 802.1Q VLAN status, found "
+            f"{len(actions)} and {len(states)}"
+        )
+    vlans: dict[int, str] = {}
+    for row in _EMX_VLAN_ROW_RE.findall(html):
+        cells = _cells(row)
+        if len(cells) != 3 or not cells[1].isdecimal() or int(cells[1]) in vlans:
+            raise HttpUnexpectedPageError(
+                f"Cf8021q.html: VLAN row {cells!r} is not a checkbox, a new VLAN id "
+                "and its ports"
+            )
+        vlans[int(cells[1])] = " ".join(cells[2].split())
+    if not vlans:
+        raise HttpUnexpectedPageError(
+            "Cf8021q.html: expected VLAN rows, found none "
+            f"(802.1Q VLAN status: {states[0]!r})"
+        )
+    fields = set()
+    for tag in re.findall(r"<(?:input|select|textarea|button)\b[^>]*>", html, re.I):
+        name = re.search(r"\sname\s*=\s*[\"']?([^\"'\s>]+)", tag, re.I)
+        fields.add(name.group(1) if name else "")
+    return Gs110emxVlanPage(actions[0], states[0], vlans, frozenset(fields))
 
 
 # GS105PE port rows: real firmware writes `<tr class="portID">` on status.cgi /

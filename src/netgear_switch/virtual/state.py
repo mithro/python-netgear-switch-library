@@ -520,6 +520,9 @@ class VirtualSwitchState:
     ports: dict[int, PortSim] = field(default_factory=dict)
     vlans: dict[int, VlanSim] = field(default_factory=dict)
     pvids: dict[int, int] = field(default_factory=dict)
+    #: The GS110EMX web UI's "Advanced 802.1Q VLAN" radio button. Only that page
+    #: reads or sets it.
+    advanced_dot1q: bool = True
     poe: dict[int, PoeSim] = field(default_factory=dict)
     # SNMP box sensors (the vendor box_fan/box_psu_power/box_temp columns
     # projected by oid_map()). This is the SNMP FACE's sensor set.

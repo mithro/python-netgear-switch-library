@@ -74,6 +74,25 @@ class FastpathMembership:
 
 
 @dataclass(frozen=True)
+class Gs110emxVlanPage:
+    """One render of the GS110EMX's VLAN Configuration page (``Cf8021q.html``).
+
+    ``status`` is which of the page's two radio buttons, ``Enable`` or
+    ``Disable``, its script selects on load: whether Advanced 802.1Q VLANs are on.
+    Changing it either way erases every VLAN, by the page's own warning.
+
+    ``vlans`` maps each VLAN id to its "Port Members" cell, as shown. That cell
+    does not tell tagged ports from untagged ones. ``fields`` is the name of every
+    control on the page.
+    """
+
+    action: str
+    status: str
+    vlans: Mapping[int, str]
+    fields: frozenset[str]
+
+
+@dataclass(frozen=True)
 class XuiRow:
     """One repeating row of a FASTPATH "XE"/Cheetah XUI list page.
 

@@ -322,6 +322,13 @@ class HttpModelSpec:
     # -- used for BOTH reads (``submt=0``, the VLAN <select>'s own onChange path)
     # and applies (``submt=16``). See ``parse.parse_fastpath_membership``.
     vlan_membership_post_path: str | None = None
+    # The page that creates and deletes VLANs, for a model without a CSRF token
+    # where those requests are established from its own page and scripts. ``None``
+    # on such a model means the request is not established.
+    vlan_rows_path: str | None = None
+    # Whether a create and a delete through ``vlan_rows_path`` have been run on
+    # a real switch. While ``False`` the facades refuse to dispatch either one.
+    vlan_rows_verified: bool = False
     # Non-standard web-UI TCP port. ``None`` (the default) = the URL's implicit
     # 80/443. The M4300-16X-PoE serves its Cheetah UI on 49152; the facade forms
     # the host as ``<ip>:<web_port>`` when this is set.
@@ -577,6 +584,11 @@ _GS110EMX = HttpModelSpec(
     poe_config_path=None,
     poe_status_path=None,  # confirmed 404 -- no PoE on this model
     vlan_config_path="/iss/specific/Cf8021q.html",
+    # The same page creates and deletes VLANs. What it submits was recorded from
+    # the page and the switch's own scripts in a browser
+    # (tests/browser_gs110emx_vlan_forms.py); it has never been sent to a real
+    # switch, so ``vlan_rows_verified`` stays False.
+    vlan_rows_path="/iss/specific/Cf8021q.html",
     vlan_membership_path="/iss/specific/vlanMembership.html",
     pvid_path="/iss/specific/vlan_pvidsetting.html",
     # LIVE-DISCOVERED 2026-07-31 on 10.1.5.25, the same way the FASTPATH VLAN
