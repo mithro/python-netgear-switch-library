@@ -399,21 +399,35 @@ def parse_gs110emx_pvids(html: str) -> list[tuple[int, int]]:
     return list(pvids.items())
 
 
+_EMX_VLAN_STATUS = re.compile(r'<tr data-select-value="([^"]*)">')
+
+
 def _emx_vlan_rows(html: str) -> dict[int, str]:
-    """``{VLAN id: "Port Members" cell}`` from ``Cf8021q.html``."""
+    """``{VLAN id: "Port Members" cell}`` from ``Cf8021q.html``.
+
+    If the page also says that 802.1Q VLANs are off, so does the error: how the
+    table looks then is not known, and that is the likely reason it cannot be read.
+    """
     vlans: dict[int, str] = {}
-    for cells in _emx_table_rows(
-        html,
-        "Cf8021q.html",
-        ('<tr class="trBgColor">', '<tr id="g_1_1" class="tableHead">'),
-        '<tr class="vlanID tableTr">',
-    ):
-        if len(cells) != 3 or not cells[1].isdecimal() or int(cells[1]) in vlans:
+    try:
+        for cells in _emx_table_rows(
+            html,
+            "Cf8021q.html",
+            ('<tr class="trBgColor">', '<tr id="g_1_1" class="tableHead">'),
+            '<tr class="vlanID tableTr">',
+        ):
+            if len(cells) != 3 or not cells[1].isdecimal() or int(cells[1]) in vlans:
+                raise HttpUnexpectedPageError(
+                    f"Cf8021q.html: VLAN row {cells!r} is not a checkbox, a new VLAN "
+                    "id and its ports"
+                )
+            vlans[int(cells[1])] = " ".join(cells[2].split())
+    except HttpUnexpectedPageError as exc:
+        if _EMX_VLAN_STATUS.findall(html) == ["Disable"]:
             raise HttpUnexpectedPageError(
-                f"Cf8021q.html: VLAN row {cells!r} is not a checkbox, a new VLAN id "
-                "and its ports"
-            )
-        vlans[int(cells[1])] = " ".join(cells[2].split())
+                f"{exc} (Advanced 802.1Q VLANs are 'Disable' on this switch)"
+            ) from exc
+        raise
     return vlans
 
 
@@ -430,7 +444,7 @@ def parse_gs110emx_vlan_page(html: str) -> Gs110emxVlanPage:
     GROUNDED in ``gs110emx_cf8021q.html`` (a real capture).
     """
     actions = re.findall(r'<form method="post" action="([^"]*)">', html)
-    states = re.findall(r'<tr data-select-value="([^"]*)">', html)
+    states = _EMX_VLAN_STATUS.findall(html)
     if len(actions) != 1 or len(states) != 1:
         raise HttpUnexpectedPageError(
             "Cf8021q.html: expected one form and one 802.1Q VLAN status, found "

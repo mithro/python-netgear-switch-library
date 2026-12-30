@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import re
 from typing import TYPE_CHECKING
 
 import pytest
@@ -23,14 +24,17 @@ from netgear_switch.errors import (
     UnsupportedCapabilityError,
     WriteVerificationError,
 )
+from netgear_switch.http_read import AsyncHttpReader, HttpReader
 from netgear_switch.http_write import AsyncHttpWriter, HttpWriter
 from netgear_switch.models import VlanMode
 from netgear_switch.protocols.http import endpoints, forms, parse
 from netgear_switch.registry import Backend, get_model
 from netgear_switch.sync_api import SyncSwitch
 from netgear_switch.transport.http.client import AsyncHttpClient, HttpClient
+from netgear_switch.transport.sync.nsdp_udp import UdpNsdpClient
 from netgear_switch.virtual import web_gs110emx
 from netgear_switch.virtual.faces.http import VirtualHttpFace
+from netgear_switch.virtual.faces.nsdp import VirtualNsdpFace
 from netgear_switch.virtual.seed import seed_gs110emx_fw1028
 
 if TYPE_CHECKING:
@@ -60,15 +64,19 @@ class _Live:
         self.host = f"127.0.0.1:{self.face.start()}"
         self.client = HttpClient(self.host, "password", self.spec)
 
-    def run(self, op: str, *args: object, use_async: bool = False) -> None:
+    def run(
+        self, op: str, *args: object, use_async: bool = False, reader: bool = False
+    ) -> None:
         if not use_async:
-            getattr(HttpWriter(self.client, self.model), op)(*args)
+            api = HttpReader if reader else HttpWriter
+            getattr(api(self.client, self.model), op)(*args)
             return
 
         async def go() -> None:
             client = AsyncHttpClient(self.host, "password", self.spec)
             try:
-                await getattr(AsyncHttpWriter(client, self.model), op)(*args)
+                api = AsyncHttpReader if reader else AsyncHttpWriter
+                await getattr(api(client, self.model), op)(*args)
             finally:
                 await client.aclose()
 
@@ -197,6 +205,97 @@ def test_nothing_is_sent_to_a_switch_with_8021q_vlans_off(
     with pytest.raises(HttpUnexpectedPageError, match="'Disable', not 'Enable'"):
         live.run(op, *args, use_async=use_async)
     assert log == [{}]
+    assert live.everything() == before
+
+
+@_BOTH_APIS
+@pytest.mark.parametrize(
+    ("reader", "op", "args"),
+    [
+        (False, "create_vlan", (VLAN, "x")),
+        (False, "delete_vlan", (121,)),
+        (True, "get_vlans", ()),
+    ],
+)
+def test_no_vlan_rows_with_8021q_vlans_off_says_they_are_off(
+    live: _Live,
+    reader: bool,
+    op: str,
+    args: tuple[object, ...],
+    use_async: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Whether the real page still has rows then is not known; both must be clear."""
+    live.state.advanced_dot1q = False
+    rows = re.compile(r'<tr class="vlanID tableTr">.*?</tr>', re.S)
+
+    def wrapper(real: Handler) -> Handler:
+        def handle(state: VirtualSwitchState, token: str, form: dict[str, str]) -> str:
+            return rows.sub("", real(state, token, form))
+
+        return handle
+
+    _wrap(monkeypatch, wrapper)
+    log = _record(monkeypatch)
+    with pytest.raises(HttpUnexpectedPageError, match=r"found none.*are 'Disable'"):
+        live.run(op, *args, use_async=use_async, reader=reader)
+    assert log == [{}]
+
+
+def test_the_live_run_recovery_restores_everything_after_an_erase(live: _Live) -> None:
+    """The recovery steps of the live-run plan, in their order, on the EMULATOR.
+
+    What the real switch looks like after an erase is assumed.
+    """
+    live.state.vlans[1].member.discard(3)  # a port outside VLAN 1, PVID elsewhere
+    live.state.vlans[1].untagged.discard(3)
+    live.state.vlans[99].untagged.add(3)
+    live.state.pvids[3] = 99
+    before = live.everything()
+    face = VirtualNsdpFace(live.state)
+    nsdp = UdpNsdpClient(
+        "127.0.0.1",
+        client_mac=b"\x02\x00\x00\x00\x00\x01",
+        client_port=0,
+        server_port=face.start(),
+    )
+    switch = SyncSwitch(
+        live.model,
+        "127.0.0.1",
+        nsdp_client=nsdp,
+        nsdp_write_client=nsdp,
+        nsdp_password="password",
+        http_client=live.client,
+    )
+    try:
+        vlans = switch.get_vlans(backend=Backend.HTTP)
+        pvids = switch.get_pvids(backend=Backend.HTTP)
+        for status in ("Disable", "Enable"):  # erased, and 802.1Q on again
+            web_gs110emx.handle_cf8021q(live.state, "t", {"status": status})
+        assert set(live.state.vlans) == {1}
+
+        for v in vlans:
+            if v.vlan_id != 1:
+                switch.create_vlan(v.vlan_id, "", backend=Backend.NSDP)
+        for v in vlans:
+            for port in sorted(v.member_ports):
+                mode = VlanMode.TAGGED if port in v.tagged_ports else VlanMode.UNTAGGED
+                switch.set_vlan_membership(
+                    v.vlan_id, port, mode, force=True, backend=Backend.HTTP
+                )
+        for port, vid in pvids:
+            switch.set_pvid(port, vid, force=True, backend=Backend.HTTP)
+        for v in vlans:
+            for port in set(range(1, 11)) - v.member_ports:
+                switch.set_vlan_membership(
+                    v.vlan_id,
+                    port,
+                    VlanMode.EXCLUDED,
+                    force=True,
+                    backend=Backend.HTTP,
+                )
+    finally:
+        face.stop()
     assert live.everything() == before
 
 
