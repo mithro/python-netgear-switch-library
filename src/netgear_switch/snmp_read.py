@@ -186,7 +186,12 @@ class SnmpReader:
 
     def get_poe(self) -> list[PoEStatus]:
         """Per-port PoE status, with priority and class."""
-        return self._read_poe(config=True)
+        try:
+            return self._read_poe(config=True)
+        except parse.PoeClassRowMissingError:
+            # The port may have stopped delivering between the status walk and
+            # the class walk. Read everything once more: a second time, it raises.
+            return self._read_poe(config=True)
 
     def get_poe_state(self) -> list[PoEStatus]:
         """``get_poe`` without priority and class, for a write's read-back.
@@ -222,7 +227,10 @@ class SnmpReader:
             return parse.parse_poe(status, power)
         status = status + w(oids.PETH_PSE_PORT_PRIORITY) + w(oids.PETH_PSE_PORT_CLASS)
         return parse.parse_poe(
-            status, power, priority_codes=_poe_priority_codes(self.model)
+            status,
+            power,
+            priority_codes=_poe_priority_codes(self.model),
+            class_on_every_port=not oids.has_vendor_oids(self.model),
         )
 
     def get_sensors(self) -> list[Sensor]:
@@ -455,7 +463,10 @@ class AsyncSnmpReader:
 
     async def get_poe(self) -> list[PoEStatus]:
         """Per-port PoE status, with priority and class."""
-        return await self._read_poe(config=True)
+        try:
+            return await self._read_poe(config=True)
+        except parse.PoeClassRowMissingError:  # see SnmpReader.get_poe
+            return await self._read_poe(config=True)
 
     async def get_poe_state(self) -> list[PoEStatus]:
         """See ``SnmpReader.get_poe_state``."""
@@ -482,7 +493,10 @@ class AsyncSnmpReader:
         status = status + await w(oids.PETH_PSE_PORT_PRIORITY)
         status = status + await w(oids.PETH_PSE_PORT_CLASS)
         return parse.parse_poe(
-            status, power, priority_codes=_poe_priority_codes(self.model)
+            status,
+            power,
+            priority_codes=_poe_priority_codes(self.model),
+            class_on_every_port=not oids.has_vendor_oids(self.model),
         )
 
     async def get_sensors(self) -> list[Sensor]:

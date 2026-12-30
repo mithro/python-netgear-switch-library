@@ -15,10 +15,13 @@ from netgear_switch.models import (
     PoELimitType,
     PoEPowerMode,
     PoEPriority,
+    PoEStatus,
     VlanMode,
     poe_word,
 )
 from netgear_switch.protocols.http import parse
+from netgear_switch.protocols.http.endpoints import http_spec
+from netgear_switch.registry import get_model
 
 _FIX = Path(__file__).parent.parent.parent / "fixtures" / "http"
 
@@ -410,6 +413,13 @@ def test_parse_xe_macs_refuse_truncated_page() -> None:
         parse.parse_xe_macs(truncated)
 
 
+def _xe_poe(key: str, page: str | None = None) -> list[PoEStatus]:
+    """The page as its model expects it, without the page script's labels."""
+    if page is None:
+        page = _read(f"{key}_poeInterfaceConfiguration.html")
+    return parse.parse_xe_poe(page, http_spec(get_model(key)).poe_headers)
+
+
 def test_xe_poe_power_is_scaled_by_the_unit_in_its_header() -> None:
     """The gsm7252ps heads its power columns "(mW)", the M4300-16X "(W)" (both
     real captures); both become the milliwatts the SNMP vendor OID reports."""
@@ -431,10 +441,7 @@ def test_xe_poe_power_is_scaled_by_the_unit_in_its_header() -> None:
 
 
 def test_xe_poe_configuration_gsm7252ps_capture() -> None:
-    poe = {
-        p.port: p
-        for p in parse.parse_xe_poe(_read("gsm7252ps_poeInterfaceConfiguration.html"))
-    }
+    poe = {p.port: p for p in _xe_poe("gsm7252ps")}
     # "Disable" stays the switch's own word: neither page nor script labels it.
     assert {p.power_mode for p in poe.values()} == {"Disable"}
     assert {p.priority for p in poe.values()} == {PoEPriority.LOW}
@@ -452,10 +459,7 @@ def test_xe_poe_configuration_gsm7252ps_capture() -> None:
 
 
 def test_xe_poe_configuration_gsm7228ps_capture() -> None:
-    poe = {
-        p.port: p
-        for p in parse.parse_xe_poe(_read("gsm7228ps_poeInterfaceConfiguration.html"))
-    }
+    poe = {p.port: p for p in _xe_poe("gsm7228ps")}
     assert {n for n, p in poe.items() if p.power_mode is not PoEPowerMode.DOT3AT} == {
         47
     }
@@ -474,7 +478,7 @@ def test_xe_poe_configuration_gsm7228ps_capture() -> None:
 
 def test_xe_poe_configuration_m4300_16x_capture() -> None:
     page = _read("m4300_16x_poeInterfaceConfiguration.html")
-    poe = {p.port: p for p in parse.parse_xe_poe(page)}
+    poe = {p.port: p for p in _xe_poe("m4300-16x", page)}
     assert len(poe) == 16
     for p in poe.values():
         assert p.power_mode is PoEPowerMode.DOT3AT
@@ -492,7 +496,7 @@ def test_xe_poe_configuration_m4300_16x_capture() -> None:
         'NAME=1.0.16.v_1_2_6 VALUE="802.3at"', 'NAME=1.0.16.v_1_2_6 VALUE="Disable"'
     )
     assert disabled != page
-    assert parse.parse_xe_poe(disabled)[0].power_mode is PoEPowerMode.DOT3AF
+    assert _xe_poe("m4300-16x", disabled)[0].power_mode is PoEPowerMode.DOT3AF
 
 
 def test_poe_enums_cover_the_m4300_page_vocabulary() -> None:
@@ -518,10 +522,7 @@ def test_poe_word_keeps_a_word_it_does_not_know() -> None:
 
 
 def test_parse_xe_poe_matches_capture() -> None:
-    poe = {
-        p.port: p
-        for p in parse.parse_xe_poe(_read("gsm7252ps_poeInterfaceConfiguration.html"))
-    }
+    poe = {p.port: p for p in _xe_poe("gsm7252ps")}
     assert len(poe) == 48  # only the 48 PoE ports, not all 52
     assert poe[1].admin_enabled is True
     assert poe[1].detect is PoEDetect.DELIVERING  # "Delivering power"
@@ -552,9 +553,11 @@ def test_parse_xe_lldp_matches_capture() -> None:
 
 
 def test_parse_xe_macs_poe_lldp_reject_malformed_pages() -> None:
-    for fn in (parse.parse_xe_macs, parse.parse_xe_poe, parse.parse_xe_lldp):
+    for fn in (parse.parse_xe_macs, parse.parse_xe_lldp):
         with pytest.raises(HttpUnexpectedPageError):
             fn(_MALFORMED)
+    with pytest.raises(HttpUnexpectedPageError):
+        _xe_poe("gsm7252ps", _MALFORMED)
 
 
 # --- gsm7252ps sysInfo.html: format (B), plain label/value tables ---------
@@ -850,10 +853,7 @@ def test_s3300_shares_xe_parsers_for_ports_stats_pvids_poe_lldp() -> None:
     pvids = dict(parse.parse_xe_pvids(_read("gsm7228ps_portPvidConfiguration.html")))
     assert pvids == {p[0]: p[1] for p in cap["pvids"]}
 
-    poe = {
-        p.port: p
-        for p in parse.parse_xe_poe(_read("gsm7228ps_poeInterfaceConfiguration.html"))
-    }
+    poe = {p.port: p for p in _xe_poe("gsm7228ps")}
     assert set(poe) == {p["port"] for p in cap["poe"]}
     for cp in cap["poe"]:
         assert poe[cp["port"]].admin_enabled is cp["admin_enabled"]

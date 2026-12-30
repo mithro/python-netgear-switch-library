@@ -17,7 +17,7 @@ import pytest
 from http_specs import reads_verified
 from netgear_switch.cli import format as fmt
 from netgear_switch.cli_read import CliReader
-from netgear_switch.errors import HttpUnexpectedPageError
+from netgear_switch.errors import CliCommandError, HttpUnexpectedPageError
 from netgear_switch.http_read import AsyncHttpReader, HttpReader
 from netgear_switch.mcp import server as mcp_server
 from netgear_switch.models import (
@@ -35,6 +35,7 @@ from netgear_switch.protocols.snmp import parse as snmp_parse
 from netgear_switch.protocols.snmp.client import SnmpError, SnmpRow
 from netgear_switch.registry import get_model
 from netgear_switch.snmp_read import AsyncSnmpReader, SnmpReader
+from netgear_switch.snmp_write import AsyncSnmpWriter, SnmpWriter
 from netgear_switch.transport.aio.snmp_pysnmp import PysnmpClient
 from netgear_switch.transport.http.client import AsyncHttpClient, HttpClient
 from netgear_switch.transport.sync.snmp_netsnmp_cli import NetsnmpCliClient
@@ -42,6 +43,8 @@ from netgear_switch.virtual.server import VirtualSwitch
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
+
+    from netgear_switch.protocols.snmp.write import SetVarbind
 
 _FIX = Path(__file__).parent / "fixtures"
 
@@ -99,8 +102,8 @@ def _captured_http(key: str) -> dict[int, PoEStatus]:
     text = (_FIX / "http" / _PAGES[key]).read_text()
     if key == "gs728tpp":
         return _by_port(http_parse.parse_goahead_poe(text))
-    labels = http_spec(get_model(key)).poe_labels
-    return _by_port(http_parse.parse_xe_poe(text, labels))
+    spec = http_spec(get_model(key))
+    return _by_port(http_parse.parse_xe_poe(text, spec.poe_headers, spec.poe_labels))
 
 
 def _captured_snmp(key: str, column: int) -> dict[int, int]:
@@ -358,38 +361,209 @@ def test_snmp_priority_without_a_proven_name_stays_a_number() -> None:
 
 def test_snmp_class_rows() -> None:
     codes = snmp_parse.FASTPATH_POE_PRIORITY
-    rows = _status(1, admin=1, detect=3, pd_class=5) + _status(2, admin=1, detect=2)
+    rows = _status(1, admin=1, detect=3, priority=4, pd_class=5)
+    rows += _status(2, admin=1, detect=2, priority=4)
     one, two = snmp_parse.parse_poe(rows, [], priority_codes=codes)
     assert one.pd_class is PoEClass.CLASS4
-    assert two.pd_class is PoEClass.UNKNOWN
-    assert two.priority is None  # no row at all: not carried
+    assert two.pd_class is PoEClass.UNKNOWN  # idle: a FASTPATH agent has no row
     with pytest.raises(SnmpError, match="port 1 has class code 6"):
         snmp_parse.parse_poe(
-            _status(1, admin=1, detect=3, pd_class=6), [], priority_codes=codes
+            _status(1, admin=1, detect=3, priority=4, pd_class=6),
+            [],
+            priority_codes=codes,
         )
 
 
-def test_a_write_does_not_walk_the_configuration_columns() -> None:
+def _captured_rows(key: str) -> dict[str, list[SnmpRow]]:
+    """The four PoE columns of a real switch, by column OID.
+
+    Columns 7 and 10 are the 2026-12-30 walk. That walk has no status columns, so
+    a port with a class row stands as delivering on a FASTPATH switch, which is
+    what the live reading found, and every other port as searching.
+    """
+    priority, classes = _captured_snmp(key, 7), _captured_snmp(key, 10)
+    delivering = set() if key == "gs728tpp" else set(classes)
+    columns = {
+        oids.PETH_PSE_PORT_ADMIN: dict.fromkeys(priority, 1),
+        oids.PETH_PSE_PORT_DETECT: {p: 3 if p in delivering else 2 for p in priority},
+        oids.PETH_PSE_PORT_PRIORITY: priority,
+        oids.PETH_PSE_PORT_CLASS: classes,
+    }
+    return {
+        oid: [SnmpRow(f"{oid}.1.{p}", v, "INTEGER") for p, v in values.items()]
+        for oid, values in columns.items()
+    }
+
+
+class _Agent:
+    """Answers walks from tables; ``cut`` loses the last row of a column's walk
+    the first ``times`` times it is asked for."""
+
+    def __init__(
+        self, tables: dict[str, list[SnmpRow]], cut: str = "", times: int = 99
+    ) -> None:
+        self.tables, self.cut, self.times = tables, cut, times
+        self.walked: list[str] = []
+
+    def get(self, oid_list: list[str]) -> list[SnmpRow]:
+        raise AssertionError(oid_list)
+
+    def walk(
+        self, base_oid: str, *, max_repetitions: int | None = None
+    ) -> list[SnmpRow]:
+        self.walked.append(base_oid)
+        rows = list(self.tables.get(base_oid, []))
+        if base_oid == self.cut and self.walked.count(base_oid) <= self.times:
+            rows.pop()
+        return rows
+
+    def set(self, vb: SetVarbind) -> None:
+        self.set_many([vb])
+
+    def set_many(self, vbs: list[SetVarbind]) -> None:
+        for vb in vbs:
+            column = next(c for c in self.tables if vb.oid.startswith(c + "."))
+            self.tables[column] = [
+                SnmpRow(r.oid, int(vb.value), "INTEGER") if r.oid == vb.oid else r
+                for r in self.tables[column]
+            ]
+
+
+class _AsyncAgent:
+    def __init__(self, agent: _Agent) -> None:
+        self.agent = agent
+
+    async def get(self, oid_list: list[str]) -> list[SnmpRow]:
+        return self.agent.get(oid_list)
+
+    async def walk(
+        self, base_oid: str, *, max_repetitions: int | None = None
+    ) -> list[SnmpRow]:
+        return self.agent.walk(base_oid, max_repetitions=max_repetitions)
+
+    async def set(self, vb: SetVarbind) -> None:
+        self.agent.set(vb)
+
+    async def set_many(self, vbs: list[SetVarbind]) -> None:
+        self.agent.set_many(vbs)
+
+
+def _get_poe(agent: _Agent, key: str, *, use_async: bool) -> list[PoEStatus]:
+    if use_async:
+        reader = AsyncSnmpReader(_AsyncAgent(agent), get_model(key))
+        return asyncio.run(reader.get_poe())
+    return SnmpReader(agent, get_model(key)).get_poe()
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.parametrize("key", sorted(_SNMP))
+def test_a_short_priority_or_class_walk_raises(key: str, use_async: bool) -> None:
+    tables = _captured_rows(key)
+    whole = _get_poe(_Agent(tables), key, use_async=use_async)
+    assert len(whole) == get_model(key).poe_port_count
+    for column, message in (
+        (oids.PETH_PSE_PORT_PRIORITY, "missing priority"),
+        (oids.PETH_PSE_PORT_CLASS, r"missing class|no class row"),
+    ):
+        with pytest.raises(SnmpError, match=message):
+            _get_poe(_Agent(tables, cut=column), key, use_async=use_async)
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+def test_a_port_that_stops_delivering_between_two_walks_is_read_again(
+    use_async: bool,
+) -> None:
+    agent = _Agent(_captured_rows("m4300-16x"), cut=oids.PETH_PSE_PORT_CLASS, times=1)
+    poe = _by_port(_get_poe(agent, "m4300-16x", use_async=use_async))
+    assert poe[12].pd_class is PoEClass.CLASS4
+    assert agent.walked.count(oids.PETH_PSE_PORT_DETECT) == 2
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.parametrize("key", sorted(_SNMP))
+def test_set_poe_does_not_walk_the_configuration_columns(
+    key: str, use_async: bool
+) -> None:
     """Its read-back polls, and each column costs the GS728TPP some 12 seconds."""
-    walked: list[str] = []
+    agent = _Agent(_captured_rows(key))
+    if use_async:
+        writer = AsyncSnmpWriter(_AsyncAgent(agent), get_model(key))
+        asyncio.run(writer.set_poe(1, on=False, force=True))
+    else:
+        SnmpWriter(agent, get_model(key)).set_poe(1, on=False, force=True)
+    assert agent.tables[oids.PETH_PSE_PORT_ADMIN][0].value == 2
+    poe = [oid for oid in agent.walked if oid.startswith(oids.PETH_PSE_PORT_TABLE)]
+    assert set(poe) == {oids.PETH_PSE_PORT_ADMIN, oids.PETH_PSE_PORT_DETECT}
 
-    class Client:
-        def get(self, oid_list: list[str]) -> list[SnmpRow]:
-            raise AssertionError(oid_list)
 
-        def walk(
-            self, base_oid: str, *, max_repetitions: int | None = None
-        ) -> list[SnmpRow]:
-            walked.append(base_oid)
-            rows = _status(1, admin=1, detect=2, priority=3, pd_class=1)
-            return [r for r in rows if r.oid.startswith(base_oid + ".")]
+def test_every_delivering_port_of_the_fake_has_a_class_row() -> None:
+    """As on hardware, also for a port whose device's class is not known."""
+    for key in _SNMP:
+        state = VirtualSwitch(model=key).state
+        rows = state.oid_map()
+        for port, sim in state.poe.items():
+            if sim.detect == 3:
+                assert f"{oids.PETH_PSE_PORT_CLASS}.1.{port}" in rows, (key, port)
 
-    reader = SnmpReader(Client(), get_model("gs728tpp"))
-    state = reader.get_poe_state()[0]
-    assert walked == [oids.PETH_PSE_PORT_ADMIN, oids.PETH_PSE_PORT_DETECT]
-    assert (state.priority, state.pd_class) == (None, None)
-    full = reader.get_poe()[0]
-    assert (full.priority, full.pd_class) == (PoEPriority.LOW, PoEClass.CLASS0)
+
+@pytest.mark.parametrize("key", sorted(_CLI))
+@pytest.mark.parametrize("word", ["Intf", "Class", "Status", "Max ", "(mW)"])
+def test_cli_poe_table_without_a_column_raises(key: str, word: str) -> None:
+    text = (_FIX / "cli" / _CLI[key]).read_text()
+    head, ruler, body = text.partition("------")
+    broken = head.replace(word, " " * len(word)) + ruler + body
+    assert broken != text
+    with pytest.raises(CliCommandError, match="no column"):
+        cli_parse.parse_poe(broken)
+
+
+def test_cli_poe_answer_without_a_table_raises() -> None:
+    text = (_FIX / "cli" / _CLI["gsm7252ps"]).read_text()
+    with pytest.raises(CliCommandError, match="no table in 'Something else'"):
+        cli_parse.parse_poe("Something else")
+    empty = "\n".join(line for line in text.splitlines() if "1/0/" not in line)
+    with pytest.raises(CliCommandError, match="no port rows"):
+        cli_parse.parse_poe(empty)
+
+
+_XE_KEYS = ["gsm7228ps", "gsm7252ps", "m4300-16x"]
+
+
+@pytest.mark.parametrize("key", _XE_KEYS)
+@pytest.mark.parametrize("column", http_parse._XE_POE_READ)
+def test_web_poe_page_with_another_heading_or_without_a_cell_raises(
+    key: str, column: str
+) -> None:
+    page = (_FIX / "http" / _PAGES[key]).read_text()
+    spec = http_spec(get_model(key))
+    heading = re.escape(spec.poe_headers[column])
+
+    def refused(broken: str, message: str) -> None:
+        assert broken != page
+        with pytest.raises(HttpUnexpectedPageError, match=message):
+            http_parse.parse_xe_poe(broken, spec.poe_headers, spec.poe_labels)
+
+    cell = re.compile(rf'(<TD class="def_TH[^"]*" id={column}>).*?(</T[DH]>)', re.S)
+    refused(cell.sub(r"\1Other\2", page), f"'Other', expected '{heading}'")
+    refused(cell.sub("", page), f"None, expected '{heading}'")
+    if column != http_parse._XE_POE_IFACE:  # that cell is what makes it a port row
+        row = re.compile(rf"(NAME=\S*\.v)_{column}(?= )")
+        refused(row.sub(r"\1_9_9_9", page, count=1), rf"no cell for {column} \(")
+
+
+def test_every_poe_page_read_by_column_has_its_headings_registered() -> None:
+    for key in _XE_KEYS:
+        headers = http_spec(get_model(key)).poe_headers
+        assert set(headers) == set(http_parse._XE_POE_READ), key
+
+
+@pytest.mark.parametrize("tag", http_parse._GOAHEAD_POE_READ)
+def test_gs728tpp_poe_page_without_a_tag_raises(tag: str) -> None:
+    page = (_FIX / "http" / _PAGES["gs728tpp"]).read_text()
+    broken = re.sub(rf"<{tag}>[^<]*</{tag}>", "", page, count=1)
+    assert broken != page
+    with pytest.raises(HttpUnexpectedPageError, match=f"port 1 has no {tag}"):
+        http_parse.parse_goahead_poe(broken)
 
 
 @pytest.mark.parametrize("key", ["gsm7252ps", "gsm7228ps"])

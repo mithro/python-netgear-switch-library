@@ -446,10 +446,14 @@ class PoeSim:
         """The class the switch reports now. Only a port delivering power has one.
 
         Every idle row of the three FASTPATH captures reads "Unknown", and every
-        delivering row a class (tests/fixtures/{http,cli}). Also ``None`` for a
-        delivering port whose device's class was never captured.
+        delivering row a class (tests/fixtures/{http,cli}). Over SNMP the same: 65
+        of 65 delivering ports had a class row, 2026-12-30. So a delivering port
+        whose device's class was never captured must answer something: class 0,
+        which is this fake's stand-in and not a measurement.
         """
-        return self.device_class if self.detect == 3 else None
+        if self.detect != 3:
+            return None
+        return 0 if self.device_class is None else self.device_class
 
 
 @dataclass

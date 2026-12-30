@@ -324,12 +324,10 @@ def test_set_vlan_membership_preserves_device_bitmap_width():
     w.set_vlan_membership(90, 7, VlanMode.UNTAGGED, force=True)
 
     egress_set = next(
-        vb for vb in client.sets
-        if vb.oid.startswith(oids.DOT1Q_VLAN_STATIC_EGRESS)
+        vb for vb in client.sets if vb.oid.startswith(oids.DOT1Q_VLAN_STATIC_EGRESS)
     )
     untagged_set = next(
-        vb for vb in client.sets
-        if vb.oid.startswith(oids.DOT1Q_VLAN_STATIC_UNTAGGED)
+        vb for vb in client.sets if vb.oid.startswith(oids.DOT1Q_VLAN_STATIC_UNTAGGED)
     )
     assert len(egress_set.value) == len(wide)
     assert len(untagged_set.value) == len(wide)
@@ -761,7 +759,7 @@ def test_clear_poe_fault_recovers_detect():
         timeouts=PoeCycleTimeouts(on_timeout=1, poll_interval=0),
         sleep=calls.append,
     )
-    detect = next(p.detect for p in w._reader.get_poe() if p.port == 5)
+    detect = next(p.detect for p in w._reader.get_poe_state() if p.port == 5)
     assert detect is not PoEDetect.FAULT
     prefix = f"{oids.PETH_PSE_PORT_TABLE}.3.1."
     admin_sets = [s.value for s in client.sets if s.oid.startswith(prefix)]
@@ -930,7 +928,9 @@ def test_async_clear_poe_fault_recovers_detect():
             sleep=_sleep,
         )
     )
-    detect = next(p.detect for p in asyncio.run(w._reader.get_poe()) if p.port == 5)
+    detect = next(
+        p.detect for p in asyncio.run(w._reader.get_poe_state()) if p.port == 5
+    )
     assert detect is not PoEDetect.FAULT
     prefix = f"{oids.PETH_PSE_PORT_TABLE}.3.1."
     admin_sets = [s.value for s in client.sets if s.oid.startswith(prefix)]

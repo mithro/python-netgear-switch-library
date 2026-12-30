@@ -199,6 +199,8 @@ def _all_writes_tables() -> dict[str, list[SnmpRow]]:
             oids.PETH_PSE_PORT_TABLE: [
                 SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.3.1.1", 1, "INTEGER"),
                 SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.6.1.1", 3, "INTEGER"),
+                SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.7.1.1", 4, "INTEGER"),
+                SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.10.1.1", 1, "INTEGER"),
             ],
             oids.DOT1Q_PVID: [SnmpRow(f"{oids.DOT1Q_PVID}.1", 1, "Gauge32")],
             oids.DOT1Q_VLAN_STATIC_NAME: [

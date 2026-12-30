@@ -97,6 +97,8 @@ def test_get_poe_joins_status_and_vendor_mw():
         tbl: [
             SnmpRow(f"{tbl}.3.1.1", "1", "INTEGER"),
             SnmpRow(f"{tbl}.6.1.1", "3", "INTEGER"),
+            SnmpRow(f"{tbl}.7.1.1", "4", "INTEGER"),
+            SnmpRow(f"{tbl}.10.1.1", "1", "INTEGER"),
         ],
         "1.3.6.1.4.1.4526.10.15.1.1.1.2": [
             SnmpRow("1.3.6.1.4.1.4526.10.15.1.1.1.2.1.1", "12800", "Gauge32"),
@@ -168,6 +170,8 @@ def _full_tables() -> dict[str, list[SnmpRow]]:
         oids.PETH_PSE_PORT_TABLE: [
             SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.3.1.1", "1", "INTEGER"),
             SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.6.1.1", "3", "INTEGER"),
+            SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.7.1.1", "4", "INTEGER"),
+            SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.10.1.1", "1", "INTEGER"),
         ],
         vendor.poe_power_mw: [
             SnmpRow(f"{vendor.poe_power_mw}.1.1", "12800", "Gauge32"),

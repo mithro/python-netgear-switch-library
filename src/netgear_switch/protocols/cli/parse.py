@@ -596,16 +596,23 @@ def parse_poe(text: str) -> list[PoEStatus]:
 
     Columns are keyed by HEADER NAME, not a fixed index, because the M4300 image
     drops the ``Temperature`` column the gsm7252ps prints -- see ``header_columns``.
+    A table without one of the columns read here, or without a port, raises.
     """
     names = header_columns(text)
-    try:
-        intf_i = names.index(_POE_INTF_HDR)
-        mw_i = names.index(_POE_OUTPUT_MW_HDR)
-        status_i = names.index(_POE_STATUS_HDR)
-        max_i = names.index(_POE_MAX_MW_HDR)
-        class_i = names.index(_POE_CLASS_HDR)
-    except ValueError:
-        return []
+    wanted = (
+        _POE_INTF_HDR,
+        _POE_OUTPUT_MW_HDR,
+        _POE_STATUS_HDR,
+        _POE_MAX_MW_HDR,
+        _POE_CLASS_HDR,
+    )
+    missing = [name for name in wanted if name not in names]
+    if missing:
+        found = names or f"no table in {text.strip()[:200]!r}"
+        raise CliCommandError(
+            f"show poe port info all: no column {missing}; found {found}"
+        )
+    intf_i, mw_i, status_i, max_i, class_i = map(names.index, wanted)
     last = max(intf_i, mw_i, status_i, max_i, class_i)
     out: list[PoEStatus] = []
     for cells in iter_table_rows(text):
@@ -629,6 +636,8 @@ def parse_poe(text: str) -> list[PoEStatus]:
                 pd_class=poe_word(PoEClass, cells[class_i]),
             )
         )
+    if not out:
+        raise CliCommandError("show poe port info all: the table has no port rows")
     return out
 
 

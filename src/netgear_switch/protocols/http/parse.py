@@ -1327,7 +1327,7 @@ def _xe_header_mw(
     headers: Mapping[str, str], coord: str, row: Mapping[str, str]
 ) -> int | None:
     """A power cell in milliwatts, scaled by the unit its column header names."""
-    text = row.get(coord, "")
+    text = row[coord]
     if not text:
         return None
     unit = re.search(r"\((m?W)\)", headers.get(coord, ""))
@@ -1345,8 +1345,25 @@ def _xe_header_mw(
         ) from None
 
 
+_XE_POE_READ = (
+    _XE_POE_IFACE,
+    _XE_POE_ADMIN,
+    _XE_POE_MAX_POWER,
+    _XE_POE_PRIORITY,
+    _XE_POE_MODE,
+    _XE_POE_LIMIT_TYPE,
+    _XE_POE_LIMIT,
+    _XE_POE_DETECTION,
+    _XE_POE_CLASS,
+    _XE_POE_OUTPUT_POWER,
+    _XE_POE_STATUS,
+)
+
+
 def parse_xe_poe(
-    html: str, script_labels: Mapping[tuple[str, str], str] = MappingProxyType({})
+    html: str,
+    expected_headers: Mapping[str, str],
+    script_labels: Mapping[tuple[str, str], str] = MappingProxyType({}),
 ) -> list[PoEStatus]:
     """GSM7252PS ``poeInterfaceConfiguration.html`` -> per-port PoE status.
 
@@ -1363,27 +1380,45 @@ def parse_xe_poe(
     because the words carried there, "Disable" and "Dot3AF", do not say what they
     mean. Detection type is read as carried: "802.3af 4point Only" is the word all
     three pages share, and says more than their labels for it.
+
+    A cell is found by its coordinate, so the header above it is compared with the
+    one this model's page was captured with (``expected_headers``,
+    ``HttpModelSpec.poe_headers``). Another header, or a row without the cell,
+    raises. An empty cell reads ``None``.
     """
-    headers: dict[str, str] = dict(_XE_HEADER_RE.findall(html))
+    headers = {
+        coord: " ".join(re.sub(r"<[^>]*>", " ", text).split())
+        for coord, text in _XE_HEADER_RE.findall(html)
+    }
+    for coord in _XE_POE_READ:
+        if headers.get(coord) != expected_headers[coord]:
+            raise HttpUnexpectedPageError(
+                f"poeInterfaceConfiguration.html: column {coord} is headed "
+                f"{headers.get(coord)!r}, expected {expected_headers[coord]!r}"
+            )
     labels: dict[tuple[str, str], str] = dict(script_labels) | {
         (c, word): label for c, word, label in _XE_RELABEL_RE.findall(html)
     }
-    rows = [
-        r for r in parse_xe_rows(html) if _XE_POE_IFACE in r and _XE_POE_STATUS in r
-    ]
+    rows = [r for r in parse_xe_rows(html) if _XE_POE_IFACE in r]
     if not rows:
         raise HttpUnexpectedPageError(
             "poeInterfaceConfiguration.html: no XE PoE rows "
-            f"(no v_{_XE_POE_STATUS} status cells) found"
+            f"(no v_{_XE_POE_IFACE} port cells) found"
         )
     out: list[PoEStatus] = []
     for r in rows:
         port = _xe_port_from_iface(r[_XE_POE_IFACE])
         if port is None:
             continue
+        absent = [coord for coord in _XE_POE_READ if coord not in r]
+        if absent:
+            raise HttpUnexpectedPageError(
+                f"poeInterfaceConfiguration.html: port {port} has no cell for "
+                + ", ".join(f"{c} ({expected_headers[c]})" for c in absent)
+            )
 
         def shown(coord: str, row: Mapping[str, str] = r) -> str:
-            word = row.get(coord, "")
+            word = row[coord]
             return labels.get((coord, word), word)
 
         status = r[_XE_POE_STATUS].lower()
@@ -1393,18 +1428,16 @@ def parse_xe_poe(
         out.append(
             PoEStatus(
                 port=port,
-                admin_enabled=r.get(_XE_POE_ADMIN, "").lower() == "enable",
+                admin_enabled=r[_XE_POE_ADMIN].lower() == "enable",
                 detect=detect,
                 power_mw=_xe_header_mw(headers, _XE_POE_OUTPUT_POWER, r),
                 power_mode=poe_word(PoEPowerMode, shown(_XE_POE_MODE)),
-                priority=poe_word(PoEPriority, r.get(_XE_POE_PRIORITY, "")),
+                priority=poe_word(PoEPriority, r[_XE_POE_PRIORITY]),
                 limit_type=poe_word(PoELimitType, shown(_XE_POE_LIMIT_TYPE)),
                 power_limit_mw=_xe_header_mw(headers, _XE_POE_LIMIT, r),
                 max_power_mw=_xe_header_mw(headers, _XE_POE_MAX_POWER, r),
-                detection_type=poe_word(PoEDetectionType, r.get(_XE_POE_DETECTION, "")),
-                pd_class=poe_word(
-                    PoEClass, r.get(_XE_POE_CLASS, "").removeprefix("Class")
-                ),
+                detection_type=poe_word(PoEDetectionType, r[_XE_POE_DETECTION]),
+                pd_class=poe_word(PoEClass, r[_XE_POE_CLASS].removeprefix("Class")),
             )
         )
     if not out:
@@ -2805,10 +2838,20 @@ _GOAHEAD_POE_CLASS = {
 }
 
 
+_GOAHEAD_POE_READ = (
+    "adminEnable",
+    "detectionStatus",
+    "outputPower",
+    "powerPriority",
+    "powerLimit",
+    "powerClassification",
+)
+
+
 def _goahead_poe_code(
     codes: Mapping[str, _T], iface: ElementTree.Element, tag: str
 ) -> _T | None:
-    """Decode one enumerated PoE tag; absent is ``None``, an unlisted code raises."""
+    """Decode one enumerated PoE tag; empty is ``None``, an unlisted code raises."""
     code = _gtext(iface, tag)
     if not code:
         return None
@@ -3088,6 +3131,11 @@ def parse_goahead_poe(body: str) -> list[PoEStatus]:
         port = _goahead_port_num(_gtext(iface, "interfaceName"))
         if port is None:
             continue
+        absent = [tag for tag in _GOAHEAD_POE_READ if iface.find(tag) is None]
+        if absent:
+            raise HttpUnexpectedPageError(
+                f"PoEPSEInterfaceList: port {port} has no {', '.join(absent)}"
+            )
         out.append(
             PoEStatus(
                 port=port,

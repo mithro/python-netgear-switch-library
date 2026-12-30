@@ -2770,7 +2770,8 @@ def seed_m4300_16x() -> VirtualSwitchState:
         psim.limit_mw = 30000
         psim.detection_type = "802.3af 4point Only"
     # Port 11 was idle in every capture that shows a class, so its device's class
-    # is not known. Ports 5 and 8 are from tests/fixtures/snmp/m4300_16x_poe.txt.
+    # is not known and the fake answers its stand-in (PoeSim.shown_class). Ports 5
+    # and 8 are from tests/fixtures/snmp/m4300_16x_poe.txt.
     poe[5].device_class = 4
     poe[8].device_class = 3
     poe[12].device_class = 4

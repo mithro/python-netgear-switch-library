@@ -659,8 +659,24 @@ POE_CLASS_MAP: Mapping[int, PoEClass] = MappingProxyType(
 )
 
 
-def _poe_class(port: int, code: int | None) -> PoEClass:
+class PoeClassRowMissingError(SnmpError):
+    """A port was delivering power in one walk and had no class row in a later one.
+
+    Either the class walk was cut short, or the port stopped delivering between
+    the two walks. Reading again tells them apart.
+    """
+
+
+def _poe_class(
+    port: int, code: int | None, *, delivering: bool, on_every_port: bool
+) -> PoEClass:
     if code is None:
+        if on_every_port:
+            raise SnmpError(f"PoE port {port} missing class (col 10)")
+        if delivering:
+            raise PoeClassRowMissingError(
+                f"PoE port {port} is delivering power but has no class row (col 10)"
+            )
         return PoEClass.UNKNOWN
     if code not in POE_CLASS_MAP:
         raise SnmpError(f"PoE port {port} has class code {code}, outside 1-5 (col 10)")
@@ -668,9 +684,11 @@ def _poe_class(port: int, code: int | None) -> PoEClass:
 
 
 def _poe_priority(
-    codes: Mapping[int, PoEPriority], code: int | None
-) -> PoEPriority | str | None:
-    return None if code is None else codes.get(code, str(code))
+    port: int, codes: Mapping[int, PoEPriority], code: int | None
+) -> PoEPriority | str:
+    if code is None:
+        raise SnmpError(f"PoE port {port} missing priority (col 7)")
+    return codes.get(code, str(code))
 
 
 def parse_poe(
@@ -678,15 +696,19 @@ def parse_poe(
     power_mw: Sequence[SnmpRow],
     *,
     priority_codes: Mapping[int, PoEPriority] | None = None,
+    class_on_every_port: bool = False,
 ) -> list[PoEStatus]:
     """Build PoE port status from RFC3621 pethPsePortTable + vendor mW.
 
     ``status`` is a walk of pethPsePortTable; columns 3 (admin) and 6 (detect)
     are required (the hard-won fix: never column 1). ``priority_codes`` says that
     columns 7 (priority) and 10 (class) were walked too, and how this switch
-    numbers its priorities; without it both fields are ``None``. The FASTPATH
-    switches have a class row only for a port with a classified device, so a
-    port without one reads ``PoEClass.UNKNOWN``, as on their web page. Rows are
+    numbers its priorities; without it both fields are ``None``. Every port has a
+    priority row. ``class_on_every_port`` says the same of class rows, as on the
+    GS728TPP. The FASTPATH switches have one only for a port that is delivering
+    power (65 of 65 on three switches, 2026-12-30, and on no other port), so there
+    an idle port reads ``PoEClass.UNKNOWN``, as on their web page. A row that
+    should be there and is not raises, since a walk can be cut short. Rows are
     grouped by ``(group, port)`` from the ``<col>.<group>.<port>`` instance
     suffix. A port present in the walk but missing either tracked column is
     drift (not absence) and raises SnmpError naming the offending port.
@@ -739,10 +761,17 @@ def parse_poe(
                 priority=(
                     None
                     if priority_codes is None
-                    else _poe_priority(priority_codes, c.get(7))
+                    else _poe_priority(port, priority_codes, c.get(7))
                 ),
                 pd_class=(
-                    None if priority_codes is None else _poe_class(port, c.get(10))
+                    None
+                    if priority_codes is None
+                    else _poe_class(
+                        port,
+                        c.get(10),
+                        delivering=c[6] == 3,
+                        on_every_port=class_on_every_port,
+                    )
                 ),
             )
         )
