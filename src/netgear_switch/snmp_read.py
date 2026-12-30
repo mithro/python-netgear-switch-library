@@ -37,7 +37,7 @@ if TYPE_CHECKING:
         VLANInfo,
     )
     from .protocols.snmp.client import AsyncSnmpClient, SnmpClient, SnmpRow
-    from .registry import SwitchModel
+    from .registry import SnmpPoeBudget, SwitchModel
 
 
 #: GETBULK max-repetitions for the two event-log column walks only. Measured
@@ -133,11 +133,10 @@ def _require_every_poe_port(
     return require_every_poe_port(model, poe, oids.PETH_PSE_PORT_TABLE, SnmpError)
 
 
-def _poe_budget_unit_mw(model: SwitchModel) -> int:
+def _poe_budget_rules(model: SwitchModel) -> SnmpPoeBudget:
     require_poe_budget(model, Backend.SNMP)
-    unit = model.snmp_poe_budget_unit_mw
-    assert unit is not None  # require_poe_budget refuses a model without one
-    return unit
+    assert model.snmp_poe_budget is not None  # refused just above otherwise
+    return model.snmp_poe_budget
 
 
 class SnmpReader:
@@ -263,9 +262,9 @@ class SnmpReader:
 
     def get_poe_budget(self) -> list[PoEBudget]:
         """The PoE power budget of each PSE group, from pethMainPseTable."""
-        unit_mw = _poe_budget_unit_mw(self.model)
+        rules = _poe_budget_rules(self.model)
         rows = self.client.walk(oids.PETH_MAIN_PSE_TABLE)
-        return parse.parse_poe_budget(rows, unit_mw=unit_mw)
+        return parse.parse_poe_budget(rows, rules)
 
     def get_sensors(self) -> list[Sensor]:
         w = self.client.walk
@@ -540,11 +539,11 @@ class AsyncSnmpReader:
 
     async def get_poe_budget(self) -> list[PoEBudget]:
         """See ``SnmpReader.get_poe_budget``."""
-        unit_mw = _poe_budget_unit_mw(self.model)
+        rules = _poe_budget_rules(self.model)
         rows = await self.client.walk(
             oids.PETH_MAIN_PSE_TABLE, max_repetitions=_ASYNC_POE_MAX_REPETITIONS
         )
-        return parse.parse_poe_budget(rows, unit_mw=unit_mw)
+        return parse.parse_poe_budget(rows, rules)
 
     async def get_sensors(self) -> list[Sensor]:
         w = self.client.walk

@@ -1747,7 +1747,7 @@
     "backend": "snmp",
     "operation": "get_poe_budget",
     "support": "supported",
-    "reason_nonempty": false
+    "reason_nonempty": true
   },
   {
     "model_key": "gs728tpp",
@@ -1984,8 +1984,8 @@
     "model_key": "gsm7228ps",
     "backend": "http",
     "operation": "get_poe_budget",
-    "support": "unverified",
-    "reason_nonempty": true
+    "support": "supported",
+    "reason_nonempty": false
   },
   {
     "model_key": "gsm7228ps",
@@ -2460,8 +2460,8 @@
     "model_key": "gsm7228ps",
     "backend": "telnet",
     "operation": "get_poe_budget",
-    "support": "unverified",
-    "reason_nonempty": true
+    "support": "supported",
+    "reason_nonempty": false
   },
   {
     "model_key": "gsm7228ps",
@@ -2698,8 +2698,8 @@
     "model_key": "gsm7252ps",
     "backend": "http",
     "operation": "get_poe_budget",
-    "support": "unverified",
-    "reason_nonempty": true
+    "support": "supported",
+    "reason_nonempty": false
   },
   {
     "model_key": "gsm7252ps",
@@ -3174,8 +3174,8 @@
     "model_key": "gsm7252ps",
     "backend": "ssh",
     "operation": "get_poe_budget",
-    "support": "unverified",
-    "reason_nonempty": true
+    "support": "supported",
+    "reason_nonempty": false
   },
   {
     "model_key": "gsm7252ps",
@@ -3412,8 +3412,8 @@
     "model_key": "gsm7252ps",
     "backend": "telnet",
     "operation": "get_poe_budget",
-    "support": "unverified",
-    "reason_nonempty": true
+    "support": "supported",
+    "reason_nonempty": false
   },
   {
     "model_key": "gsm7252ps",

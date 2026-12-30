@@ -24,7 +24,7 @@ One state, several faces
 
 `netgear_switch.virtual.state.VirtualSwitchState` holds everything a switch
 knows: ports (``PortSim``), VLANs (``VlanSim``), PVIDs, PoE (``PoeSim``), the
-PoE power budget (``MainPseSim``),
+PoE power budget (``MainPseSim``, and ``PoeBudgetPageSim`` for the CLI and web UI),
 sensors, the ENTITY-MIB inventory, the MAC table, bridge-port mappings, LLDP
 neighbours, management configuration, identity strings, and the NSDP-specific
 fields — authentication version, rotating salt, QoS engine, port mirroring, IGMP

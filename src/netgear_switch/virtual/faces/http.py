@@ -591,6 +591,8 @@ class VirtualHttpFace:
             return web_gsm7228ps.render_mac_table(self.state)
         if path == self.spec.poe_status_path:
             return web_gsm7228ps.render_poe(self.state)
+        if path == self.spec.poe_budget_path and self.state.poe_budget_page:
+            return web_gsm7228ps.render_poe_budget(self.state.poe_budget_page)
         if path == self.spec.lldp_path:
             return web_gsm7228ps.render_lldp(self.state)
         if path == self.spec.sysinfo_path:
@@ -624,6 +626,8 @@ class VirtualHttpFace:
             return web_gsm7252ps.render_mac_table(self.state)
         if path == self.spec.poe_status_path:
             return web_gsm7252ps.render_poe(self.state)
+        if path == self.spec.poe_budget_path and self.state.poe_budget_page:
+            return web_gsm7252ps.render_poe_budget(self.state.poe_budget_page)
         if path == self.spec.lldp_path:
             return web_gsm7252ps.render_lldp(self.state)
         if path == self.spec.sysinfo_path:

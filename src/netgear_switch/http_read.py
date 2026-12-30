@@ -32,7 +32,7 @@ from __future__ import annotations
 import dataclasses
 from typing import TYPE_CHECKING
 
-from ._poe_budget import poe_budget_refusal
+from ._poe_budget import require_poe_budget
 from ._poe_ports import require_every_poe_port
 from .errors import HttpUnexpectedPageError, UnsupportedCapabilityError
 from .models import MgmtIpConfig, VLANInfo, VlanMode
@@ -199,6 +199,19 @@ def _parse_poe(model: SwitchModel, spec: HttpModelSpec, html: str) -> list[PoESt
     return require_every_poe_port(
         model, poe, f"page {spec.poe_status_path}", HttpUnexpectedPageError
     )
+
+
+def _poe_budget_path(model: SwitchModel, spec: HttpModelSpec) -> str:
+    require_poe_budget(model, Backend.HTTP)
+    assert spec.poe_budget_path is not None  # refused just above otherwise
+    return spec.poe_budget_path
+
+
+def _parse_poe_budget(spec: HttpModelSpec, html: str) -> list[PoEBudget]:
+    """The same page name, laid out as a form (gsm7252ps) or as a grid (S3300)."""
+    if _is_s3300_dialect(spec):
+        return parse.parse_s3300_poe_budget(html)
+    return parse.parse_xe_poe_budget(html)
 
 
 def _parse_lldp(spec: HttpModelSpec, html: str) -> list[LLDPNeighbor]:
@@ -585,8 +598,9 @@ class HttpReader:
         return _parse_poe(self.model, self._spec, self.session.get_page(path))
 
     def get_poe_budget(self) -> list[PoEBudget]:
-        """Not implemented: no capture shows it. See ``_poe_budget``."""
-        raise poe_budget_refusal(self.model, Backend.HTTP)
+        """The PoE power budget, from ``poeConfiguration.html``."""
+        path = _poe_budget_path(self.model, self._spec)
+        return _parse_poe_budget(self._spec, self.session.get_page(path))
 
     def get_pvids(self) -> list[tuple[int, int]]:
         path = _require_path(self.model.key, self._spec.pvid_path, "port PVIDs")
@@ -808,8 +822,9 @@ class AsyncHttpReader:
         return _parse_poe(self.model, self._spec, await self.session.get_page(path))
 
     async def get_poe_budget(self) -> list[PoEBudget]:
-        """Not implemented: no capture shows it. See ``_poe_budget``."""
-        raise poe_budget_refusal(self.model, Backend.HTTP)
+        """The PoE power budget, from ``poeConfiguration.html``."""
+        path = _poe_budget_path(self.model, self._spec)
+        return _parse_poe_budget(self._spec, await self.session.get_page(path))
 
     async def get_pvids(self) -> list[tuple[int, int]]:
         path = _require_path(self.model.key, self._spec.pvid_path, "port PVIDs")

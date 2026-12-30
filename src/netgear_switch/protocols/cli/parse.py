@@ -30,6 +30,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING
 
+from ..._poe_budget import budget_from_words
 from ...errors import CliCommandError
 from ...models import (
     DetectedModel,
@@ -57,6 +58,7 @@ from ...models import (
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping
 
+    from ...models import PoEBudget
     from ...registry import SwitchModel
 
 
@@ -639,6 +641,43 @@ def parse_poe(text: str) -> list[PoEStatus]:
     if not out:
         raise CliCommandError("show poe port info all: the table has no port rows")
     return out
+
+
+def parse_poe_budget(text: str) -> list[PoEBudget]:
+    """``show poe`` -> one budget per ``Unit``.
+
+    Both captures (gsm7252ps_show_poe.txt, gsm7228ps_show_poe.txt) are of a switch on
+    its own, with one unit. Each power is printed with its unit, and the GSM7252PS
+    mixes them: ``384 W`` in total, ``37700 mW`` consumed.
+    """
+    units: list[tuple[str, dict[str, str]]] = []
+    for line in text.splitlines():
+        m = _LABEL_RE.match(line)
+        if m is None:
+            continue
+        label, value = m.group(1), m.group(2)
+        if label == "Unit":
+            units.append((value, {}))
+            continue
+        if not units:
+            raise CliCommandError(f"show poe: {label!r} comes before any 'Unit'")
+        if label in units[-1][1]:
+            raise CliCommandError(f"show poe: {label!r} twice in unit {units[-1][0]}")
+        units[-1][1][label] = value
+    if not units:
+        raise CliCommandError(f"show poe: no 'Unit' in {text.strip()[:200]!r}")
+    return [
+        budget_from_words(
+            unit,
+            fields,
+            status="PSE Main Operational Status",
+            consumed="Total Power Consumed",
+            threshold="Usage Threshold",
+            where="show poe",
+            error=CliCommandError,
+        )
+        for unit, fields in units
+    ]
 
 
 # ---------------------------------------------------------------------------

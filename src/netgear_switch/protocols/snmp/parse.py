@@ -9,6 +9,7 @@ import string
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
+from ..._poe_budget import checked_budget
 from ...errors import ConfigError
 from ...models import (
     Event,
@@ -35,7 +36,7 @@ from .client import SnmpError, SnmpRow
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
-    from ...registry import SwitchModel
+    from ...registry import SnmpPoeBudget, SwitchModel
 
 
 def _suffix(row: SnmpRow, base: str) -> str | None:
@@ -801,17 +802,11 @@ _SUPPLY_STATUS = MappingProxyType(
 )
 
 
-def parse_poe_budget(rows: Sequence[SnmpRow], *, unit_mw: int) -> list[PoEBudget]:
+def parse_poe_budget(rows: Sequence[SnmpRow], rules: SnmpPoeBudget) -> list[PoEBudget]:
     """A walk of pethMainPseTable, one entry per PSE group.
 
-    ``unit_mw`` is the milliwatts in one unit of its two power columns on this
-    model. A nominal power of 0 means the switch does not say (the S3300), so it
-    reads ``None``.
-
-    A group with only a threshold is not there and is left out: the m4300-16x has
-    such rows for groups 2 to 8 (2026-12-30). A group with a status or a consumption
-    but no nominal power, or the other way round, or no group at all, is a walk that
-    lost rows, and raises.
+    ``rules`` says how this model fills the table in. A group without one of the four
+    rows read here, or a table without a group, is a walk that lost rows, and raises.
     """
     from . import oids
 
@@ -819,13 +814,15 @@ def parse_poe_budget(rows: Sequence[SnmpRow], *, unit_mw: int) -> list[PoEBudget
     status = index_int_column(rows, oids.PETH_MAIN_PSE_OPER_STATUS)
     consumed = index_int_column(rows, oids.PETH_MAIN_PSE_CONSUMPTION)
     threshold = index_int_column(rows, oids.PETH_MAIN_PSE_THRESHOLD)
-    groups = sorted(nominal.keys() | status.keys() | consumed.keys())
+    groups = nominal.keys() | status.keys() | consumed.keys()
+    if not rules.threshold_only_groups:
+        groups |= threshold.keys()
     if not groups:
         raise SnmpError(
             f"no PSE group in pethMainPseTable ({oids.PETH_MAIN_PSE_TABLE})"
         )
     budgets: list[PoEBudget] = []
-    for group in groups:
+    for group in sorted(groups):
         for name, oid, column in (
             ("nominal power", oids.PETH_MAIN_PSE_POWER, nominal),
             ("operating status", oids.PETH_MAIN_PSE_OPER_STATUS, status),
@@ -839,15 +836,16 @@ def parse_poe_budget(rows: Sequence[SnmpRow], *, unit_mw: int) -> list[PoEBudget
                 f"PSE group {group} has operating status {status[group]}, outside "
                 f"1-3 ({oids.PETH_MAIN_PSE_OPER_STATUS}.{group})"
             )
-        budgets.append(
-            PoEBudget(
-                group=group,
-                nominal_mw=nominal[group] * unit_mw or None,
-                consumed_mw=consumed[group] * unit_mw,
-                oper_status=_SUPPLY_STATUS[status[group]],
-                threshold_percent=threshold[group],
-            )
+        unknown = nominal[group] == 0 and rules.zero_nominal_is_unknown
+        budget = PoEBudget(
+            group=group,
+            nominal_mw=None if unknown else nominal[group] * rules.unit_mw,
+            consumed_mw=consumed[group] * rules.unit_mw,
+            oper_status=_SUPPLY_STATUS[status[group]],
+            threshold_percent=threshold[group],
+            power_unit_confirmed=rules.unit_confirmed,
         )
+        budgets.append(checked_budget(budget, "pethMainPseTable", SnmpError))
     return budgets
 
 

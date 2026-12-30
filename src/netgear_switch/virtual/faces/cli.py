@@ -539,6 +539,9 @@ class VirtualCliFace:
             return cli_fastpath.render_lldp(self.state)
         if c == self.spec.poe_cmd:
             return cli_fastpath.render_poe(self.state)
+        budget = self.state.poe_budget_page
+        if c == self.spec.poe_budget_cmd and budget is not None:
+            return cli_fastpath.render_poe_budget(budget)
         if c == self.spec.environment_cmd:
             return cli_fastpath.render_environment(self.state)
         if c == self.spec.network_cmd:

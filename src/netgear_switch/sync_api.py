@@ -554,12 +554,13 @@ class SyncSwitch:
     def get_poe_budget(self, *, backend: Backend | None = None) -> list[PoEBudget]:
         """How much PoE power the switch can supply and is supplying, per PSE group.
 
-        Read over SNMP. The web UI, the CLI and NSDP refuse, because no capture
-        shows it there yet; the error names the page or command that is needed.
+        Over SNMP on every PoE model that has it, and over the CLI and the web UI on
+        the GSM7252PS and S3300. The others refuse, because no capture shows it there
+        yet; the error names the page or command that is needed.
 
-        ``nominal_mw`` is ``None`` where the switch does not say (the S3300). The
-        M4300-16X and GS728TPP count in whole watts, and that unit is not confirmed
-        on the GS728TPP.
+        The unit of the GS728TPP's two powers is inferred, and its budget has
+        ``power_unit_confirmed`` ``False``. The S3300 gives its ``nominal_mw`` over
+        the CLI and the web UI only.
         """
         requested = backend or self.backend
         chosen = self.resolve_backend(requested)

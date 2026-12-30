@@ -108,8 +108,15 @@ def poe_budget_table(entries: Sequence[PoEBudget]) -> str:
         ]
         for e in entries
     ]
-    return _table(
+    table = _table(
         ("Group", "Status", "Nominal(mW)", "Consumed(mW)", "Threshold(%)"), rows
+    )
+    if all(e.power_unit_confirmed for e in entries):
+        return table
+    return (
+        f"{table}\n"
+        "UNCONFIRMED UNIT: this switch gives bare numbers. That they are watts is "
+        "inferred, not measured."
     )
 
 

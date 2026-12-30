@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from ._poe_budget import poe_budget_refusal
+from ._poe_budget import require_poe_budget
 from ._poe_ports import require_every_poe_port
 from .errors import CliCommandError, UnsupportedCapabilityError
 from .protocols.cli import parse
@@ -110,8 +110,11 @@ class CliReader:
         )
 
     def get_poe_budget(self) -> list[PoEBudget]:
-        """Not implemented: no capture shows it. See ``_poe_budget``."""
-        raise poe_budget_refusal(self.model, Backend.SSH)
+        """The PoE power budget, from ``show poe``."""
+        # The CLI's transports share one answer.
+        require_poe_budget(self.model, Backend.SSH)
+        assert self._spec.poe_budget_cmd is not None  # refused just above otherwise
+        return parse.parse_poe_budget(self.session.run(self._spec.poe_budget_cmd))
 
     def get_sensors(self) -> list[Sensor]:
         return parse.parse_environment(self.session.run(self._spec.environment_cmd))

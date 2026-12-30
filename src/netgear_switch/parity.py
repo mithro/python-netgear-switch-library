@@ -41,7 +41,7 @@ def matrix_rows() -> list[MatrixRow]:
             backend=c.backend.name.lower(),
             operation=c.operation.name,
             support=c.support.value,
-            reason_nonempty=bool(c.reason),
+            reason_nonempty=bool(c.reason or c.caveat),
         )
         for c in matrix()
     ]

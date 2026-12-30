@@ -152,7 +152,7 @@ PETH_PSE_PORT_PRIORITY = PETH_PSE_PORT_TABLE + ".7"  # pethPsePortPowerPriority
 PETH_PSE_PORT_CLASS = PETH_PSE_PORT_TABLE + ".10"  # pethPsePortPowerClassifications
 # RFC3621 pethMainPseTable, indexed by PSE group: 2=power, 3=oper status,
 # 4=consumption, 5=usage threshold in percent. The unit of 2 and 4 differs between
-# switches: see SwitchModel.snmp_poe_budget_unit_mw.
+# switches: see SwitchModel.snmp_poe_budget.
 PETH_MAIN_PSE_TABLE = "1.3.6.1.2.1.105.1.3.1.1"
 PETH_MAIN_PSE_POWER = PETH_MAIN_PSE_TABLE + ".2"
 PETH_MAIN_PSE_OPER_STATUS = PETH_MAIN_PSE_TABLE + ".3"

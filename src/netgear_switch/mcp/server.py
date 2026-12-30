@@ -329,8 +329,10 @@ def build_server(  # type: ignore[no-untyped-def]
         "get_poe_budget",
         "How much PoE power the switch can supply (nominal_mw) and is supplying "
         "(consumed_mw), its power supply status and its alarm threshold in percent, "
-        "per PSE group. SNMP only; other backends say what is missing. nominal_mw is "
-        "null where the switch does not say.",
+        "per PSE group. Where a backend cannot read it yet, the answer says what is "
+        "missing. nominal_mw is null where the switch does not say. When "
+        "power_unit_confirmed is false (the GS728TPP), the unit of both powers is "
+        "inferred, not measured: say so when you report them.",
     )
     _register_read("get_mgmt_ip", "get_mgmt_ip", "Management IP config and base MAC.")
     _register_read("get_hostname", "get_hostname", "The switch's configured host name.")

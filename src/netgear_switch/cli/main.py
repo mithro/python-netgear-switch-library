@@ -767,7 +767,8 @@ def build_parser() -> argparse.ArgumentParser:
     read_cmd(
         "poe-budget",
         _cmd_poe_budget,
-        "show how much PoE power the switch can supply and is supplying",
+        "show how much PoE power the switch can supply and is supplying "
+        "(the GS728TPP's unit is not confirmed)",
     )
     read_cmd("users", _cmd_users, "show local login accounts")
     read_cmd("services", _cmd_services, "show which management services are enabled")

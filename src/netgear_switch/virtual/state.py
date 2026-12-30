@@ -471,9 +471,12 @@ class PoeSim:
 class MainPseSim:
     """One row of pethMainPseTable, in the numbers the switch itself answers.
 
-    ``None`` is a column with no row. The unit of the two powers differs between
-    switches, and is not converted here. Nothing changes these when a port's PoE is
-    written: how a switch's reading follows such a write is not measured.
+    The CLI and the web page have their own, in ``PoeBudgetPageSim``: a switch does
+    not say the same thing everywhere. ``None`` is a column with no row.
+
+    The unit of the two powers differs between switches, and is not converted here.
+    Nothing changes these when a port's PoE is written: how a switch's reading follows
+    such a write is not measured.
     """
 
     threshold: int
@@ -482,6 +485,16 @@ class MainPseSim:
     consumption: int | None = None
     #: Column 6, a Netgear addition to the standard table.
     firmware: str | None = None
+
+
+@dataclass
+class PoeBudgetPageSim:
+    """What ``show poe`` and poeConfiguration.html said, word for word."""
+
+    #: The label and value pairs after the ``Unit`` line.
+    cli: tuple[tuple[str, str], ...]
+    #: Cell number -> value.
+    web: dict[str, str]
 
 
 @dataclass
@@ -580,6 +593,8 @@ class VirtualSwitchState:
     poe: dict[int, PoeSim] = field(default_factory=dict)
     #: PSE group -> its power budget row.
     main_pse: dict[int, MainPseSim] = field(default_factory=dict)
+    #: ``None`` where neither is captured: the CLI and web faces then do not serve it.
+    poe_budget_page: PoeBudgetPageSim | None = None
     # SNMP box sensors (the vendor box_fan/box_psu_power/box_temp columns
     # projected by oid_map()). This is the SNMP FACE's sensor set.
     sensors: list[SensorSim] = field(default_factory=list)

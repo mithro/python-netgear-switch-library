@@ -1,8 +1,8 @@
 """``get_poe_budget``: the PoE power a switch can supply and is supplying.
 
 The expected values are the switches' own answers of 2026-12-30, held in
-``fixtures/snmp``. They are written out here in milliwatts, not converted with the
-registry's unit, so a wrong unit fails.
+``fixtures``. They are written out here in milliwatts, not converted with the code's
+units, so a wrong unit fails.
 """
 
 from __future__ import annotations
@@ -23,21 +23,26 @@ from netgear_switch.capabilities import Support, backends_for, support
 from netgear_switch.cli import context
 from netgear_switch.cli.main import main
 from netgear_switch.cli_read import CliReader
+from netgear_switch.errors import CliCommandError, HttpUnexpectedPageError
 from netgear_switch.http_read import AsyncHttpReader, HttpReader
 from netgear_switch.models import PoEBudget, PoESupplyStatus
 from netgear_switch.nsdp_read import AsyncNsdpReader, NsdpReader
+from netgear_switch.protocols.cli.commands import CLI_BACKENDS
+from netgear_switch.protocols.http.endpoints import http_spec
+from netgear_switch.protocols.http.parse import parse_xe_rows
 from netgear_switch.protocols.snmp import oids
 from netgear_switch.protocols.snmp.client import SnmpError, SnmpRow
 from netgear_switch.registry import MODELS, Backend, get_model
 from netgear_switch.snmp_read import AsyncSnmpReader, SnmpReader
 from netgear_switch.transport.aio.snmp_pysnmp import PysnmpClient
+from netgear_switch.transport.http.client import AsyncHttpClient, HttpClient
 from netgear_switch.transport.sync.snmp_netsnmp_cli import NetsnmpCliClient
 from netgear_switch.virtual.server import VirtualSwitch
 
 if TYPE_CHECKING:
     from netgear_switch.registry import SwitchModel
 
-_FIX = Path(__file__).parent / "fixtures" / "snmp"
+_FIX = Path(__file__).parent / "fixtures"
 _ON = PoESupplyStatus.ON
 
 #: capture -> model, and what that switch answered, in milliwatts.
@@ -49,11 +54,17 @@ _CAPTURES = {
     ),
     "gsm7228ps_poe.txt": ("gsm7228ps", PoEBudget(1, None, 128_300, _ON, 95)),
     "m4300_16x_poe.txt": ("m4300-16x", PoEBudget(1, 199_000, 14_000, _ON, 90)),
-    "gs728tpp_poe.txt": ("gs728tpp", PoEBudget(1, 384_000, 10_000, _ON, 95)),
+    "gs728tpp_poe.txt": (
+        "gs728tpp",
+        PoEBudget(1, 384_000, 10_000, _ON, 95, power_unit_confirmed=False),
+    ),
 }
 #: The capture each emulated switch answers with.
 _SEEDED = {
-    key: name for name, (key, _) in _CAPTURES.items() if name.endswith("_poe.txt")
+    "gsm7252ps": "gsm7252ps_s2_main_pse.txt",
+    "gsm7228ps": "gsm7228ps_poe.txt",
+    "m4300-16x": "m4300_16x_poe.txt",
+    "gs728tpp": "gs728tpp_poe.txt",
 }
 _POWER, _STATUS, _CONSUMPTION, _THRESHOLD = (
     oids.PETH_MAIN_PSE_POWER,
@@ -66,7 +77,7 @@ _POWER, _STATUS, _CONSUMPTION, _THRESHOLD = (
 def _captured(name: str) -> list[SnmpRow]:
     prefix = re.escape(f".{oids.PETH_MAIN_PSE_TABLE}.")
     line = rf'^({prefix}\d+\.\d+) = (\w+): "?(.*?)"?$'
-    rows = re.findall(line, (_FIX / name).read_text(), re.MULTILINE)
+    rows = re.findall(line, (_FIX / "snmp" / name).read_text(), re.MULTILINE)
     assert rows
     return [
         SnmpRow(oid[1:], value if kind == "STRING" else int(value), kind)
@@ -158,6 +169,41 @@ def _with(rows: list[SnmpRow], oid: str, value: int | str) -> list[SnmpRow]:
     return [dataclasses.replace(r, value=value) if r.oid == oid else r for r in rows]
 
 
+def test_a_nominal_power_of_0_is_unknown_only_on_the_s3300() -> None:
+    for name, (key, expected) in _CAPTURES.items():
+        rows = _with(_captured(name), f"{_POWER}.1", 0)
+        nominal = None if key == "gsm7228ps" else 0
+        assert _budget(rows, key, use_async=False) == [
+            dataclasses.replace(expected, nominal_mw=nominal)
+        ]
+
+
+def test_a_group_with_only_a_threshold_raises_except_on_the_m4300_16x() -> None:
+    for name, (key, expected) in _CAPTURES.items():
+        rows = [*_captured(name), SnmpRow(f"{_THRESHOLD}.9", 90, "INTEGER")]
+        if key == "m4300-16x":
+            assert _budget(rows, key, use_async=False) == [expected]
+        else:
+            with pytest.raises(SnmpError, match="group 9 has no nominal power row"):
+                _budget(rows, key, use_async=False)
+
+
+def test_numbers_that_cannot_be_raise() -> None:
+    rows = _captured("gsm7252ps_poe.txt")
+    for column, value, message in (
+        (_POWER, -1, "negative nominal power"),
+        (_CONSUMPTION, -1, "negative consumption"),
+        (_THRESHOLD, 0, "threshold of 0, outside 1 to 99"),
+        (_THRESHOLD, 100, "threshold of 100, outside 1 to 99"),
+    ):
+        with pytest.raises(SnmpError, match=message):
+            _budget(_with(rows, f"{column}.1", value), "gsm7252ps", use_async=False)
+    for value in (1, 99):
+        changed = _with(rows, f"{_THRESHOLD}.1", value)
+        (budget,) = _budget(changed, "gsm7252ps", use_async=False)
+        assert budget.threshold_percent == value
+
+
 def test_the_supply_status() -> None:
     rows = _captured("gsm7252ps_poe.txt")
     for number, status in ((2, PoESupplyStatus.OFF), (3, PoESupplyStatus.FAULTY)):
@@ -243,15 +289,162 @@ def test_turning_a_port_off_leaves_the_emulated_budget() -> None:
     assert all(before[oid] == after[oid] for oid in budget)
 
 
+# --- the CLI and the web page -----------------------------------------------
+
+#: What ``show poe`` and poeConfiguration.html said on 10.1.5.23 and 10.1.5.11.
+_WORDS = {
+    ("gsm7252ps", "cli"): PoEBudget(1, 384_000, 37_700, _ON, 90),
+    ("gsm7252ps", "http"): PoEBudget(1, 384_000, 37_700, _ON, 90),
+    ("gsm7228ps", "cli"): PoEBudget(1, 390_000, 128_200, _ON, 95),
+    ("gsm7228ps", "http"): PoEBudget(1, 390_000, 126_200, _ON, 95),
+}
+
+
+def _text(key: str, face: str) -> str:
+    name = f"{key}_show_poe.txt" if face == "cli" else f"{key}_poeConfiguration.html"
+    return (_FIX / face / name).read_text()
+
+
+class _Says:
+    """A CLI or web session with one answer."""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+    def run(self, command: str) -> str:
+        assert command == "show poe"
+        return self.text
+
+    def get_page(self, path: str) -> str:
+        assert path == "/poeConfiguration.html"
+        return self.text
+
+
+class _SaysAsync(_Says):
+    async def get_page(self, path: str) -> str:  # type: ignore[override]
+        return super().get_page(path)
+
+
+def _from_words(key: str, face: str, text: str) -> list[PoEBudget]:
+    """Through the reader; the web page through both, which must agree."""
+    model = get_model(key)
+    if face == "cli":
+        return CliReader(_Says(text), model).get_poe_budget()  # type: ignore[arg-type]
+    http = AsyncHttpReader(_SaysAsync(text), model)  # type: ignore[arg-type]
+    budgets = asyncio.run(http.get_poe_budget())
+    sync = HttpReader(_Says(text), model)  # type: ignore[arg-type]
+    assert sync.get_poe_budget() == budgets
+    return budgets
+
+
+@pytest.mark.parametrize(("key", "face"), sorted(_WORDS))
+def test_what_the_cli_and_the_web_page_said(key: str, face: str) -> None:
+    assert _from_words(key, face, _text(key, face)) == [_WORDS[key, face]]
+
+
+def _error(face: str) -> type[Exception]:
+    return CliCommandError if face == "cli" else HttpUnexpectedPageError
+
+
+#: (model, face, what the capture holds, what is put there, the error)
+_BROKEN = [
+    # An unknown unit, and none.
+    ("gsm7252ps", "cli", "384 W", "384 kW", "'384 kW', not a power"),
+    ("gsm7252ps", "cli", "37700 mW", "37700", "'37700', not a power"),
+    ("gsm7228ps", "cli", "390.0 Watts", "390.0 VA", "'390.0 VA', not a power"),
+    ("gsm7252ps", "http", '2_4_3 = "Watt"', '2_4_3 = "kW"', "'384 kW', not a power"),
+    ("gsm7252ps", "http", 'arghelp_2_6_4 = "mW"', "", "'37700', not a power"),
+    ("gsm7228ps", "http", "(Main AC)<br>Watts", "(Main AC)<br>kW", "'390.0 kW', not"),
+    ("gsm7228ps", "http", "Consumed Power<br>Watts", "Consumed Power", "'126.2', not"),
+    # A label that is not there.
+    ("gsm7252ps", "cli", "Total Power Consumed", "Used", "no 'Total Power Consumed'"),
+    ("gsm7252ps", "http", ">Consumed Power<", ">Used<", "no 'Consumed Power'"),
+    ("gsm7228ps", "http", ">Power Status<", ">State<", "no 'Power Status'"),
+    # A status, a source or a number that is not known.
+    ("gsm7252ps", "cli", ". ON", ". WARM", "'WARM', not a known status"),
+    ("gsm7228ps", "http", 'v_1_2_6 VALUE="On"', 'v_1_2_6 VALUE="?"', "'?', not a kn"),
+    ("gsm7252ps", "cli", ". Main AC", ". RPS", "power source is 'RPS'"),
+    ("gsm7252ps", "http", 'VALUE="Main AC"', 'VALUE="RPS"', "power source is 'RPS'"),
+    ("gsm7252ps", "cli", ". 90", ". high", "'high', not a whole number"),
+    ("gsm7252ps", "cli", ". 90", ". 900", "900, outside 1 to 99"),
+    ("gsm7252ps", "cli", "37700 mW", "-1 mW", "negative consumption"),
+    # Text that is not laid out as captured.
+    ("gsm7252ps", "cli", "Firmware Version..", "Traps..", "'Traps' twice in unit 1"),
+    ("gsm7252ps", "cli", "Unit....", "Box....", "'Box' comes before any 'Unit'"),
+    ("gsm7252ps", "http", ">Traps<", ">Power Status<", "'Power Status' twice"),
+    # A stack, of which the page shows one unit.
+    ("gsm7252ps", "http", '1_values = [ "1" ]', '1_values = [ "1", "2" ]', "lists"),
+    ("gsm7228ps", "http", '1_values = [ "1" ]', '1_values = [ "1", "2" ]', "lists"),
+]
+
+
+@pytest.mark.parametrize(("key", "face", "old", "new", "message"), _BROKEN)
+def test_words_that_are_not_understood_raise(
+    key: str, face: str, old: str, new: str, message: str
+) -> None:
+    text = _text(key, face)
+    assert old in text
+    with pytest.raises(_error(face), match=re.escape(message)):
+        _from_words(key, face, text.replace(old, new))
+
+
+@pytest.mark.parametrize(("key", "face"), sorted(_WORDS))
+def test_another_text_raises(key: str, face: str) -> None:
+    for text in ("", "<html><body>Login</body></html>"):
+        with pytest.raises(_error(face)):
+            _from_words(key, face, text)
+
+
+def test_two_units_over_the_cli() -> None:
+    """No stack has been read; one capture twice stands in for it."""
+    text = _text("gsm7252ps", "cli")
+    second = text.replace(". 1\n", ". 2\n", 1)
+    first = _WORDS["gsm7252ps", "cli"]
+    assert _from_words("gsm7252ps", "cli", f"{text}\n{second}") == [
+        first,
+        dataclasses.replace(first, group=2),
+    ]
+
+
+@pytest.mark.parametrize("key", ["gsm7228ps", "gsm7252ps"])
+def test_the_emulator_says_what_the_switch_did(key: str) -> None:
+    model = get_model(key)
+    with VirtualSwitch(key) as sw:
+        cli = sw.cli_session()
+        assert cli.run("show poe") == _text(key, "cli")
+        address, spec = f"{sw.host}:{sw.http_port}", http_spec(model)
+        web = HttpClient(address, sw.http_password, spec)
+        page, captured = web.get_page("/poeConfiguration.html"), _text(key, "http")
+        assert parse_xe_rows(page) == parse_xe_rows(captured)
+        for pattern in (
+            r'NAME=v_(\w+) VALUE="([^"]*)"',
+            r'xeData\.arghelp_(\w+) = "([^"]*)"',
+            r'"def_TH alt0[^>]*id=(\w+)>(.*?)</TD>',
+        ):
+            # The capture has the buttons and hidden cells too.
+            assert set(re.findall(pattern, page)) <= set(re.findall(pattern, captured))
+        sync = SyncSwitch(model, sw.host, http_client=web, cli_client=cli)
+        cli_backend = next(b for b in backends_for(key) if b in CLI_BACKENDS)
+        expected = [_WORDS[key, "cli"]], [_WORDS[key, "http"]]
+        assert sync.get_poe_budget(backend=cli_backend) == expected[0]
+        assert sync.get_poe_budget(backend=Backend.HTTP) == expected[1]
+
+        async def read() -> list[PoEBudget]:
+            http = AsyncHttpClient(address, sw.http_password, spec)
+            aio = AsyncSwitch(model, sw.host, http_client=http)
+            return await aio.get_poe_budget(backend=Backend.HTTP)
+
+        assert asyncio.run(read()) == expected[1]
+
+
 # --- the backends that cannot read it yet -----------------------------------
 
 _POE = sorted(key for key, model in MODELS.items() if model.poe_port_count)
+_READ_BY_ALL = {"gsm7252ps", "gsm7228ps"}
 _NEEDED = {
     Backend.SSH: "'show poe'",
     Backend.TELNET: "'show poe'",
     Backend.NSDP: "tag sweep",
-    ("gsm7252ps", Backend.HTTP): "poeConfiguration.html",
-    ("gsm7228ps", Backend.HTTP): "poeConfiguration.html",
     ("m4300-16x", Backend.HTTP): "not confirmed here",
     ("gs728tpp", Backend.HTTP): "wcd query",
     ("gs305ep", Backend.HTTP): "a real getPoePortStatus.cgi",
@@ -273,8 +466,10 @@ def _refused(key: str, backend: Backend) -> list[str]:
 def test_a_backend_without_a_capture_names_what_is_needed(key: str) -> None:
     for backend in backends_for(key):
         verdict = support(key, backend, "get_poe_budget")
-        if backend is Backend.SNMP:
+        if backend is Backend.SNMP or (key in _READ_BY_ALL):
             assert verdict.supported
+            inferred = key == "gs728tpp"
+            assert ("inferred, not measured" in verdict.caveat) is inferred
             continue
         assert verdict.support is Support.UNVERIFIED
         needed = _NEEDED.get(backend) or _NEEDED[key, backend]
@@ -297,9 +492,9 @@ def test_the_readers_themselves_refuse() -> None:
     """``session`` and ``client`` are None: nothing is asked of the switch."""
     nothing: object = None
     for key, reader in (
-        ("gsm7252ps", CliReader),
-        ("gsm7252ps", HttpReader),
-        ("gsm7252ps", AsyncHttpReader),
+        ("m4300-16x", CliReader),
+        ("m4300-16x", HttpReader),
+        ("m4300-16x", AsyncHttpReader),
         ("gs305ep", NsdpReader),
         ("gs305ep", AsyncNsdpReader),
         ("m4300-24x", SnmpReader),
@@ -321,7 +516,7 @@ def test_the_readers_themselves_refuse() -> None:
 
 @pytest.mark.parametrize("use_async", [False, True])
 def test_a_model_whose_unit_is_not_measured_refuses(use_async: bool) -> None:
-    model = dataclasses.replace(get_model("gsm7252ps"), snmp_poe_budget_unit_mw=None)
+    model = dataclasses.replace(get_model("gsm7252ps"), snmp_poe_budget=None)
     verdict = support(model, Backend.SNMP, "get_poe_budget")
     assert verdict.support is Support.UNVERIFIED
     agent = _Agent(_captured("gsm7252ps_poe.txt"))
@@ -333,15 +528,15 @@ def test_a_model_whose_unit_is_not_measured_refuses(use_async: bool) -> None:
 # --- the command and the MCP tool -------------------------------------------
 
 
-def _s3300() -> SyncSwitch:
-    agent = _Agent(_captured("gsm7228ps_poe.txt"))
-    return SyncSwitch(get_model("gsm7228ps"), "192.0.2.1", snmp_client=agent)
+def _switch(key: str = "gsm7228ps") -> SyncSwitch:
+    agent = _Agent(_captured(_SEEDED[key]))
+    return SyncSwitch(get_model(key), "192.0.2.1", snmp_client=agent)
 
 
-def _ngsw(*argv: str) -> str:
+def _ngsw(*argv: str, key: str = "gsm7228ps") -> str:
     out, err = io.StringIO(), io.StringIO()
     code = main(
-        list(argv), switch_factory=lambda a, c: _s3300(), stdout=out, stderr=err
+        list(argv), switch_factory=lambda a, c: _switch(key), stdout=out, stderr=err
     )
     assert code == context.EXIT_OK, err.getvalue()
     return out.getvalue()
@@ -365,7 +560,16 @@ _JSON = {
     "consumed_mw": 128300,
     "oper_status": "on",
     "threshold_percent": 95,
+    "power_unit_confirmed": True,
 }
+
+
+def test_the_command_says_that_a_unit_is_inferred() -> None:
+    *_, row, note = _ngsw("poe-budget", key="gs728tpp").splitlines()
+    assert row.split() == ["1", "on", "384000", "10000", "95"]
+    assert note.startswith("UNCONFIRMED UNIT")
+    (entry,) = json.loads(_ngsw("poe-budget", "--json", key="gs728tpp"))
+    assert entry["power_unit_confirmed"] is False
 
 
 def test_the_command_as_json() -> None:
@@ -377,7 +581,7 @@ def test_the_mcp_tool(monkeypatch: pytest.MonkeyPatch) -> None:
     from netgear_switch.mcp import server as mod
 
     monkeypatch.setattr(
-        mod, "resolve_switch", lambda _ns, *, env=None, prompt=None: _s3300()
+        mod, "resolve_switch", lambda _ns, *, env=None, prompt=None: _switch()
     )
     select = {"host": "192.0.2.1", "model": "gsm7228ps"}
     result = asyncio.run(mod.build_server(env={}).call_tool("get_poe_budget", select))

@@ -395,16 +395,18 @@ class ModelSupportTable(_GeneratedTable):
             cells = []
             for backend in backends:
                 cap = support(model, backend, op)
-                if cap.supported:
+                if cap.supported and not cap.caveat:
                     cells.append(_YES)
                     continue
-                reason = _rst_escape(cap.reason)
+                reason = _rst_escape(cap.reason or cap.caveat)
                 index = seen.get(reason)
                 if index is None:
                     index = len(notes) + 1
                     seen[reason] = index
                     notes.append(reason)
                 marker = _NO if cap.support is Support.UNSUPPORTED else "?"
+                if cap.supported:
+                    marker = _YES
                 # Citation labels, not numbered footnotes: several of these
                 # tables share a page, and plain ``[1]`` labels would collide
                 # across them. The model key makes each label unique.
@@ -538,16 +540,17 @@ class BackendOperationTable(_GeneratedTable):
                     cells.append(_NO)
                     continue
                 cap = support(key, backend, op)
-                if cap.supported:
+                if cap.supported and not cap.caveat:
                     cells.append(_YES)
                     continue
-                reason = _rst_escape(cap.reason)
+                reason = _rst_escape(cap.reason or cap.caveat)
                 index = seen.get(reason)
                 if index is None:
                     index = len(notes) + 1
                     seen[reason] = index
                     notes.append(reason)
-                cells.append(f"{_NO} [{label}-{index}]_")
+                marker = _YES if cap.supported else _NO
+                cells.append(f"{marker} [{label}-{index}]_")
             # The facade class is documented under its defining module, so a
             # `netgear_switch.SyncSwitch.x` target does not resolve and would
             # render as plain text rather than a link.

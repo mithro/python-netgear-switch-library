@@ -248,7 +248,7 @@ class PoEStatus:
 
 
 class PoESupplyStatus(enum.Enum):
-    """``pethMainPseOperStatus``: the state of a group's power supply (RFC 3621).
+    """The state of a group's power supply, as RFC 3621 names it.
 
     Only ``ON`` has been seen on a real switch.
     """
@@ -264,18 +264,22 @@ class PoEBudget:
 
     A PSE group is one power source with its ports: one per switch on every model
     measured. A field is ``None`` when this backend, or the switch, does not say.
+    Check ``power_unit_confirmed`` before relying on the two powers.
     """
 
     group: int
-    #: The most the group can supply. ``None`` where the switch reports 0, as the
-    #: S3300 does.
+    #: The most the group can supply. ``None`` for the S3300 over SNMP, where it
+    #: answers 0; its CLI and web page do say.
     nominal_mw: int | None
-    #: What the switch says it is supplying now. A switch that counts in watts (see
-    #: ``SwitchModel.snmp_poe_budget_unit_mw``) gives whole watts here.
+    #: What the switch says it is supplying now. The M4300-16X and GS728TPP count it in
+    #: whole watts, the others in steps of 100 mW.
     consumed_mw: int | None
     oper_status: PoESupplyStatus | None
     #: The share of the budget, in percent, above which the switch raises an alarm.
     threshold_percent: int | None
+    #: ``False`` when the switch gives bare numbers and their unit is an inference, not
+    #: a measurement, so both powers could be wrong by a factor. Only the GS728TPP.
+    power_unit_confirmed: bool = True
 
 
 def poe_cycle_complete(before: PoEStatus | None, now: PoEStatus | None) -> bool:

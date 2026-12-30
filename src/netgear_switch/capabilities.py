@@ -413,6 +413,9 @@ class Capability:
     #: Empty when :attr:`support` is :attr:`Support.SUPPORTED`; otherwise the
     #: reason, phrased the way the corresponding reader/writer phrases it.
     reason: str = ""
+    #: What a caller must know about the answer of an operation that is supported,
+    #: such as a unit that is inferred. Empty for nearly all of them.
+    caveat: str = ""
 
     @property
     def supported(self) -> bool:
@@ -432,17 +435,6 @@ def _no_pse(model: SwitchModel) -> tuple[Support, str]:
         Support.UNSUPPORTED,
         f"{model.display_name} has no PSE ports, so it has no PoE to report or set",
     )
-
-
-def _poe_budget_support(model: SwitchModel, backend: Backend) -> tuple[Support, str]:
-    # The readers' own refusals. Every gap is a missing capture, so none of them is
-    # UNSUPPORTED.
-    from ._poe_budget import poe_budget_gap
-
-    if model.poe_port_count == 0:
-        return _no_pse(model)
-    gap = poe_budget_gap(model, backend)
-    return (Support.SUPPORTED, "") if gap is None else (Support.UNVERIFIED, gap)
 
 
 def _snmp_support(model: SwitchModel, op: Operation) -> tuple[Support, str]:
@@ -580,6 +572,7 @@ def _http_path_for(spec: HttpModelSpec, op: Operation) -> str | None:
         "get_ports": spec.dashboard_path,
         "get_stats": spec.stats_path,
         "get_poe": spec.poe_status_path,
+        "get_poe_budget": spec.poe_budget_path,
         "get_pvids": spec.pvid_path,
         "get_vlans": spec.vlan_config_path,
         "get_macs": spec.mac_table_path,
@@ -756,9 +749,20 @@ def support(
             f"{o.name} is served only over {allowed}",
         )
 
+    caveat = ""
     if o.name == "get_poe_budget":
-        verdict, reason = _poe_budget_support(m, backend)
-    elif backend is Backend.SNMP:
+        # The readers' own refusals. Every gap is a missing capture, so none of them
+        # is UNSUPPORTED.
+        from ._poe_budget import poe_budget_caveat, poe_budget_gap
+
+        if m.poe_port_count == 0:
+            return Capability(m.key, backend, o, *_no_pse(m))
+        gap = poe_budget_gap(m, backend)
+        if gap is not None:
+            return Capability(m.key, backend, o, Support.UNVERIFIED, gap)
+        caveat = poe_budget_caveat(m, backend)
+
+    if backend is Backend.SNMP:
         verdict, reason = _snmp_support(m, o)
     elif backend is Backend.NSDP:
         verdict, reason = _nsdp_support(m, o)
@@ -766,7 +770,7 @@ def support(
         verdict, reason = _http_support(m, o)
     else:
         verdict, reason = _cli_support(m, o)
-    return Capability(m.key, backend, o, verdict, reason)
+    return Capability(m.key, backend, o, verdict, reason, caveat)
 
 
 def require_supported(

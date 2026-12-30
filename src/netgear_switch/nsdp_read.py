@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from ._poe_budget import poe_budget_refusal
+from ._poe_budget import nsdp_poe_budget_refusal
 from .errors import UnsupportedCapabilityError
 from .models import IpMode, MgmtIpConfig, PortStats, PortStatus, VLANInfo
 from .protocols.nsdp.parsers import parse_device
@@ -277,7 +277,7 @@ class NsdpReader:
 
     def get_poe_budget(self) -> list[PoEBudget]:
         """Not implemented: no capture shows it. See ``_poe_budget``."""
-        raise poe_budget_refusal(self.model, Backend.NSDP)
+        raise nsdp_poe_budget_refusal(self.model)
 
     def get_users(self) -> list[SwitchUser]:
         """This backend does not serve local user accounts.
@@ -379,7 +379,7 @@ class AsyncNsdpReader:
 
     async def get_poe_budget(self) -> list[PoEBudget]:
         """Not implemented: no capture shows it. See ``_poe_budget``."""
-        raise poe_budget_refusal(self.model, Backend.NSDP)
+        raise nsdp_poe_budget_refusal(self.model)
 
     async def get_users(self) -> list[SwitchUser]:
         """This backend does not serve local user accounts.

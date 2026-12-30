@@ -319,6 +319,12 @@ def test_every_refusal_states_a_reason() -> None:
     for cap in matrix():
         if cap.supported:
             assert cap.reason == ""
+            inferred = (cap.model_key, cap.backend, cap.operation.name) == (
+                "gs728tpp",
+                Backend.SNMP,
+                "get_poe_budget",
+            )
+            assert bool(cap.caveat) is inferred
         else:
             where = f"{cap.model_key}/{cap.backend.name}/{cap.operation.name}"
             assert cap.reason, where
