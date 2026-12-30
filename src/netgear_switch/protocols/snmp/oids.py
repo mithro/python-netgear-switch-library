@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 from ...errors import UnsupportedCapabilityError
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     # Imported only for the vendor_oids() type annotation; keep it behind
     # TYPE_CHECKING so ruff's TC rules stay clean and the pure layer stays light.
     from ...registry import SwitchModel
@@ -238,6 +241,92 @@ class VendorOids:
     force-gated and documented UNVERIFIED); they exist so the mutable mock and
     the writer agree under test, mirroring the ``dhcp_mode_unverified``
     precedent above. No call site may hard-code these literals."""
+
+
+@dataclass(frozen=True)
+class SaveConfigOids:
+    """The two OIDs ``save_config`` touches on one model, written out in full.
+
+    NETGEAR-SWITCHING-MIB ``agentSystemGroup`` (``fastPathSwitching.3``):
+
+    * ``save``   = ``agentSaveConfig.0`` (object 1), read-write INTEGER
+      ``enable(1)``/``disable(2)``: "enable(1) will initiate an configuration
+      save to nvram".
+    * ``status`` = ``agentSaveConfigStatus.0`` (object 11), read-only INTEGER
+      ``notInitiated(1)``/``savingInProcess(2)``/``savingComplete(3)``/
+      ``savingFailed(4)``.
+
+    DANGER, the reason these are literal strings and not ``f"{base}.3.{n}.0"``:
+    the neighbours in the same group are destructive. ``agentClearConfig`` is
+    ``.3.2.0`` (factory defaults) and ``agentStartupConfigErase`` is ``.3.12.0``
+    (erases the SAVED configuration). A one-off error in a suffix would not save
+    anything -- it would wipe it. So nothing derives these OIDs by arithmetic,
+    and ``tests/test_save_config.py`` pins every character.
+
+    WHAT HAS AND HAS NOT BEEN VERIFIED (2026-12-12):
+
+    * both OIDs were READ on the real switches -- ``save`` answered 2 and
+      ``status`` answered 3 on a GSM7252PS (4526.10) and on an S3300 (4526.11);
+    * on 2026-12-12 a SET of ``save`` = enable(1) (net-snmp ``snmpset``, not
+      this library) was accepted by both, and the status read 3, then 2 (about
+      5.8 s on the GSM7252PS, 0.4 to 0.9 s (three reads) on the S3300), then 3;
+    * not shown: this library's own ``save_config`` has not been run against a
+      real switch, and nobody compared the startup configuration or restarted a
+      switch to see that it came back with the change. So ``write_verified`` is
+      False for both;
+    * that the S3300 numbers its group like the GSM7252PS (4526.11 versus
+      4526.10) is read off the two answers above, not off a MIB for that family.
+    """
+
+    save: str
+    status: str
+    #: Has a SET of ``save`` been checked against this model's hardware?
+    write_verified: bool = False
+
+
+#: ``agentSaveConfig`` value that starts a save (``enable(1)``). The only value
+#: ``save_config`` ever writes.
+SAVE_CONFIG_ENABLE = 1
+
+#: Models whose agent is KNOWN to answer the two OIDs above, by registry key
+#: (``get_model`` resolves the ``s3300`` alias to ``gsm7228ps`` first). An
+#: allow-list on purpose: the M4300 shares the 4526.10 subtree with the
+#: GSM7252PS, but nobody has read these objects there, and a model not listed
+#: here must refuse rather than inherit its family's guess.
+SAVE_CONFIG_OIDS: Mapping[str, SaveConfigOids] = MappingProxyType(
+    {
+        # GSM7252PS (fully managed, 4526.10): read 2026-12-12.
+        "gsm7252ps": SaveConfigOids(
+            save="1.3.6.1.4.1.4526.10.1.3.1.0",
+            status="1.3.6.1.4.1.4526.10.1.3.11.0",
+        ),
+        # S3300 (registered as gsm7228ps, smart managed pro, 4526.11): read
+        # 2026-12-12.
+        "gsm7228ps": SaveConfigOids(
+            save="1.3.6.1.4.1.4526.11.1.3.1.0",
+            status="1.3.6.1.4.1.4526.11.1.3.11.0",
+        ),
+    }
+)
+
+
+def save_config_oids(model: SwitchModel) -> SaveConfigOids:
+    """The save/status OIDs for ``model``.
+
+    Raises:
+        UnsupportedCapabilityError: ``model`` is not one of the models whose
+            agent is known to answer them (see ``SAVE_CONFIG_OIDS``).
+    """
+    try:
+        return SAVE_CONFIG_OIDS[model.key]
+    except KeyError:
+        known = ", ".join(sorted(SAVE_CONFIG_OIDS))
+        raise UnsupportedCapabilityError(
+            f"model {model.key!r}: saving the running configuration over SNMP "
+            f"is only supported on {known} (the models whose agent was read "
+            "answering the save objects); no other model's agent has been "
+            "checked"
+        ) from None
 
 
 def has_vendor_oids(model: SwitchModel) -> bool:

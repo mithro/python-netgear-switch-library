@@ -23,14 +23,15 @@ from .cli_write import CliWriter, deploy_certificate_scp
 from .errors import CredentialError, ProtectedPortError, UnsupportedCapabilityError
 from .http_read import HttpReader
 from .http_write import HttpWriter, _reject_known_unimplemented_cert_upload
-from .models import SwitchData
+from .models import SaveConfigResult, SwitchData
 from .nsdp_read import NsdpReader
 from .nsdp_write import NsdpWriter
 from .registry import Backend
 from .snmp_read import SnmpReader, read_system_info
-from .snmp_write import PoeCycleTimeouts, SnmpWriter
+from .snmp_write import PoeCycleTimeouts, SaveConfigTimeouts, SnmpWriter
 
 _DEFAULT_POE_TIMEOUTS = PoeCycleTimeouts()
+_DEFAULT_SAVE_TIMEOUTS = SaveConfigTimeouts()
 
 _R = TypeVar("_R")
 # DEFAULT backend resolution order, used ONLY when the caller does not name a
@@ -483,12 +484,12 @@ class SyncSwitch:
         except UnsupportedCapabilityError as exc:
             raise self._cannot_serve(chosen, requested, exc) from exc
 
-    def _write(self, op: Callable[[_AnyWriter], None], backend: Backend | None) -> None:
+    def _write(self, op: Callable[[_AnyWriter], _R], backend: Backend | None) -> _R:
         requested = backend or self.backend
         chosen = self.resolve_backend(requested)
         writer = self._writer_for(chosen)
         try:
-            op(writer)
+            return op(writer)
         except UnsupportedCapabilityError as exc:
             raise self._cannot_serve(chosen, requested, exc) from exc
 
@@ -967,6 +968,37 @@ class SyncSwitch:
         configured, rather than removing a row that is not there.
         """
         self._write(lambda w: w.remove_syslog_collector(host, force=force), backend)
+
+    def save_config(
+        self,
+        *,
+        force: bool = False,
+        timeouts: SaveConfigTimeouts = _DEFAULT_SAVE_TIMEOUTS,
+        backend: Backend | None = None,
+    ) -> SaveConfigResult:
+        """Save the running configuration to the switch's non-volatile memory.
+
+        Served over SNMP on the GSM7252PS and the S3300 only; every other model
+        and backend raises ``UnsupportedCapabilityError``. WRITE NOT FULLY
+        VERIFIED: on 12 December 2026 the SET (net-snmp ``snmpset``, enable(1))
+        was accepted on a GSM7252PS and an S3300 and the status went 3, 2, 3.
+        Not shown: this function has not been run against a real switch, and
+        nobody compared the startup configuration or restarted a switch
+        (``SaveConfigResult.write_verified`` stays False).
+
+        Returns what was OBSERVED. The save status reads "complete" on an idle
+        switch, so ``result.confirmed`` is True only when the status was not
+        "complete" before the request or was seen to leave "complete" after it;
+        otherwise the result says the save may have happened but is not proven.
+        A failure, a timeout and a refused SET raise (see
+        ``SnmpWriter.save_config``). Not force-gated.
+
+        A save stores the whole running configuration, including changes others
+        made and did not save -- call it after your own changes read back clean.
+        """
+        return self._write(
+            lambda w: w.save_config(force=force, timeouts=timeouts), backend
+        )
 
     def set_hostname(
         self, name: str, *, force: bool = False, backend: Backend | None = None

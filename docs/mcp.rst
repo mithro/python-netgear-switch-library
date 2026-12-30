@@ -125,11 +125,14 @@ exist otherwise — a model cannot call a tool that was never advertised.
 
 ``set_port_enabled``, ``set_poe``, ``cycle_poe``, ``clear_poe_fault``,
 ``set_pvid``, ``set_vlan_membership``, ``create_vlan``, ``delete_vlan``,
-``set_mgmt_ip``, ``upload_certificate``, ``upload_certificate_scp``.
+``set_mgmt_ip``, ``save_config``, ``upload_certificate``,
+``upload_certificate_scp``.
 
 Even with writes enabled, each disruptive operation requires the caller to pass
 ``force=true`` — the same rail the library and the CLI enforce — and
-``protected_ports`` from the inventory still applies.
+``protected_ports`` from the inventory still applies. ``save_config`` is the
+exception: it changes no setting, so it does not ask for ``force``. It answers
+``ok: false`` without an ``error`` when nothing showed that the save ran.
 
 .. warning::
 
