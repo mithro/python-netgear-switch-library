@@ -29,7 +29,6 @@ and the shared ``ShellDriver`` it builds on is unit-tested with a fake channel.
 
 from __future__ import annotations
 
-import contextlib
 import socket
 import threading
 from typing import TYPE_CHECKING, Any
@@ -49,6 +48,7 @@ _DEFAULT_TIMEOUT = 20.0
 class SshCliTransport(ShellTransport):
     """An SSH interactive-shell CLI session over paramiko."""
 
+    _connection_text = "SSH connection"
     _connect_text = "SSH connect/auth failed"
 
     def __init__(
@@ -142,10 +142,10 @@ class SshCliTransport(ShellTransport):
 
     def _close_connection(self) -> None:
         if self._channel is not None:
-            with contextlib.suppress(Exception):  # teardown must not raise
-                self._channel.close()
+            self._close_quietly(f"{self._host} ({self._spec.model_key})", self._channel)
             self._channel = None
         if self._transport is not None:
-            with contextlib.suppress(Exception):  # teardown must not raise
-                self._transport.close()
+            self._close_quietly(
+                f"{self._host} ({self._spec.model_key})", self._transport
+            )
             self._transport = None
