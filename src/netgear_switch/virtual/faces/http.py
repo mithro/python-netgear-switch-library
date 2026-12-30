@@ -36,7 +36,9 @@ from .. import (
     web_gs110emx,
     web_gs728tpp,
     web_gsm7228ps,
+    web_gsm7228ps_vlan,
     web_gsm7252ps,
+    web_gsm7252ps_vlan,
     web_m4300,
 )
 
@@ -77,6 +79,7 @@ _XUI_WRITE_PATH_FIELDS = (
     "mgmt_ip_path",
     # The syslog page posts collector row add/delete to its own /a1.
     "syslog_path",
+    "vlan_rows_path",
 )
 
 
@@ -196,7 +199,10 @@ class VirtualHttpFace:
                 return self.rfile.read(length) if length else b""
 
             def _body(self, raw: bytes) -> dict[str, str]:
-                return {k: v[0] for k, v in parse_qs(raw.decode("latin-1")).items()}
+                # Blank fields are kept: a server receives them, and a page can
+                # tell "sent blank" from "not sent".
+                fields = parse_qs(raw.decode("latin-1"), keep_blank_values=True)
+                return {k: v[0] for k, v in fields.items()}
 
             def _send(
                 self, text: str, status: int = 200, *, cookie: bool = False
@@ -512,6 +518,8 @@ class VirtualHttpFace:
         rendered onto the page as ``err_flag=1`` on a **200**, which is how these
         pages report a rejection -- never an HTTP error status.
         """
+        if self.spec.html_dialect is HtmlDialect.GS110EMX:
+            return None  # not an XUI web UI: ``_render_token_page`` serves it
         writes = _xui_write_paths(self.spec)
         page_path = writes.get(path, path)
         if page_path == self.spec.syslog_path:
@@ -522,6 +530,10 @@ class VirtualHttpFace:
                 return None
             err = web_fastpath_xui.apply_syslog_rows(self.state, form)
             return web_fastpath_xui.render_syslog(self.state, page_path, err_msg=err)
+        if page_path == self.spec.vlan_rows_path:
+            if self.spec.html_dialect is HtmlDialect.S3300:
+                return web_gsm7228ps_vlan.respond(self.state, page_path, form)
+            return web_gsm7252ps_vlan.respond(self.state, page_path, form)
         if page_path not in (
             self.spec.port_config_path,
             self.spec.poe_config_path,
@@ -664,6 +676,8 @@ class VirtualHttpFace:
             return web_gsm7228ps.render_mac_table(self.state)
         if path == self.spec.poe_status_path:
             return web_gsm7228ps.render_poe(self.state)
+        if path == self.spec.poe_budget_path and self.state.poe_budget_page:
+            return web_gsm7228ps.render_poe_budget(self.state.poe_budget_page)
         if path == self.spec.lldp_path:
             return web_gsm7228ps.render_lldp(self.state)
         if path == self.spec.sysinfo_path:
@@ -697,6 +711,8 @@ class VirtualHttpFace:
             return web_gsm7252ps.render_mac_table(self.state)
         if path == self.spec.poe_status_path:
             return web_gsm7252ps.render_poe(self.state)
+        if path == self.spec.poe_budget_path and self.state.poe_budget_page:
+            return web_gsm7252ps.render_poe_budget(self.state.poe_budget_page)
         if path == self.spec.lldp_path:
             return web_gsm7252ps.render_lldp(self.state)
         if path == self.spec.sysinfo_path:
@@ -740,7 +756,7 @@ class VirtualHttpFace:
                 return web_gs110emx.apply_pvid(self.state, self._token, form)
             return web_gs110emx.render_pvid(self.state, self._token)
         if path == self.spec.vlan_config_path:
-            return web_gs110emx.render_cf8021q(self.state, self._token)
+            return web_gs110emx.handle_cf8021q(self.state, self._token, form)
         if path == self.spec.vlan_membership_path:
             # Select, apply and refusal all share this URL; which one a request
             # is depends on its fields -- see ``handle_vlan_membership``.

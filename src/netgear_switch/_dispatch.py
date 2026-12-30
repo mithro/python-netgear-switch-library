@@ -217,6 +217,23 @@ def require_verified_pvid_write(model: SwitchModel, backend: Backend) -> None:
         raise UnsupportedCapabilityError(reason)
 
 
+def require_verified_vlan_write(model: SwitchModel, backend: Backend, op: str) -> None:
+    """Raise if ``op`` over ``backend`` is written but never run on hardware.
+
+    Only HTTP ``create_vlan``/``delete_vlan`` have such a gate; see
+    ``http_write.unverified_vlan_write``. Both facades call this before any
+    request, so a delete does not even read the VLAN's members first.
+    """
+    if backend is not Backend.HTTP:
+        return
+    from .http_write import unverified_vlan_write
+    from .protocols.http.endpoints import http_spec
+
+    reason = unverified_vlan_write(http_spec(model), model.key, op)
+    if reason is not None:
+        raise UnsupportedCapabilityError(reason)
+
+
 def require_cli_backend(model: SwitchModel) -> None:
     """Raise unless the model exposes a CLI (SSH/telnet/console) backend."""
     from .protocols.cli.commands import CLI_BACKENDS

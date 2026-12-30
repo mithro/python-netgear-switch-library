@@ -14,8 +14,10 @@ scrapes an ``<input name="hash">`` CSRF token those pages do not carry, and the
 mock hid it by emitting one anyway. 27 green capability tests coexisted with a
 write that had never worked on real hardware.
 
-This module closes that gap. Every write that the table calls supported is run on
-every seeded model and backend, sync and async, and has to change the switch's state.
+This module closes that gap. Every write that the table calls supported, or built but
+not run on a switch yet, is run on every seeded model and backend, sync and async, and
+has to change the switch's state. So is every read of the PoE power budget: it has to
+give what the switch's state holds.
 The VLAN lifecycle is also checked through the library's own reads.
 """
 
@@ -34,10 +36,12 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from netgear_switch.aio_api import AsyncSwitch
 from netgear_switch.capabilities import (
     WRITE_OPERATIONS,
+    Support,
     backends_for,
     operation,
     support,
 )
+from netgear_switch.http_write import AsyncHttpWriter, HttpWriter
 from netgear_switch.models import PortSpeed, VlanMode
 from netgear_switch.protocols.cli.commands import CLI_BACKENDS
 from netgear_switch.protocols.http.endpoints import http_spec
@@ -238,7 +242,7 @@ def _create(s: VirtualSwitchState) -> _Outcome:
 
 
 def _delete(s: VirtualSwitchState) -> _Outcome:
-    vlan = max(s.vlans)
+    vlan = max(v for v in s.vlans if v != 4089)  # the S3300's own, not to delete
     return _Outcome((vlan,), lambda: vlan not in s.vlans)
 
 
@@ -357,12 +361,12 @@ def _one_backend(
         for key in SEEDED_MODELS
         for backend in backends_for(get_model(key))
         for op in WRITE_OPERATIONS
-        if support(get_model(key), backend, op).supported
+        if support(get_model(key), backend, op).support is not Support.UNSUPPORTED
         # The CLI transports are synchronous; see ``AsyncSwitch``.
         for use_async in ((False,) if backend in CLI_BACKENDS else (False, True))
     ],
 )
-def test_every_write_the_table_claims_changes_the_switch(
+def test_every_write_that_is_built_changes_the_switch(
     key: str, backend: Backend, op: str, use_async: bool
 ) -> None:
     model = get_model(key)
@@ -371,11 +375,16 @@ def test_every_write_the_table_claims_changes_the_switch(
     kwargs = dict(outcome.kwargs)
     if op != "upload_certificate_scp":
         kwargs["force"] = True
-    if op not in _ONE_BACKEND:
+    gated = support(model, backend, operation(op)).support is Support.UNVERIFIED
+    if op not in _ONE_BACKEND and not gated:
         kwargs["backend"] = backend
     assert not outcome.done(), "the switch is already as the write would make it"
     with mock:
         switch, client = _one_backend(mock, model, backend, use_async)
+        if gated:
+            # The facades refuse it until it has run on a switch; the writer does not.
+            assert backend is Backend.HTTP
+            switch = (AsyncHttpWriter if use_async else HttpWriter)(client, model)
         if use_async:
 
             async def run() -> None:
@@ -397,3 +406,63 @@ def test_every_write_the_table_claims_changes_the_switch(
 
 def test_every_write_operation_has_an_outcome() -> None:
     assert set(_OUTCOMES) == {op.name for op in WRITE_OPERATIONS}
+
+
+#: ``{model: {backend: (nominal, consumed) in mW}}``, as the seeds' captures say it.
+_BUDGETS: dict[str, dict[Backend, tuple[int | None, int]]] = {
+    "gsm7252ps": {
+        Backend.SNMP: (384_000, 37_600),
+        Backend.HTTP: (384_000, 37_700),
+        Backend.SSH: (384_000, 37_700),
+        Backend.TELNET: (384_000, 37_700),
+    },
+    "gsm7228ps": {
+        Backend.SNMP: (None, 128_300),
+        Backend.HTTP: (390_000, 126_200),
+        Backend.TELNET: (390_000, 128_200),
+    },
+    "m4300-16x": {Backend.SNMP: (199_000, 14_000)},
+    "gs728tpp": {Backend.SNMP: (384_000, 10_000)},
+}
+
+
+def test_every_budget_that_the_table_claims_is_listed() -> None:
+    claimed = {
+        (key, backend)
+        for key in SEEDED_MODELS
+        for backend in backends_for(get_model(key))
+        if support(get_model(key), backend, operation("get_poe_budget")).supported
+    }
+    assert claimed == {(key, b) for key, by in _BUDGETS.items() for b in by}
+
+
+@pytest.mark.parametrize(
+    ("key", "backend", "use_async"),
+    [
+        pytest.param(key, b, use_async, id=f"{key}-{b.name}{'-async' * use_async}")
+        for key, by in _BUDGETS.items()
+        for b in by
+        for use_async in ((False,) if b in CLI_BACKENDS else (False, True))
+    ],
+)
+def test_every_budget_the_table_claims_is_read(
+    key: str, backend: Backend, use_async: bool
+) -> None:
+    model = get_model(key)
+    with VirtualSwitch(model=key, ssh=False) as mock:
+        switch, client = _one_backend(mock, model, backend, use_async)
+        if use_async:
+
+            async def run() -> Any:
+                try:
+                    return await switch.get_poe_budget(backend=backend)
+                finally:
+                    if backend is Backend.HTTP:
+                        await client.aclose()
+
+            [budget] = asyncio.run(run())
+        else:
+            [budget] = switch.get_poe_budget(backend=backend)
+            if backend is Backend.HTTP:
+                client.close()
+    assert (budget.nominal_mw, budget.consumed_mw) == _BUDGETS[key][backend]

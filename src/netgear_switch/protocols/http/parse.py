@@ -38,6 +38,7 @@ from html import unescape
 from types import MappingProxyType
 from typing import TYPE_CHECKING, TypeVar
 
+from ..._poe_budget import budget_from_words
 from ...errors import HttpUnexpectedPageError
 from ...models import (
     IpMode,
@@ -65,10 +66,19 @@ from ...models import (
     privileged_access,
     syslog_severity,
 )
-from .types import FastpathMembership, HttpSysInfo, XuiFormPage, XuiListPage, XuiRow
+from .types import (
+    FastpathMembership,
+    Gs110emxVlanPage,
+    HttpSysInfo,
+    XuiFormPage,
+    XuiListPage,
+    XuiRow,
+)
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Mapping, Sequence
+
+    from ...models import PoEBudget
 
 _T = TypeVar("_T")
 
@@ -448,6 +458,26 @@ def parse_gs110emx_vlan_ids(html: str) -> list[int]:
     read raises: a VLAN left out would be reported as one the switch lacks.
     GROUNDED in ``gs110emx_cf8021q.html`` (a real capture)."""
     return sorted(_emx_vlan_rows(html))
+
+
+def parse_gs110emx_vlan_page(html: str) -> Gs110emxVlanPage:
+    """All of the GS110EMX's ``Cf8021q.html`` that a VLAN write depends on.
+
+    GROUNDED in ``gs110emx_cf8021q.html`` (a real capture).
+    """
+    actions = re.findall(r'<form method="post" action="([^"]*)">', html)
+    states = _EMX_VLAN_STATUS.findall(html)
+    if len(actions) != 1 or len(states) != 1:
+        raise HttpUnexpectedPageError(
+            "Cf8021q.html: expected one form and one 802.1Q VLAN status, found "
+            f"{len(actions)} and {len(states)}"
+        )
+    vlans = _emx_vlan_rows(html)
+    fields = set()
+    for tag in re.findall(r"<(?:input|select|textarea|button)\b[^>]*>", html, re.I):
+        name = re.search(r"\sname\s*=\s*[\"']?([^\"'\s>]+)", tag, re.I)
+        fields.add(name.group(1) if name else "")
+    return Gs110emxVlanPage(actions[0], states[0], vlans, frozenset(fields))
 
 
 # GS105PE port rows: real firmware writes `<tr class="portID">` on status.cgi /
@@ -1536,6 +1566,85 @@ def parse_xe_poe(
             "poeInterfaceConfiguration.html: no PoE port row could be parsed"
         )
     return out
+
+
+_POE_BUDGET_PAGE = "poeConfiguration.html"
+_XE_FORM_FIELD_RE = re.compile(
+    r"<TD class=\w+ id=(\d+_\d+_\d+)>([^<]+)</TD>\s*"
+    r'<TD class=\w+ id=\1><INPUT [^>]*VALUE="([^"]*)"'
+)
+_XE_ARGHELP_RE = re.compile(r'xeData\.arghelp_(\d+_\d+_\d+) = "([^"]*)"')
+
+
+def _poe_budgets(
+    html: str, units: Sequence[tuple[str, Mapping[str, str]]]
+) -> list[PoEBudget]:
+    """The budgets of ``units``, if they are all the units the page can show.
+
+    Its unit selector shows one unit of a stack at a time, so a list that names more
+    than the page holds raises.
+    """
+    listed = re.search(r"allWebEnums\.e_v_1_1_1_values = \[([^\]]*)\]", html)
+    names = re.findall(r'"([^"]*)"', listed.group(1)) if listed else []
+    shown = [unit for unit, _ in units]
+    if not shown or sorted(shown) != sorted(names):
+        raise HttpUnexpectedPageError(
+            f"{_POE_BUDGET_PAGE}: shows units {shown}, but its selector lists {names}"
+        )
+    return [
+        budget_from_words(
+            unit,
+            fields,
+            status="Power Status",
+            consumed="Consumed Power",
+            threshold="System Usage Threshold",
+            where=_POE_BUDGET_PAGE,
+            error=HttpUnexpectedPageError,
+        )
+        for unit, fields in units
+    ]
+
+
+def parse_xe_poe_budget(html: str) -> list[PoEBudget]:
+    """The gsm7252ps's ``poeConfiguration.html``, a form with one field a line.
+
+    The unit of a power is not beside its value but in the page's own script, for the
+    same field: ``xeData.arghelp_2_4_3 = "Watt"``, and ``"mW"`` for the consumption.
+    """
+    helps = dict(_XE_ARGHELP_RE.findall(html))
+    fields: dict[str, str] = {}
+    for coord, label, value in _XE_FORM_FIELD_RE.findall(html):
+        name = label.strip().rstrip(":")
+        if name in fields:
+            raise HttpUnexpectedPageError(f"{_POE_BUDGET_PAGE}: {name!r} twice")
+        text = unescape(value).strip()
+        # The threshold's help is its range, "(1% to 99%)", not a unit.
+        unit = "" if "%" in helps.get(coord, "") else helps.get(coord, "")
+        fields[name] = f"{text} {unit}".strip()
+    unit_no = fields.pop("Unit", None)
+    return _poe_budgets(html, [] if unit_no is None else [(unit_no, fields)])
+
+
+def parse_s3300_poe_budget(html: str) -> list[PoEBudget]:
+    """The S3300's ``poeConfiguration.html``, a grid with one row per unit.
+
+    A power's unit is the second line of its column heading.
+    """
+    headings: dict[str, tuple[str, str]] = {}
+    for coord, text in _XE_HEADER_RE.findall(html):
+        name, _, unit = text.partition("<br>")
+        headings[coord] = (name.strip(), "" if "%" in unit else unit.strip())
+    units: list[tuple[str, dict[str, str]]] = []
+    for row in parse_xe_rows(html):
+        fields = {
+            name: f"{row[coord]} {unit}".strip()
+            for coord, (name, unit) in headings.items()
+            if coord in row
+        }
+        unit_no = fields.pop("Unit", None)
+        if unit_no is not None:
+            units.append((unit_no, fields))
+    return _poe_budgets(html, units)
 
 
 # lldpRemoteInventory.html column map, from the capture's own header row:
@@ -2783,8 +2892,14 @@ def parse_xui_list_page(html: str, *, page: str = "XUI list page") -> XuiListPag
         )
     form_fields, _cbs = _xui_inputs(_XUI_ROW_RE.sub("", block))
     nav: dict[str, str] = {}
+    nav_disabled: list[str] = []
     for m in _XUI_NAV_ROW_RE.finditer(block):
         row_fields, _ = _xui_inputs(m.group(1))
+        for tag in _INPUT_RE.finditer(m.group(1)):
+            attrs = _tag_attrs(tag.group(1))
+            name = attrs.get("name", "")
+            if "disabled" in attrs and _XUI_PAGE_FIELD_RE.match(name):
+                nav_disabled.append(name)
         nav.update(
             {
                 n: unescape(v)
@@ -2801,6 +2916,7 @@ def parse_xui_list_page(html: str, *, page: str = "XUI list page") -> XuiListPag
             n: unescape(v) for n, v in form_fields.items() if _XUI_TOKEN_RE.match(n)
         },
         nav=nav,
+        nav_disabled=tuple(nav_disabled),
         # The blank ADD row. It carries no <unit>.<row>.<count>. prefix, so it
         # lands in form_fields rather than in rows -- which is where it went
         # unnoticed: it is named ``v_g_2_1_1``, not ``g_2_1_1``, and a search

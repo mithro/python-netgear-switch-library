@@ -124,6 +124,8 @@ class CliModelSpec:
     mac_table_cmd: str = "show mac-addr-table"
     lldp_cmd: str = "show lldp remote-device all"
     poe_cmd: str = "show poe port info all"
+    # The PoE power budget. None where its output is not captured.
+    poe_budget_cmd: str | None = None
     environment_cmd: str = "show environment"
     network_cmd: str = "show network"
     interface_stats_cmd: str = "show interface ethernet {iface}"
@@ -463,6 +465,8 @@ _M4300_OVERRIDES: _CliCmdOverrides = {
 _GSM7252PS = CliModelSpec(
     model_key="gsm7252ps",
     captured=True,
+    # tests/fixtures/cli/gsm7252ps_show_poe.txt, 10.1.5.23, 2026-12-30.
+    poe_budget_cmd="show poe",
     reads_verified=True,
     switchport_general_cmd=None,
 )
@@ -522,6 +526,8 @@ _M4300_16X = CliModelSpec(
 _GSM7228PS = CliModelSpec(
     model_key="gsm7228ps",
     captured=True,
+    # tests/fixtures/cli/gsm7228ps_show_poe.txt, 10.1.5.11, 2026-12-30.
+    poe_budget_cmd="show poe",
     reads_verified=True,
     telnet_port=60000,
     vlan_brief_cmd="show vlan",

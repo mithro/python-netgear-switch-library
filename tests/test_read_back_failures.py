@@ -101,7 +101,8 @@ _TIMED = {"cycle_poe", "clear_poe_fault"}
 
 
 def _a_vlan(state: VirtualSwitchState) -> int:
-    return max(state.vlans)
+    """The last VLAN that a person made: the S3300 has one of its own, 4089."""
+    return max(vlan for vlan in state.vlans if vlan != 4089)
 
 
 def _powered(state: VirtualSwitchState) -> int:
@@ -156,6 +157,9 @@ _CALLS: dict[
 #: Public, but not a write that this file can follow; each is tested elsewhere.
 _NOT_DRIVEN = {"reboot"}
 
+#: A write that the facades still refuse, for want of a live run, is driven too.
+_BUILT = {Support.SUPPORTED, Support.UNVERIFIED}
+
 _CASES = [
     (family, model, op.name)
     for family, backends in _BACKENDS.items()
@@ -163,9 +167,7 @@ _CASES = [
     for op in WRITE_OPERATIONS
     if op.name in _CALLS
     and any(
-        b in get_model(model).backends
-        # What has yet to run on a switch is refused by the facades, not the writers.
-        and support(model, b, op).support is not Support.UNSUPPORTED
+        b in get_model(model).backends and support(model, b, op).support in _BUILT
         for b in backends
     )
     and not (family == "cli" and op.name == "upload_certificate")
@@ -454,6 +456,13 @@ def test_a_repeated_snmp_write_does_no_harm(key: str, op: str, use_async: bool) 
     marked as one that is never repeated."""
     for number in range(1, _drive("snmp", key, op, use_async).writes + 1):
         _drive("snmp", key, op, use_async, repeated=number)
+
+
+def test_the_web_writes_of_vlan_rows_are_driven() -> None:
+    """Whether the facades refuse them for now or not."""
+    for model in ("gsm7252ps", "gsm7228ps", "gs110emx"):
+        for op in ("create_vlan", "delete_vlan"):
+            assert ("http", model, op) in _CASES
 
 
 def test_every_public_method_of_every_writer_is_driven() -> None:

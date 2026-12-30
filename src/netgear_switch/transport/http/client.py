@@ -56,6 +56,22 @@ def _no_cookies() -> CookieJar:
     return CookieJar(DefaultCookiePolicy(allowed_domains=[]))
 
 
+# How long the VLAN Configuration page (``vlan_rows_path``) may stay silent.
+# On gsm7252ps 10.1.5.23 (102 VLANs) one delete took 17.3 s for its three
+# requests, so at least one took 5.8 s or more. They were not timed one by one, so
+# one may have come close to 15 s, and a switch with more VLANs has a longer page.
+# Giving up early is costly here: after a write, nobody knows if it was applied.
+_VLAN_ROWS_TIMEOUT = httpx.Timeout(_TIMEOUT, read=60.0)
+
+
+def _timeout_for(spec: HttpModelSpec, path: str) -> httpx.Timeout:
+    """The timeout for one GET or form POST (pure; shared sync+async)."""
+    rows = spec.vlan_rows_path
+    if rows is not None and path in (rows, f"{rows}/a1"):
+        return _VLAN_ROWS_TIMEOUT
+    return httpx.Timeout(_TIMEOUT)
+
+
 # M4300 Cheetah login form CSRF field: ``<input ... name="CSRFToken"
 # value="...">`` (attribute case/quoting varies by firmware). Match the token
 # regardless of whether ``value`` precedes or follows ``name``.
@@ -631,6 +647,12 @@ class WebSession:
 class HttpClient(WebSession):
     """Synchronous httpx web-UI session (implements ``HttpSession``).
 
+    The first request logs in. One that finds the session lost raises, and the next
+    logs in again (a GS728TPP read does so by itself). On gsm7228ps (measured on
+    10.1.5.11, firmware 6.6.4.26) EVERY web login makes the switch save its running
+    configuration, so even a read makes all unsaved changes permanent. SNMP reads and
+    telnet logins do not. SNMP writes and other models have not been checked.
+
     Safe to share between threads: they use one session on the switch. The lock
     is held while logging in or out, never while an ordinary request waits.
     """
@@ -784,6 +806,7 @@ class HttpClient(WebSession):
                 self._read_url(login, path),
                 params=_token_params(self._spec, login.token),
                 cookies=login.cookies_now(),
+                timeout=_timeout_for(self._spec, path),
             )
         )
         try:
@@ -835,6 +858,7 @@ class HttpClient(WebSession):
                 path,
                 data={**data, **_token_form_field(self._spec, login.token)},
                 cookies=login.cookies_now(),
+                timeout=_timeout_for(self._spec, path),
             ),
         )
 
@@ -922,6 +946,8 @@ class HttpClient(WebSession):
 
 class AsyncHttpClient(WebSession):
     """Asynchronous httpx web-UI session (implements ``AsyncHttpSession``).
+
+    See ``HttpClient`` for what a login does on gsm7228ps.
 
     Safe to share between tasks: they use one session on the switch. The lock is
     held while logging in or out, never while an ordinary request waits.
@@ -1070,6 +1096,7 @@ class AsyncHttpClient(WebSession):
                 self._read_url(login, path),
                 params=_token_params(self._spec, login.token),
                 cookies=login.cookies_now(),
+                timeout=_timeout_for(self._spec, path),
             )
         )
         try:
@@ -1121,6 +1148,7 @@ class AsyncHttpClient(WebSession):
                 path,
                 data={**data, **_token_form_field(self._spec, login.token)},
                 cookies=login.cookies_now(),
+                timeout=_timeout_for(self._spec, path),
             ),
         )
 

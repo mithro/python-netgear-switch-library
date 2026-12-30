@@ -21,16 +21,20 @@ import httpx
 import pytest
 
 from netgear_switch import _poe_cycle
+from netgear_switch.cli_read import CliReader
 from netgear_switch.errors import HttpError, WriteVerificationError
+from netgear_switch.http_read import AsyncHttpReader, HttpReader
 from netgear_switch.http_write import AsyncHttpWriter, HttpWriter
 from netgear_switch.models import PoEDetect
 from netgear_switch.nsdp_write import AsyncNsdpWriter, NsdpWriter
 from netgear_switch.protocols.http.endpoints import http_spec
 from netgear_switch.protocols.snmp.client import SnmpError
 from netgear_switch.registry import get_model
+from netgear_switch.snmp_read import AsyncSnmpReader, SnmpReader
 from netgear_switch.snmp_write import AsyncSnmpWriter, PoeCycleTimeouts, SnmpWriter
 from netgear_switch.transport.aio.nsdp_udp import AsyncUdpNsdpClient
 from netgear_switch.transport.aio.snmp_pysnmp import PysnmpClient
+from netgear_switch.transport.cli.session import CliTimeoutError
 from netgear_switch.transport.http.client import AsyncHttpClient, HttpClient
 from netgear_switch.transport.sync import snmp_netsnmp_cli
 from netgear_switch.transport.sync.nsdp_udp import UdpNsdpClient
@@ -313,6 +317,56 @@ def test_a_client_closed_during_a_power_cycle_warns(use_async: bool) -> None:
         assert not switch.state.poe[1].admin
     assert "PoE on port 1 MAY NOT BE ON, as it was before" in str(caught.value)
     assert "has been closed; nothing was sent" in str(caught.value)
+
+
+# --- a read is not a write --------------------------------------------------
+
+
+@_both
+def test_a_lost_poe_budget_over_the_web_is_a_transport_error(use_async: bool) -> None:
+    model = get_model("gsm7252ps")
+    spec = http_spec(model)
+    assert spec.poe_budget_path is not None
+
+    def lose(request: httpx.Request) -> None:
+        if request.url.path == spec.poe_budget_path:
+            raise httpx.ReadTimeout("", request=request)
+
+    with VirtualSwitch(model="gsm7252ps", ssh=False) as switch:
+        client, _ = _web_writer(switch, use_async, lose)
+        reader = (AsyncHttpReader if use_async else HttpReader)(client, model)
+        with pytest.raises(
+            HttpError, match=r"transport error: ReadTimeout\("
+        ) as caught:
+            _run(reader.get_poe_budget)
+        _run(client.aclose if use_async else client.close)
+    assert "was sent" not in str(caught.value)
+    assert not caught.value.outcome_unknown
+
+
+@_both
+def test_a_lost_poe_budget_over_snmp_is_a_transport_error(use_async: bool) -> None:
+    with (
+        VirtualSwitch(model="gsm7252ps", community="public", ssh=False) as switch,
+        _Relay(switch.port, lambda _data: True, lose=99) as relay,
+    ):
+        client = _snmp_writer(relay.port, "gsm7252ps", use_async).client
+        reader = (AsyncSnmpReader if use_async else SnmpReader)(
+            client, get_model("gsm7252ps")
+        )
+        with pytest.raises(SnmpError, match=r"(?i)timeout|no .*response") as caught:
+            _run(reader.get_poe_budget)
+    assert not caught.value.outcome_unknown
+
+
+def test_a_lost_poe_budget_over_the_cli_is_a_transport_error() -> None:
+    class Session:
+        def run(self, command: str) -> str:
+            raise CliTimeoutError(f"no complete answer to {command!r}")
+
+    reader = CliReader(Session(), get_model("gsm7252ps"))  # type: ignore[arg-type]
+    with pytest.raises(CliTimeoutError, match="no complete answer to 'show poe'"):
+        reader.get_poe_budget()
 
 
 # --- a real interruption ----------------------------------------------------

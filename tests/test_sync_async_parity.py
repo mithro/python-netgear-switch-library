@@ -112,13 +112,16 @@ def test_both_have_the_same_public_methods(
         ), name
 
 
-@pytest.mark.parametrize("key", sorted(MODELS))
-@pytest.mark.parametrize(("backend", "sync", "aio"), _PAIRS)
-def test_what_one_offers_the_other_offers_too(
-    backend: Backend, sync: type, aio: type, key: str
-) -> None:
-    if backend not in get_model(key).backends:
-        pytest.skip(f"{key} has no {backend.name}")
+@pytest.mark.parametrize(
+    ("sync", "aio", "key"),
+    [
+        pytest.param(sync, aio, key, id=f"{key}-{sync.__name__}")
+        for backend, sync, aio in _PAIRS
+        for key in sorted(MODELS)
+        if backend in get_model(key).backends
+    ],
+)
+def test_what_one_offers_the_other_offers_too(sync: type, aio: type, key: str) -> None:
     differ = {
         name: (one, other)
         for name in _public(sync)

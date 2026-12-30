@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING
 from ..registry import get_model
 
 if TYPE_CHECKING:
-    from .state import PoeSim, VirtualSwitchState
+    from .state import PoeBudgetPageSim, PoeSim, VirtualSwitchState
 
 
 def _phys_ports(state: VirtualSwitchState) -> list[int]:
@@ -392,6 +392,13 @@ def render_poe(state: VirtualSwitchState) -> str:
             ]
         )
     return _table(headers, widths, rows)
+
+
+def render_poe_budget(page: PoeBudgetPageSim) -> str:
+    """``show poe`` of a gsm7252ps and an S3300, which differ only in the values."""
+    lines = ["Unit".ljust(45, ".") + " 1", ""]
+    lines += [f"{label.ljust(47, '.')} {value}" for label, value in page.cli]
+    return "\n".join(lines)
 
 
 # --- show environment -------------------------------------------------------

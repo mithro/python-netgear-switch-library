@@ -105,11 +105,20 @@ restating them. A refusal falls into one of three kinds:
     without complaint. So VLAN creation on that model is an HTTP operation, and
     the refusal names the backend that does work.
 
-**Not implemented: a capture is missing.**
-    The web UI offers it, but nothing captured from the switch settles what the
-    request has to be, and this library does not guess one. HTTP ``set_pvid`` on the
-    M4300-16X is refused for this reason, and the refusal names the page and the
-    scripts that are needed.
+**Nobody has captured the request yet.**
+    Creating and deleting a VLAN over HTTP on both M4300s is a
+    gap in this library, not a limit of the switch: the web UI has a VLAN
+    Configuration page with Add and Delete buttons. The captures do not settle
+    what those buttons send, and a guessed request to a live VLAN table is not
+    worth the risk. The refusal names the pages still needed. Use SNMP or the
+    CLI on these models.
+
+    HTTP ``set_pvid`` on the M4300-16X is refused for the same reason, and the
+    refusal names the page and the scripts that are needed.
+
+Any other "not implemented yet" does not belong on this list. A backend that
+could serve an operation but does not is a bug in this library, and is fixed
+rather than documented.
 
 Verification status
 -------------------
@@ -132,6 +141,13 @@ These flags gate dispatch, and each appears in these tables as ``?``:
     by reading back, so a model whose CLI reads are not trusted cannot honestly
     verify a CLI write either.
 
-No registered model has a whole backend gated off. The mechanism is documented
-because it is what keeps an unverified backend from quietly becoming a source of
-truth.
+``HttpModelSpec.vlan_rows_verified``
+    Set once a VLAN create and delete through the model's VLAN Configuration page
+    have been run on a real switch. The GSM7252PS was run on 2026-12-30; see
+    :doc:`gsm7252ps`. The GS110EMX and the GSM7228PS have the writes, but **no live
+    write has been run**, only the emulator's, so the facades refuse them over HTTP.
+    Use NSDP on the GS110EMX; for the GSM7228PS see :doc:`gsm7228ps`.
+
+Those four operations, and ``set_pvid`` on the three models above, are the only ones
+these flags hold back at present. The gate is what keeps an unverified backend from
+quietly becoming a source of truth.

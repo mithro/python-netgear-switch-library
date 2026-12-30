@@ -3,7 +3,7 @@
 The S3300 Smart-Managed-Pro web UI shares the sibling gsm7252ps Cheetah XE
 cell grid for ports/stats/VLANs/PoE/LLDP, so those pages are rendered by
 the exact gsm7252ps renderers (see ``web_gsm7252ps``) -- the reader keys off
-the ifindex/port columns, which are identical. Only four pages differ and are
+the ifindex/port columns, which are identical. Only these pages differ and are
 rendered here, matching the real captures in
 ``tests/fixtures/http/gsm7228ps_*.html`` and the S3300-specific parsers:
 
@@ -18,6 +18,7 @@ rendered here, matching the real captures in
 - ``sysInfo.html`` -- exposes only the ``Base MAC Address`` (no IPv4 mgmt
   address on the statically-reachable page), which is all
   ``parse_s3300_mgmt`` reads.
+- ``poeConfiguration.html`` -- a grid, where the gsm7252ps has a form.
 
 Sensors are NOT served as a live table: the S3300 sysInfo has no fan/temp
 readings, so ``get_sensors`` over HTTP is unsupported (SNMP only) -- see
@@ -32,7 +33,7 @@ from . import web_fastpath_xui as xui
 from . import web_gsm7252ps as _xe
 
 if TYPE_CHECKING:
-    from .state import VirtualSwitchState
+    from .state import PoeBudgetPageSim, VirtualSwitchState
 
 # The gsm7252ps XE renderers whose page shape the S3300 shares byte-for-byte
 # (the reader keys off the ifindex/port-number columns, not the port ifName).
@@ -241,3 +242,29 @@ def render_sysinfo(state: VirtualSwitchState) -> str:
         '<td class="defaultFont"> 0 to 90 degrees (Celsius)</td></tr>\n'
         "</table></form></body></html>\n"
     )
+
+
+# The column headings of poeConfiguration.html on 10.1.5.11, 2026-12-30.
+_POE_BUDGET_HEADINGS = {
+    "1_2_21": "Unit",
+    "1_2_5": "Firmware Version",
+    "1_2_6": "Power Status",
+    "1_2_7": "Total Power (Main AC)<br>Watts",
+    "1_2_10": "Power Source",
+    "1_2_12": "Threshold Power<br>Watts",
+    "1_2_13": "Consumed Power<br>Watts",
+    "1_2_14": "System Usage Threshold<br>(1% to 99%)",
+    "1_2_15": "Power Management Mode",
+    "1_2_17": "Traps",
+}
+
+
+def render_poe_budget(page: PoeBudgetPageSim) -> str:
+    """``/poeConfiguration.html``: a grid, unlike the gsm7252ps's form."""
+    cells = "".join(
+        _xe._cell("1.0.1", xid, value.replace("/", "&#x2F;"))
+        for xid, value in page.web.items()
+    )
+    units = f'allWebEnums.e_v_1_1_1_values = [ "{page.web["1_2_21"]}" ];\n'
+    body = f"<TR>{_xe._header(_POE_BUDGET_HEADINGS)}</TR>\n<TR>{cells}</TR>\n"
+    return _xe._page(body) + f"<script>\n{units}</script>\n"

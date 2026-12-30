@@ -33,7 +33,7 @@ from . import web_fastpath_xui as xui
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
 
-    from .state import SensorSim, VirtualSwitchState
+    from .state import PoeBudgetPageSim, SensorSim, VirtualSwitchState
 
 
 def _iface(port: int) -> str:
@@ -353,6 +353,52 @@ def poe_headings_one_line(unit: str) -> dict[str, str]:
         "1_2_15": f"Output Power ({unit})",
         "1_2_17": "Status",
     }
+
+
+# poeConfiguration.html on 10.1.5.23, 2026-12-30: the label of each field, and the
+# help its script shows beside a field, which is where the units are.
+_POE_BUDGET_LABELS = {
+    "1_1_1": "Unit:",
+    "2_2_1": "Firmware Version",
+    "2_3_2": "Power Status",
+    "2_4_3": "Total Power (Main AC)",
+    "2_12_3": "Total Power (RPS)",
+    "2_11_2": "Power Source",
+    "2_5_3": "Threshold Power",
+    "2_6_4": "Consumed Power",
+    "2_7_1": "System Usage Threshold",
+    "2_8_1": "Power Management Mode",
+    "2_10_1": "Traps",
+}
+_POE_BUDGET_HELP = {
+    "2_4_3": "Watt",
+    "2_12_3": "Watt",
+    "2_13_3": "mW",
+    "2_5_3": "mW",
+    "2_6_4": "mW",
+    "2_7_1": "(1% to 99%)",
+    "3_13_3": "Watt",
+    "3_12_3": "Watt",
+    "3_4_3": "mW",
+    "3_5_3": "mW",
+    "3_6_4": "mW",
+    "3_7_1": "(1% to 99%)",
+}
+
+
+def render_poe_budget(page: PoeBudgetPageSim) -> str:
+    """``/poeConfiguration.html``: a form with a label and a value cell a field."""
+    cells = "".join(
+        f"<TR>\n<TD class=textboxAslabelleft id={xid}>{label}</TD>\n"
+        f"<TD class=textboxAslabelright id={xid}><INPUT xid={xid} TYPE=hidden "
+        f'NAME=v_{xid} VALUE="{page.web[xid]}"></TD>\n</TR>\n'
+        for xid, label in _POE_BUDGET_LABELS.items()
+    )
+    helps = "".join(
+        f'xeData.arghelp_{xid} = "{text}";\n' for xid, text in _POE_BUDGET_HELP.items()
+    )
+    units = f'allWebEnums.e_v_1_1_1_values = [ "{page.web["1_1_1"]}" ];\n'
+    return _page(cells) + f"<script>\n{units}{helps}</script>\n"
 
 
 def render_poe(
