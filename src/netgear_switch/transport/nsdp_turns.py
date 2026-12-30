@@ -19,12 +19,13 @@ holds nobody up for longer than that.
 
 Every turn has a time limit. When the holder is past it, those waiting raise, having
 sent nothing. So a wait ends, however long the line: each turn ahead ends or raises.
-(Not promised to one whose event loop is blocked for more than ``_GONE_MAX`` at a
-time, again and again: others may take every turn while it is away.) The limit does
-not free the turn: while a blocked event loop has it, every other exchange that
-needs it raises, because its request may still be answered. Only a turn whose event
-loop was closed is taken over. A child process made by ``fork`` starts with no turns
-held.
+(Not promised to one whose event loop is blocked for more than about 1.6 s at a
+time, again and again. It takes some three passes of the loop to look again, so it
+is away for longer than ``_GONE_MAX``, and others may take every turn meanwhile.)
+The limit does not free the turn: while a blocked event loop has it, every other
+exchange that needs it raises, because its request may still be answered. Only a
+turn whose event loop was closed is taken over. A child process made by ``fork``
+starts with no turns held.
 
 Other processes are kept off the port by binding it without ``SO_REUSEADDR``. With
 it, Linux gives every reply to one of the sockets, not always the one that asked.
