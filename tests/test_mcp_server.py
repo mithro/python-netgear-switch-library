@@ -748,3 +748,30 @@ def test_each_tool_call_closes_the_switch_it_built(monkeypatch) -> None:
         "read c",
         "close c",
     ]
+
+
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        ("get_ports", {}),
+        ("get_event_log", {}),
+        ("set_pvid", {"port": 3, "vlan": 90, "force": True}),
+    ],
+)
+def test_a_bad_backend_still_closes_the_switch(monkeypatch, tool, args) -> None:
+    """The switch is built before ``backend`` is checked, so the check failing
+    must not skip the close."""
+    closed: list[bool] = []
+
+    class _Switch:
+        def close(self) -> None:
+            closed.append(True)
+
+    monkeypatch.setattr(
+        mod, "resolve_switch", lambda _ns, *, env=None, prompt=None: _Switch()
+    )
+    srv = mod.build_server(env={"NGSW_MCP_ALLOW_WRITES": "1"})
+    args = {"host": "h", "model": "gsm7252ps", "backend": "carrier-pigeon", **args}
+    with pytest.raises(Exception, match="unknown backend 'carrier-pigeon'"):
+        _call(srv, tool, args)
+    assert closed == [True]

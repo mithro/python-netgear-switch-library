@@ -140,9 +140,10 @@ def _resolve(
 
 
 # Switches built for the tool call running on this thread. Every tool resolves
-# a FRESH ``SyncSwitch`` and then hands ``_read``/``_write`` a closure over it,
-# so those two are the one place that knows the call is over. Without closing
-# it there, each HTTP-backed call left a logged-in web session behind on the
+# a FRESH ``SyncSwitch``; the wrapper around every tool (see ``_sdk_server``)
+# closes it when the call ends, however it ends -- a bad ``backend`` raises
+# before the op even starts. Unclosed, each HTTP-backed call left a logged-in
+# web session (and each CLI-backed one an SSH or telnet login) behind on the
 # switch -- and a GS110EMX answers "Maximum number of sessions reached... Try
 # After Some Time" once a handful have piled up (measured 2026-10-14, 10.1.5.25,
 # firmware 1.0.2.8), locking out this long-lived server and the web UI alike.
@@ -158,8 +159,9 @@ def _track(sw: SyncSwitch) -> SyncSwitch:
 
 
 def _close_tracked() -> None:
-    """Close every switch this thread's tool call built (logging out of the
-    web UI where the backend held a session)."""
+    """Close every switch this thread's tool call built, ending the web-UI and
+    CLI sessions it opened. ``SyncSwitch.close`` logs a failure and never
+    raises."""
     opened: list[SyncSwitch] = getattr(_OPEN, "switches", [])
     _OPEN.switches = []
     for sw in opened:
@@ -180,8 +182,6 @@ def _read(op_name: str, run):  # type: ignore[no-untyped-def]
         return {"unsupported": True, "op": op_name, "detail": str(exc)}
     except NetgearSwitchError as exc:
         return {"error": str(exc), "op": op_name}
-    finally:
-        _close_tracked()
 
 
 def list_inventory_switches(
@@ -250,6 +250,8 @@ def _sdk_server(  # type: ignore[no-untyped-def]
                         raise ToolError(
                             f"the inventory is not valid TOML: {exc}"
                         ) from exc
+                    finally:
+                        _close_tracked()
 
                 register(call)
                 return fn
@@ -476,8 +478,6 @@ def _write(op_name: str, run):  # type: ignore[no-untyped-def]
         return {"not_implemented": True, "op": op_name, "detail": str(exc)}
     except NetgearSwitchError as exc:
         return {"error": str(exc), "op": op_name}
-    finally:
-        _close_tracked()
 
 
 def _register_write_tools(mcp, resolver) -> None:  # type: ignore[no-untyped-def]
@@ -1030,8 +1030,7 @@ def _parse_args(
         "--port",
         type=int,
         default=env.get(_PORT_ENV),
-        help=f"TCP port for streamable-http (default: ${_PORT_ENV}, "
-        "else 8000)",
+        help=f"TCP port for streamable-http (default: ${_PORT_ENV}, else 8000)",
     )
     args = ap.parse_args(argv)
     # argparse validates `choices` only for values given on the command line,
