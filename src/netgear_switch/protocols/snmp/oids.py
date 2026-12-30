@@ -132,9 +132,9 @@ ENT_CLASS_POWER_SUPPLY = 6
 ENT_CLASS_FAN = 7
 # columns 5=chassis,7=portId,8=portDesc,9=sysName
 LLDP_REM_TABLE = "1.0.8802.1.1.2.1.4.1"
-# RFC3621; col3=admin, col6=detect
+# RFC3621; col3=admin, col6=detect, col7=priority, col10=class
 PETH_PSE_PORT_TABLE = "1.3.6.1.2.1.105.1.1.1"
-# The only two columns parse_poe honours. Reading them as two column-scoped
+# The two columns that say what a port is doing. Reading them as two column-scoped
 # walks instead of one whole-table walk is not a micro-optimisation on real
 # hardware: the GS728TPP's PoE MIB answers at roughly 0.35s per varbind (its
 # ifTable manages 69 rows in 1.5s), so the 288-row table walk takes 102s while
@@ -146,6 +146,10 @@ PETH_PSE_PORT_TABLE = "1.3.6.1.2.1.105.1.1.1"
 # table -- fetching fewer varbinds is the only safe speed-up.)
 PETH_PSE_PORT_ADMIN = PETH_PSE_PORT_TABLE + ".3"  # pethPsePortAdminEnable
 PETH_PSE_PORT_DETECT = PETH_PSE_PORT_TABLE + ".6"  # pethPsePortDetectionStatus
+# How the port is configured, and what is attached. Only get_poe reads these: a
+# write verifies against the two columns above, so it does not pay for them.
+PETH_PSE_PORT_PRIORITY = PETH_PSE_PORT_TABLE + ".7"  # pethPsePortPowerPriority
+PETH_PSE_PORT_CLASS = PETH_PSE_PORT_TABLE + ".10"  # pethPsePortPowerClassifications
 # ipAddrTable (snmp_common.py:36 base .4.20)
 IP_ADENT_ADDR = "1.3.6.1.2.1.4.20.1.1"
 IP_ADENT_IFINDEX = "1.3.6.1.2.1.4.20.1.2"
