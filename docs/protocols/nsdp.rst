@@ -74,6 +74,10 @@ too, because each read of the salt makes the one before it useless. A write from
 another program at the same moment can still get yours refused; the error names
 that beside a bad password, and the write is not repeated.
 
+The checks on a reply were measured on three GS110EMX. For the GS105PE they rest on
+its original firmware run in a simulator, and for the GS305EP on what other NSDP
+clients require; neither was measured on hardware.
+
 The library queries switches it knows the address of. It has no broadcast
 discovery, so no request here expects more than one answer.
 

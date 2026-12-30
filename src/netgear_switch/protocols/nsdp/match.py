@@ -10,19 +10,21 @@ named in the error if no answer comes:
 
 What this rests on:
 
-* **Sender address.** Measured on a GS110EMX (firmware 1.0.2.8, 2026-07-20,
-  commit c300bfd): a client that dropped every reply not from the switch's own IP
-  read it successfully, by directed broadcast. The sender's PORT is not checked:
-  the original GS105PE firmware 1.6.0.17 answers from 63322 (run in a simulator),
-  but no GS110EMX note records it, and a wrong guess would drop good replies.
-* **Sequence number.** The original GS105PE firmware, in that simulator, echoes
-  it. Four independent clients accept nothing else: ngadmin (all 32 bits),
-  libnsdp, hdecarne-github/go-nsdp and, by looking up the request by it,
-  CursedHardware/go-nsdp. That the GS110EMX echoes it is ASSUMED from those: no
-  note in this repository records the bytes. No source reports a switch that
-  answers zero, so zero gets no exception.
-* **Device MAC.** This library's requests name no device (all zeros), which both
-  models answer with their own MAC; the check is for a request that does.
+* **GS110EMX: measured** on 2026-12-30 on three units (10.1.5.25, .26 and .27;
+  firmware not read in that run), each sent two unicast reads of the host name from
+  port 63321 on the same network, with sequence numbers 0x1234 and 0xBEEF. Every
+  reply came from the switch's own address and port 63322, with the same sequence
+  number and client MAC, and the switch's own device MAC although the request named
+  none. The number's upper two bytes were sent as zero and not looked at. Recorded
+  in ``tests/fixtures/nsdp/gs110emx_reply_headers.json``.
+* **GS105PE and GS305EP: NOT measured on hardware.** The original GS105PE firmware
+  1.6.0.17, run in a simulator, does the same, and four independent clients take no
+  other sequence number: ngadmin (all 32 bits), libnsdp, hdecarne-github/go-nsdp
+  and, by looking up the request by it, CursedHardware/go-nsdp. No source reports a
+  switch that answers zero, so zero gets no exception.
+
+The sender's PORT is not checked, because of the two unmeasured models: it would add
+nothing to the checks above, and a wrong guess would drop good replies.
 """
 
 from __future__ import annotations

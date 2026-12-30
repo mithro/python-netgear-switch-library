@@ -10,12 +10,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import socket
 import subprocess
 import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -418,6 +420,43 @@ def test_no_answer_at_all_suggests_the_switchs_own_network(kind: Any) -> None:
         client = kind("127.0.0.1", client_port=0, server_port=switch.port, timeout=0.1)
         with pytest.raises(NsdpError, match=r"nothing came back.*switch's own network"):
             _read(client)
+
+
+_MEASURED = json.loads(
+    (
+        Path(__file__).parents[1] / "fixtures/nsdp/gs110emx_reply_headers.json"
+    ).read_text()
+)
+
+
+@pytest.mark.parametrize("sequence", _MEASURED["sequences"])
+@pytest.mark.parametrize("host", _MEASURED["hosts"])
+def test_what_real_gs110emx_answered(host: str, sequence: int) -> None:
+    """10.1.5.25, .26 and .27, 2026-12-30, firmware not read in that run. The
+    virtual switch must answer the same, and the client must take that answer."""
+    sent, got = _MEASURED["request"], _MEASURED["reply"]
+    request = NSDPPacket(
+        op=Op(sent["op"]),
+        client_mac=bytes.fromhex(sent["client_mac"]),
+        server_mac=bytes.fromhex(sent["device_mac"]),
+        sequence=sequence,
+    )
+    request.add_tlv(Tag(sent["tag"]))
+    with (
+        VirtualSwitch(model=_MEASURED["model"]) as switch,
+        socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock,
+    ):
+        sock.settimeout(5)
+        sock.sendto(request.encode(), ("127.0.0.1", switch.port))
+        data, _sender = sock.recvfrom(4096)
+        own_mac = switch.state.nsdp_mac
+    assert data[24:28].decode() == got["signature"]
+    reply = NSDPPacket.decode(data)
+    assert (reply.op, reply.result) == (got["op"], got["result"])
+    assert reply.client_mac.hex() == got["client_mac"]
+    assert reply.sequence == sequence
+    assert reply.server_mac == own_mac != request.server_mac
+    assert ReplyMatcher(request, host, host)(data, host) is not None
 
 
 @pytest.mark.parametrize("model", ["gs110emx", "gs105pe", "gs305ep"])
