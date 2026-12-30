@@ -13,11 +13,12 @@ import asyncio
 import copy
 import re
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
 from netgear_switch.errors import (
+    HttpAuthError,
     HttpError,
     HttpUnexpectedPageError,
     WriteVerificationError,
@@ -30,6 +31,9 @@ from netgear_switch.protocols.http.endpoints import http_spec
 from netgear_switch.registry import get_model
 from netgear_switch.transport.http.client import AsyncHttpClient, HttpClient
 from netgear_switch.virtual.server import VirtualSwitch
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
 _FIX = Path(__file__).parent / "fixtures" / "http"
 _MODELS = ("gs105pe", "gs305ep")
@@ -164,7 +168,7 @@ def _captured_page(vlan: int | None, codes: str) -> str:
 class _Scripted:
     """Answers each request with the next page; records what was posted."""
 
-    def __init__(self, *pages: str) -> None:
+    def __init__(self, *pages: str | HttpError) -> None:
         self._pages = list(pages)
         self.posts: list[dict[str, str]] = []
         self.error: Exception | None = None
@@ -173,17 +177,23 @@ class _Scripted:
     def applied(self) -> list[dict[str, str]]:
         return [form for form in self.posts if "hiddenMem" in form]
 
+    def _next(self) -> str:
+        page = self._pages.pop(0)
+        if isinstance(page, HttpError):
+            raise page
+        return page
+
     def login(self) -> None:
         pass
 
     def get_page(self, path: str) -> str:
         assert path == _MEMBERSHIP
-        return self._pages.pop(0)
+        return self._next()
 
     def post_form(self, path: str, data: dict[str, str]) -> str:
         assert path == _MEMBERSHIP
         self.posts.append(dict(data))
-        return "" if "hiddenMem" in data else self._pages.pop(0)
+        return "" if "hiddenMem" in data else self._next()
 
 
 class _AsyncScripted(_Scripted):
@@ -197,7 +207,9 @@ class _AsyncScripted(_Scripted):
         return _Scripted.post_form(self, path, data)
 
 
-def _tag_port_4_in_vlan_90(key: str, flavour: str, pages: list[str]) -> _Scripted:
+def _tag_port_4_in_vlan_90(
+    key: str, flavour: str, pages: Sequence[str | HttpError]
+) -> _Scripted:
     """Run the write against ``pages``; return the session, error attached."""
     model = get_model(key)
     session = _Scripted(*pages) if flavour == "sync" else _AsyncScripted(*pages)
@@ -256,6 +268,37 @@ def test_verify_does_not_accept_another_vlans_page(key: str, flavour: str) -> No
     assert session.error.after is None
 
 
+_FAILED_READ_BACKS = {
+    "no membership on the page": _captured_page(90, "33122").replace(
+        "hiddenMem", "other"
+    ),
+    "connection dropped": HttpError("connection dropped"),
+    "session lost": HttpAuthError("session lost"),
+}
+
+
+@both
+@models
+@pytest.mark.parametrize("why", _FAILED_READ_BACKS)
+def test_any_failed_read_back_says_the_write_was_sent(
+    key: str, flavour: str, why: str
+) -> None:
+    session = _tag_port_4_in_vlan_90(
+        key,
+        flavour,
+        [
+            *_FIRST[key],
+            _captured_page(90, "33132"),
+            *_FIRST[key],
+            _FAILED_READ_BACKS[why],
+        ],
+    )
+    assert len(session.applied) == 1
+    assert isinstance(session.error, WriteVerificationError)
+    assert "was sent as tagged" in str(session.error)
+    assert isinstance(session.error.__cause__, HttpError)
+
+
 @pytest.mark.parametrize(
     "option",
     [
@@ -263,6 +306,7 @@ def test_verify_does_not_accept_another_vlans_page(key: str, flavour: str) -> No
         "<option value='90' selected>",
         "<OPTION SELECTED VALUE=90>",
         '<option selected="selected" value="90">',
+        '<option data-selected="false" value="41"><option value="90" selected>',
     ],
 )
 def test_the_selected_vlan_is_read_however_the_tag_is_written(option: str) -> None:

@@ -579,7 +579,7 @@ def _sent_but_unverified(
     port: int,
     mode: VlanMode,
     before: VlanMode | None,
-    exc: HttpUnexpectedPageError,
+    exc: HttpError,
 ) -> WriteVerificationError:
     """The error for a write that WAS sent, but whose read-back was unusable."""
     return WriteVerificationError(
@@ -1061,9 +1061,9 @@ class HttpWriter:
         )
         try:
             verify = self._read_plus_membership(path, vlan)
-        except HttpUnexpectedPageError as exc:
+            after = parse.parse_membership(verify, self.model.port_count)
+        except HttpError as exc:
             raise _sent_but_unverified(vlan, port, mode, before, exc) from exc
-        after = parse.parse_membership(verify, self.model.port_count)
         if after.get(port) is not mode:
             raise WriteVerificationError(
                 f"VLAN {vlan} port {port} did not read back as {mode.value}",
@@ -2087,9 +2087,9 @@ class AsyncHttpWriter:
         )
         try:
             verify = await self._read_plus_membership(path, vlan)
-        except HttpUnexpectedPageError as exc:
+            after = parse.parse_membership(verify, self.model.port_count)
+        except HttpError as exc:
             raise _sent_but_unverified(vlan, port, mode, before, exc) from exc
-        after = parse.parse_membership(verify, self.model.port_count)
         if after.get(port) is not mode:
             raise WriteVerificationError(
                 f"VLAN {vlan} port {port} did not read back as {mode.value}",

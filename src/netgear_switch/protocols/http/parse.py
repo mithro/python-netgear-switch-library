@@ -1965,8 +1965,8 @@ def parse_selected_vlan(html: str) -> int | None:
     Case and quoting are ignored: no real GS305EP page has been captured, and a
     selection written another way must not read as no selection."""
     for option in re.findall(r"<option\b[^>]*>", html, re.IGNORECASE):
-        value = re.search(r"\bvalue\s*=\s*[\"']?(\d+)\b", option, re.IGNORECASE)
-        if value and re.search(r"\bselected\b", option, re.IGNORECASE):
+        value = re.search(r"\svalue\s*=\s*[\"']?(\d+)\b", option, re.IGNORECASE)
+        if value and re.search(r"\sselected(?=[\s=/>])", option, re.IGNORECASE):
             return int(value.group(1))
     return None
 
