@@ -534,18 +534,24 @@ def _check_gs110emx_membership_apply(
 
     That is a device precondition to report in the device's words, not one to
     work around by moving the PVID on the caller's behalf.
+
+    An EMPTY reply is not a refusal here. Empty replies were only measured for
+    POSTs carrying no ``hiddenMem``, so one to an Apply does not say whether the
+    change was made: the caller's read-back decides.
     """
-    if not html.strip():
-        raise HttpError(
-            f"{page}: the switch answered the VLAN {vlan} port {port} -> "
-            f"{mode.value} apply with an empty body; it applied nothing"
-        )
     err = parse.parse_gs110emx_err_msg(html)
     if err:
         raise HttpError(
             f"{page}: switch refused VLAN {vlan} port {port} -> {mode.value}; "
             f"it said: {err!r}"
         )
+
+
+def _empty_apply_reply_note(reply: str) -> str:
+    """What to add to a failed verification when the Apply got an empty reply."""
+    if reply.strip():
+        return ""
+    return f"; the switch answered the Apply with an empty body ({len(reply)} bytes)"
 
 
 def _check_gs110emx_apply(text: str, what: str) -> None:
@@ -1133,7 +1139,8 @@ class HttpWriter:
            browser's select (see ``http_read._membership_form``).
         3. POST the device's own ``hiddenMem`` with ONLY this port's code
            changed (``forms.gs110emx_membership_apply_form``).
-        4. Surface the switch's refusal, then re-read and verify.
+        4. Surface the switch's refusal, then re-read and verify. An empty reply
+           is no refusal: the re-read decides.
 
         LIVE-VERIFIED 2026-10-14 on gs110emx1 (10.1.5.25, firmware 1.0.2.8).
         """
@@ -1154,7 +1161,8 @@ class HttpWriter:
             raise _sent_but_unverified(vlan, port, mode, before, exc) from exc
         if after.get(port) is not mode:
             raise WriteVerificationError(
-                f"VLAN {vlan} port {port} did not read back as {mode.value} on {page}",
+                f"VLAN {vlan} port {port} did not read back as {mode.value} on {page}"
+                f"{_empty_apply_reply_note(applied)}",
                 before=before,
                 after=after.get(port),
             )
@@ -2222,7 +2230,8 @@ class AsyncHttpWriter:
             raise _sent_but_unverified(vlan, port, mode, before, exc) from exc
         if after.get(port) is not mode:
             raise WriteVerificationError(
-                f"VLAN {vlan} port {port} did not read back as {mode.value} on {page}",
+                f"VLAN {vlan} port {port} did not read back as {mode.value} on {page}"
+                f"{_empty_apply_reply_note(applied)}",
                 before=before,
                 after=after.get(port),
             )

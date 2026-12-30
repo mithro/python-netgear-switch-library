@@ -10,7 +10,8 @@ selects with ``VLAN_ID`` alone and needs a CSRF ``hash`` this page does not have
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING
+import contextlib
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -26,6 +27,7 @@ from netgear_switch.protocols.http import parse
 from netgear_switch.protocols.http.endpoints import http_spec
 from netgear_switch.registry import get_model
 from netgear_switch.transport.http.client import AsyncHttpClient, HttpClient
+from netgear_switch.virtual import web_gs110emx
 from netgear_switch.virtual.seed import seed_gs110emx_fw1028
 from netgear_switch.virtual.server import VirtualSwitch
 
@@ -334,4 +336,95 @@ def test_async_failed_read_back_says_the_apply_was_sent(
             await client.aclose()
 
     asyncio.run(go())
+    assert 2 not in sw.state.vlans[90].member
+
+
+def _exclude_port_2_from_vlan_90(sw: VirtualSwitch, flavour: str) -> None:
+    host = f"127.0.0.1:{sw.http_port}"
+    if flavour == "sync":
+        with contextlib.closing(HttpClient(host, "password", _SPEC)) as client:
+            client.login()
+            HttpWriter(client, _MODEL).set_vlan_membership(90, 2, VlanMode.EXCLUDED)
+        return
+
+    async def go() -> None:
+        client = AsyncHttpClient(host, "password", _SPEC)
+        try:
+            await client.login()
+            await AsyncHttpWriter(client, _MODEL).set_vlan_membership(
+                90, 2, VlanMode.EXCLUDED
+            )
+        finally:
+            await client.aclose()
+
+    asyncio.run(go())
+
+
+def _answer_the_apply_with_nothing(
+    monkeypatch: pytest.MonkeyPatch, *, applies: bool, readable_after: bool = True
+) -> None:
+    """Make the virtual switch send a 0-byte reply to a membership Apply.
+
+    An injected fault: a real GS110EMX was only seen sending empty replies to
+    POSTs without ``hiddenMem``, so what one to an Apply means is not known.
+    """
+    real = web_gs110emx.handle_vlan_membership
+    applied = False
+
+    def handle(state: Any, token: str, form: dict[str, str]) -> str:
+        nonlocal applied
+        if "hiddenMem" in form:
+            applied = True
+            if applies:
+                real(state, token, form)
+            return ""
+        if applied and not readable_after:
+            return ""
+        return real(state, token, form)
+
+    monkeypatch.setattr(web_gs110emx, "handle_vlan_membership", handle)
+
+
+@pytest.mark.parametrize("flavour", ["sync", "async"])
+def test_empty_apply_reply_succeeds_when_the_change_reads_back(
+    emx: tuple[VirtualSwitch, _Recording],
+    monkeypatch: pytest.MonkeyPatch,
+    flavour: str,
+) -> None:
+    sw, _ = emx
+    _answer_the_apply_with_nothing(monkeypatch, applies=True)
+    _exclude_port_2_from_vlan_90(sw, flavour)
+    assert sw.state.vlans[90].member == set(range(1, 11)) - {2}
+
+
+@pytest.mark.parametrize("flavour", ["sync", "async"])
+def test_empty_apply_reply_is_quoted_when_nothing_changed(
+    emx: tuple[VirtualSwitch, _Recording],
+    monkeypatch: pytest.MonkeyPatch,
+    flavour: str,
+) -> None:
+    sw, _ = emx
+    before = _snapshot(sw)
+    _answer_the_apply_with_nothing(monkeypatch, applies=False)
+    with pytest.raises(
+        WriteVerificationError, match=r"did not read back.*empty body \(0 bytes\)"
+    ) as exc:
+        _exclude_port_2_from_vlan_90(sw, flavour)
+    assert (exc.value.before, exc.value.after) == (VlanMode.TAGGED, VlanMode.TAGGED)
+    assert _snapshot(sw) == before
+
+
+@pytest.mark.parametrize("flavour", ["sync", "async"])
+def test_empty_apply_reply_and_failed_read_back_says_it_was_sent(
+    emx: tuple[VirtualSwitch, _Recording],
+    monkeypatch: pytest.MonkeyPatch,
+    flavour: str,
+) -> None:
+    sw, _ = emx
+    _answer_the_apply_with_nothing(monkeypatch, applies=True, readable_after=False)
+    with pytest.raises(
+        WriteVerificationError, match=r"was sent as.*effect is unknown"
+    ) as exc:
+        _exclude_port_2_from_vlan_90(sw, flavour)
+    assert (exc.value.before, exc.value.after) == (VlanMode.TAGGED, None)
     assert 2 not in sw.state.vlans[90].member
