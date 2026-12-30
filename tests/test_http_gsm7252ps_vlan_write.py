@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -573,3 +574,33 @@ def test_the_vlan_page_may_take_longer_than_other_pages(
     assert login
     assert {wait for _, wait in login} == {15.0}
     assert waits[len(login) :] == [(PATH, 60.0), (f"{PATH}/a1", 60.0), (PATH, 60.0)]
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.parametrize("op", ["create_vlan", "delete_vlan"])
+def test_a_write_that_times_out_was_sent_with_an_unknown_outcome(
+    live: _Live, op: str, use_async: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The switch has done it, but its answer comes too late to be seen."""
+    if op == "delete_vlan":
+        live.run("create_vlan", VLAN, "x")
+    posts: list[str] = []
+    respond = web_gsm7252ps_vlan.respond
+
+    def late(state: object, path: str, form: dict[str, str]) -> str:
+        answer = respond(state, path, form)  # type: ignore[arg-type]
+        if form:
+            posts.append(path)
+            time.sleep(1.5)
+        return answer
+
+    monkeypatch.setattr(web_gsm7252ps_vlan, "respond", late)
+    monkeypatch.setattr(
+        "netgear_switch.transport.http.client._VLAN_ROWS_TIMEOUT",
+        httpx.Timeout(15.0, read=0.5),
+    )
+    args = (VLAN, "x") if op == "create_vlan" else (VLAN,)
+    with pytest.raises(HttpError, match=f"POST {PATH}/a1 was sent, outcome unknown"):
+        live.run(op, *args, use_async=use_async)
+    assert len(posts) == 1  # never sent twice
+    assert (VLAN in live.names()) is (op == "create_vlan")

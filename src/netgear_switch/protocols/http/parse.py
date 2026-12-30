@@ -36,7 +36,7 @@ import xml.etree.ElementTree as ElementTree
 from dataclasses import dataclass
 from html import unescape
 from types import MappingProxyType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeVar
 
 from ...errors import HttpUnexpectedPageError
 from ...models import (
@@ -44,7 +44,12 @@ from ...models import (
     LLDPNeighbor,
     MacEntry,
     MgmtIpConfig,
+    PoEClass,
     PoEDetect,
+    PoEDetectionType,
+    PoELimitType,
+    PoEPowerMode,
+    PoEPriority,
     PoEStatus,
     PortSpeed,
     PortStats,
@@ -56,6 +61,7 @@ from ...models import (
     SyslogServer,
     VLANInfo,
     VlanMode,
+    poe_word,
     privileged_access,
     syslog_severity,
 )
@@ -63,6 +69,8 @@ from .types import FastpathMembership, HttpSysInfo, XuiFormPage, XuiListPage, Xu
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
+
+_T = TypeVar("_T")
 
 _ROW_RE = re.compile(r'<tr\s+class="portID">(.*?)</tr>', re.DOTALL | re.IGNORECASE)
 # GS110EMX interface_stats.html: real hardware NEVER closes a
@@ -94,24 +102,6 @@ def _int(text: str) -> int | None:
     return int(m.group()) if m else None
 
 
-def _poe_power_to_mw(text: str) -> int | None:
-    """Parse a FASTPATH PoE "Output Power" cell into integer milliwatts, to
-    match the SNMP vendor mW OID.
-
-    FIRMWARE VARIANCE (both grounded in real captures): the gsm7252ps renders
-    the value in integer MILLIWATTS (``"3500"`` == 3500 mW); the M4300-16X
-    renders WATTS with two decimals (``"4.60"`` == 4600 mW) despite a shared
-    "(mW)" column header [sic]. The decimal point disambiguates -- an integer
-    cell is already milliwatts, a decimal cell is watts (a raw 4.60 mW draw is
-    physically absurd for a delivering PD). Empty/absent -> honest ``None``;
-    ``"0"``/``"0.00"`` -> ``0``."""
-    m = re.search(r"-?\d+(?:\.\d+)?", text)
-    if not m:
-        return None
-    value = m.group()
-    return round(float(value) * 1000) if "." in value else int(value)
-
-
 def parse_login_rand(html: str) -> str | None:
     """Scrape the login nonce from ``<input id="rand" ... value="...">``."""
     m = re.search(r'id=["\']rand["\'][^>]*value=["\']([^"\']*)["\']', html)
@@ -122,6 +112,35 @@ def parse_csrf_hash(html: str) -> str | None:
     """Scrape the CSRF token from ``<input name="hash" value="...">``."""
     m = re.search(r'name=["\']hash["\'][^>]*value=["\']([^"\']*)["\']', html)
     return m.group(1) if m else None
+
+
+#: Longest login refusal quoted in an error; the real one is 57 characters.
+_LOGIN_ERR_LIMIT = 200
+# Everything outside an ordinary sentence. The one measured message uses only
+# letters, spaces and '.'.
+_NOT_LOGIN_SENTENCE = re.compile(r"[^A-Za-z0-9 .,:;!?'\"()/_%+-]")
+
+
+def parse_login_err_msg(html: str) -> str:
+    """The GS110EMX login page's own refusal text, or ``""`` when it has none.
+
+    The page carries an (ordinarily empty) ``<p id="login_err_msg">``. MEASURED
+    2026-10-14 on gs110emx1 (10.1.5.25, firmware 1.0.2.8) with its session table
+    full: ``Maximum number of sessions reached... Try After Some Time``, on the
+    login page re-rendered with no Gambit token. What it says for a wrong
+    password was deliberately NOT measured (that risks a real lockout).
+    """
+    m = re.search(r'id="login_err_msg"[^>]*>([^<]*)<', html)
+    if not m:
+        return ""
+    # Device text bound for an error message (and, through the MCP server, for
+    # a model). Only the characters of an ordinary sentence are kept; the rest
+    # -- control characters, newlines, and the ones that give text STRUCTURE
+    # (angle brackets, braces, square brackets, backticks, backslashes) --
+    # become spaces, so it cannot imitate markup or a delimiter. That bounds its
+    # form, not its meaning, which is why the caller quotes and labels it.
+    kept = _NOT_LOGIN_SENTENCE.sub(" ", unescape(m.group(1)))
+    return " ".join(kept.split())[:_LOGIN_ERR_LIMIT]
 
 
 def parse_gambit_token(html: str) -> str | None:
@@ -326,47 +345,109 @@ def parse_gs110emx_port_status(html: str) -> list[PortStatus]:
     return out
 
 
+def _emx_table_rows(
+    html: str, page: str, headers: tuple[str, ...], row_tag: str
+) -> list[list[str]]:
+    """The cells of each data row of a GS110EMX page's ``tbl1`` table.
+
+    Every row must be understood: the table's ``<tr>`` tags must be exactly
+    ``headers`` and then ``row_tag`` for each data row, as in the captures, and no
+    row of that class may stand outside it. A row that was skipped instead could be
+    a VLAN or a PVID the caller is told does not exist.
+    """
+    tables = re.findall(
+        r'<table\b[^>]*\bid="tbl1"[^>]*>(.*?)</table>', html, re.DOTALL | re.I
+    )
+    if len(tables) != 1:
+        raise HttpUnexpectedPageError(
+            f"{page}: expected one table 'tbl1', found {len(tables)}"
+        )
+    tags = re.findall(r"<tr\b[^>]*>", tables[0], re.I)
+    rows = tags[len(headers) :]
+    if tuple(tags[: len(headers)]) != headers or any(tag != row_tag for tag in rows):
+        odd = [t for t in tags if t not in headers and t != row_tag]
+        raise HttpUnexpectedPageError(
+            f"{page}: expected {row_tag} rows after {len(headers)} heading rows, but "
+            f"the table has {len(tags)} rows and these are not understood: {odd[:5]}"
+        )
+    if not rows:
+        raise HttpUnexpectedPageError(f"{page}: expected {row_tag} rows, found none")
+    marker = re.search(r'class="(\w+)', row_tag)
+    assert marker is not None
+    everywhere = re.findall(rf"<tr\b[^>]*\b{marker.group(1)}\b[^>]*>", html, re.I)
+    if len(everywhere) != len(rows):
+        raise HttpUnexpectedPageError(
+            f"{page}: {len(everywhere)} {marker.group(1)} rows on the page, but "
+            f"{len(rows)} in its table"
+        )
+    chunks = re.split(r"<tr\b[^>]*>", tables[0], flags=re.I)[1 + len(headers) :]
+    return [_cells(chunk) for chunk in chunks]
+
+
 def parse_gs110emx_pvids(html: str) -> list[tuple[int, int]]:
     """GS110EMX ``vlan_pvidsetting.html`` ``portID`` rows (OPEN-row shape):
-    [1]=port#, [2]=PVID. GROUNDED in ``gs110emx_pvid.html`` (a real capture)."""
-    rows = _OPEN_ROW_RE.findall(html)
-    if not rows:
-        raise HttpUnexpectedPageError(
-            'vlan_pvidsetting.html: expected <tr class="portID"> rows, found none'
-        )
-    out: list[tuple[int, int]] = []
-    for row in rows:
-        c = _cells(row)
-        if len(c) < 3:
-            raise HttpUnexpectedPageError(
-                f"vlan_pvidsetting.html: expected >=3 <td> columns per portID "
-                f"row, got {len(c)}"
-            )
-        port = _int(c[1])
-        pvid = _int(c[2])
-        if port is None or pvid is None:
+    [1]=port#, [2]=PVID. GROUNDED in ``gs110emx_pvid.html`` (a real capture).
+
+    A port shown twice, or a label that is not a plain port number, raises. No
+    capture shows a row for a LAG, so what one would mean is not known, and reading
+    ``LAG6`` as port 6 would hide that port's own PVID.
+    """
+    pvids: dict[int, int] = {}
+    for c in _emx_table_rows(
+        html,
+        "vlan_pvidsetting.html",
+        ("<tr>", '<tr id="g_1_1" exclusive="">'),
+        '<tr class="portID">',
+    ):
+        if len(c) != 3 or not c[1].isdecimal() or not c[2].isdecimal():
             raise HttpUnexpectedPageError(
                 f"vlan_pvidsetting.html: could not parse port/PVID from row {c!r}"
             )
-        out.append((port, pvid))
-    return out
+        if int(c[1]) in pvids:
+            raise HttpUnexpectedPageError(
+                f"vlan_pvidsetting.html: port {c[1]} is shown twice"
+            )
+        pvids[int(c[1])] = int(c[2])
+    return list(pvids.items())
+
+
+_EMX_VLAN_STATUS = re.compile(r'<tr data-select-value="([^"]*)">')
+
+
+def _emx_vlan_rows(html: str) -> dict[int, str]:
+    """``{VLAN id: "Port Members" cell}`` from ``Cf8021q.html``.
+
+    If the page also says that 802.1Q VLANs are off, so does the error: how the
+    table looks then is not known, and that is the likely reason it cannot be read.
+    """
+    vlans: dict[int, str] = {}
+    try:
+        for cells in _emx_table_rows(
+            html,
+            "Cf8021q.html",
+            ('<tr class="trBgColor">', '<tr id="g_1_1" class="tableHead">'),
+            '<tr class="vlanID tableTr">',
+        ):
+            if len(cells) != 3 or not cells[1].isdecimal() or int(cells[1]) in vlans:
+                raise HttpUnexpectedPageError(
+                    f"Cf8021q.html: VLAN row {cells!r} is not a checkbox, a new VLAN "
+                    "id and its ports"
+                )
+            vlans[int(cells[1])] = " ".join(cells[2].split())
+    except HttpUnexpectedPageError as exc:
+        if _EMX_VLAN_STATUS.findall(html) == ["Disable"]:
+            raise HttpUnexpectedPageError(
+                f"{exc} (Advanced 802.1Q VLANs are 'Disable' on this switch)"
+            ) from exc
+        raise
+    return vlans
 
 
 def parse_gs110emx_vlan_ids(html: str) -> list[int]:
-    """GS110EMX ``Cf8021q.html`` (Advanced 802.1Q) VLAN list: each
-    ``<tr class="vlanID tableTr">`` row's first ``<td class="def">`` is the VID.
+    """GS110EMX ``Cf8021q.html`` (Advanced 802.1Q) VLAN list. A row that cannot be
+    read raises: a VLAN left out would be reported as one the switch lacks.
     GROUNDED in ``gs110emx_cf8021q.html`` (a real capture)."""
-    ids = re.findall(
-        r'<tr class="vlanID tableTr">.*?<td class="def">\s*(\d+)\s*</td>',
-        html,
-        re.DOTALL,
-    )
-    if not ids:
-        raise HttpUnexpectedPageError(
-            'Cf8021q.html: expected <tr class="vlanID tableTr"> rows with a VID '
-            "cell, found none"
-        )
-    return sorted({int(i) for i in ids})
+    return sorted(_emx_vlan_rows(html))
 
 
 # GS105PE port rows: real firmware writes `<tr class="portID">` on status.cgi /
@@ -1300,43 +1381,137 @@ def parse_s3300_mgmt(html: str) -> MgmtIpConfig:
 
 # poeInterfaceConfiguration.html column map, from the capture's own header row:
 #   1_2_1 Port          1_2_2 Admin Mode      1_2_3 High Power
-#   1_2_4 Max Power     1_2_5 Port Priority   1_2_6 High Power Mode
-#   1_2_7 Power Limit Type                    1_2_8 Power Limit (mW)
+#   1_2_4 Max Power     1_2_5 Port Priority   1_2_6 High Power Mode (gsm7252ps)
+#                                                   or Power Mode (the others)
+#   1_2_7 Power Limit Type                    1_2_8 Power Limit
 #   1_2_9 Detection Type                      1_2_12 Class
 #   1_2_13 Output Voltage (Volts)             1_2_14 Output Current (mA)
-#   1_2_15 Output Power (mW)                  1_2_17 Status
+#   1_2_15 Output Power                       1_2_17 Status
 #   1_2_18 Fault Status                       1_2_19 Timer Schedule
 #   1_2_22 Temperature
+# The three power columns name their unit in the header: (mW) on the gsm7252ps
+# and gsm7228ps, (W) on the M4300s.
 _XE_POE_IFACE = "1_2_1"
 _XE_POE_ADMIN = "1_2_2"
-_XE_POE_OUTPUT_W = "1_2_15"  # "Output Power" cell; unit varies -- see _poe_power_to_mw
+_XE_POE_OUTPUT_POWER = "1_2_15"
 _XE_POE_STATUS = "1_2_17"
+_XE_POE_MAX_POWER = "1_2_4"
+_XE_POE_PRIORITY = "1_2_5"
+_XE_POE_MODE = "1_2_6"
+_XE_POE_LIMIT_TYPE = "1_2_7"
+_XE_POE_LIMIT = "1_2_8"
+_XE_POE_DETECTION = "1_2_9"
+_XE_POE_CLASS = "1_2_12"
+
+_XE_HEADER_RE = re.compile(
+    r'<TD class="def_TH[^"]*" id=(\d+_\d+_\d+)>(.*?)</T[DH]>', re.DOTALL
+)
+# An XE page can display another word than the one it carries:
+#   xeData["xew_1_2_6_Disable"] = "802.3af"
+# (m4300_16x_poeInterfaceConfiguration.html). The gsm72xx pages keep the table in
+# a separate script: see ``HttpModelSpec.poe_labels``.
+_XE_RELABEL_RE = re.compile(r'xeData\["xew_(\d+_\d+_\d+)_([^"]+)"\]\s*=\s*"([^"]*)"')
+_MILLIWATTS_PER_UNIT = {"mW": 1, "W": 1000}
 
 
-def parse_xe_poe(html: str) -> list[PoEStatus]:
+def _xe_header_mw(
+    headers: Mapping[str, str], coord: str, row: Mapping[str, str]
+) -> int | None:
+    """A power cell in milliwatts, scaled by the unit its column header names."""
+    text = row[coord]
+    if not text:
+        return None
+    unit = re.search(r"\((m?W)\)", headers.get(coord, ""))
+    if unit is None:
+        raise HttpUnexpectedPageError(
+            f"poeInterfaceConfiguration.html: column {coord} holds {text!r} but its "
+            f"header {headers.get(coord)!r} names no unit (expected mW or W)"
+        )
+    try:
+        return round(float(text) * _MILLIWATTS_PER_UNIT[unit.group(1)])
+    except ValueError:
+        raise HttpUnexpectedPageError(
+            f"poeInterfaceConfiguration.html: column {coord} holds {text!r}, "
+            "not a power"
+        ) from None
+
+
+_XE_POE_READ = (
+    _XE_POE_IFACE,
+    _XE_POE_ADMIN,
+    _XE_POE_MAX_POWER,
+    _XE_POE_PRIORITY,
+    _XE_POE_MODE,
+    _XE_POE_LIMIT_TYPE,
+    _XE_POE_LIMIT,
+    _XE_POE_DETECTION,
+    _XE_POE_CLASS,
+    _XE_POE_OUTPUT_POWER,
+    _XE_POE_STATUS,
+)
+
+
+def parse_xe_poe(
+    html: str,
+    expected_headers: Mapping[str, str],
+    script_labels: Mapping[tuple[str, str], str] = MappingProxyType({}),
+) -> list[PoEStatus]:
     """GSM7252PS ``poeInterfaceConfiguration.html`` -> per-port PoE status.
 
     ``power_mw`` is the "Output Power" column, normalised to milliwatts by
-    ``_poe_power_to_mw`` so it matches the vendor mW OID the SNMP backend reads
-    (gsm7252ps renders integer mW, the M4300-16X renders decimal watts -- see
-    that helper). The Status column's text is matched against the shared
-    ``_DETECT_TEXT`` vocabulary; the captured values are "Delivering power",
-    "Searching" and "Other Fault" (the last -> FAULT, where SNMP's numeric
+    ``_xe_header_mw`` so it matches the vendor mW OID the SNMP backend reads
+    (the gsm7252ps renders integer mW, the M4300-16X decimal watts). The
+    Status column's text is matched against the shared ``_DETECT_TEXT``
+    vocabulary; the captured values are "Delivering power", "Searching" and
+    "Other Fault" (the last -> FAULT, where SNMP's numeric
     detect map has no code and honestly reports UNKNOWN).
+
+    Mode and limit type are read as the page DISPLAYS them (``script_labels``,
+    then the labels in the page itself, ``_XE_RELABEL_RE``),
+    because the words carried there, "Disable" and "Dot3AF", do not say what they
+    mean. Detection type is read as carried: "802.3af 4point Only" is the word all
+    three pages share, and says more than their labels for it.
+
+    A cell is found by its coordinate, so the header above it is compared with the
+    one this model's page was captured with (``expected_headers``,
+    ``HttpModelSpec.poe_headers``). Another header, or a row without the cell,
+    raises. An empty cell reads ``None``.
     """
-    rows = [
-        r for r in parse_xe_rows(html) if _XE_POE_IFACE in r and _XE_POE_STATUS in r
-    ]
+    headers = {
+        coord: " ".join(re.sub(r"<[^>]*>", " ", text).split())
+        for coord, text in _XE_HEADER_RE.findall(html)
+    }
+    for coord in _XE_POE_READ:
+        if headers.get(coord) != expected_headers[coord]:
+            raise HttpUnexpectedPageError(
+                f"poeInterfaceConfiguration.html: column {coord} is headed "
+                f"{headers.get(coord)!r}, expected {expected_headers[coord]!r}"
+            )
+    labels: dict[tuple[str, str], str] = dict(script_labels) | {
+        (c, word): label for c, word, label in _XE_RELABEL_RE.findall(html)
+    }
+    rows = [r for r in parse_xe_rows(html) if _XE_POE_IFACE in r]
     if not rows:
         raise HttpUnexpectedPageError(
             "poeInterfaceConfiguration.html: no XE PoE rows "
-            f"(no v_{_XE_POE_STATUS} status cells) found"
+            f"(no v_{_XE_POE_IFACE} port cells) found"
         )
     out: list[PoEStatus] = []
     for r in rows:
         port = _xe_port_from_iface(r[_XE_POE_IFACE])
         if port is None:
             continue
+        absent = [coord for coord in _XE_POE_READ if coord not in r]
+        if absent:
+            raise HttpUnexpectedPageError(
+                f"poeInterfaceConfiguration.html: port {port} has no cell for "
+                + ", ".join(f"{c} ({expected_headers[c]})" for c in absent)
+            )
+
+        def shown(coord: str, row: Mapping[str, str] = r) -> str:
+            word = row[coord]
+            return labels.get((coord, word), word)
+
         status = r[_XE_POE_STATUS].lower()
         detect = next(
             (v for k, v in _DETECT_TEXT.items() if k in status), PoEDetect.UNKNOWN
@@ -1344,9 +1519,16 @@ def parse_xe_poe(html: str) -> list[PoEStatus]:
         out.append(
             PoEStatus(
                 port=port,
-                admin_enabled=r.get(_XE_POE_ADMIN, "").lower() == "enable",
+                admin_enabled=r[_XE_POE_ADMIN].lower() == "enable",
                 detect=detect,
-                power_mw=_poe_power_to_mw(r.get(_XE_POE_OUTPUT_W, "")),
+                power_mw=_xe_header_mw(headers, _XE_POE_OUTPUT_POWER, r),
+                power_mode=poe_word(PoEPowerMode, shown(_XE_POE_MODE)),
+                priority=poe_word(PoEPriority, r[_XE_POE_PRIORITY]),
+                limit_type=poe_word(PoELimitType, shown(_XE_POE_LIMIT_TYPE)),
+                power_limit_mw=_xe_header_mw(headers, _XE_POE_LIMIT, r),
+                max_power_mw=_xe_header_mw(headers, _XE_POE_MAX_POWER, r),
+                detection_type=poe_word(PoEDetectionType, r[_XE_POE_DETECTION]),
+                pd_class=poe_word(PoEClass, r[_XE_POE_CLASS].removeprefix("Class")),
             )
         )
     if not out:
@@ -2733,11 +2915,6 @@ def parse_gs110emx_port_form_fields(html: str) -> dict[int, dict[str, str]]:
     return out
 
 
-def parse_reboot_ok(html: str) -> bool:
-    """A reboot response that does not contain an error banner."""
-    return "error" not in html.lower()
-
-
 def _labeled_cell(html: str, label: str) -> str | None:
     """GS110EMX sysInfo.html's ``<td>Label</td><td>value</td>`` row shape."""
     m = re.search(rf"<td[^>]*>{re.escape(label)}</td>\s*<td[^>]*>([^<]*)</td>", html)
@@ -2820,6 +2997,46 @@ _GOAHEAD_POE_DETECT = {
     "4": PoEDetect.FAULT,
     "6": PoEDetect.FAULT,  # OtherFault -- still a fault
 }
+# The other two <ENUM> blocks of the same page (gs728tpp_poe.xml).
+_GOAHEAD_POE_PRIORITY = {
+    "1": PoEPriority.HIGH,
+    "2": PoEPriority.MEDIUM,
+    "3": PoEPriority.LOW,
+}
+_GOAHEAD_POE_CLASS = {
+    "1": PoEClass.CLASS0,
+    "2": PoEClass.CLASS1,
+    "3": PoEClass.CLASS2,
+    "4": PoEClass.CLASS3,
+    "5": PoEClass.CLASS4,
+}
+
+
+_GOAHEAD_POE_READ = (
+    "adminEnable",
+    "detectionStatus",
+    "outputPower",
+    "powerPriority",
+    "powerLimit",
+    "powerClassification",
+)
+
+
+def _goahead_poe_code(
+    codes: Mapping[str, _T], iface: ElementTree.Element, tag: str
+) -> _T | None:
+    """Decode one enumerated PoE tag; empty is ``None``, an unlisted code raises."""
+    code = _gtext(iface, tag)
+    if not code:
+        return None
+    if code not in codes:
+        raise HttpUnexpectedPageError(
+            f"PoEPSEInterfaceList: {_gtext(iface, 'interfaceName')} has {tag} "
+            f"{code!r}, which the page's own list ({', '.join(codes)}) does not name"
+        )
+    return codes[code]
+
+
 # Diagnostics-status codes that mean the slot is ABSENT (unpopulated fan bay,
 # no redundant PSU): reported as nothing, not as a failed sensor.
 _GOAHEAD_ABSENT_STATUS = {"", "5"}
@@ -3075,13 +3292,24 @@ def parse_goahead_poe(body: str) -> list[PoEStatus]:
 
     ``power_mw`` is ``outputPower`` (the live draw, mW) and ``detect`` maps the
     ``detectionStatus`` wire code; the ``Test`` code (5) has no RFC3621 detect
-    equivalent and reads UNKNOWN rather than being invented."""
+    equivalent and reads UNKNOWN rather than being invented.
+
+    ``powerLimit`` is milliwatts: the page's input box for it accepts 0 to 30000,
+    which is the 30 W of the 802.3at mode it shows. That mode is fixed text in
+    the page, the same for every port, not a value read from the switch, so
+    ``power_mode`` stays ``None``. The page has no limit type, maximum power or
+    detection type."""
     sec = _goahead_section(body, "PoEPSEInterfaceList")
     out: list[PoEStatus] = []
     for iface in sec.findall("Interface"):
         port = _goahead_port_num(_gtext(iface, "interfaceName"))
         if port is None:
             continue
+        absent = [tag for tag in _GOAHEAD_POE_READ if iface.find(tag) is None]
+        if absent:
+            raise HttpUnexpectedPageError(
+                f"PoEPSEInterfaceList: port {port} has no {', '.join(absent)}"
+            )
         out.append(
             PoEStatus(
                 port=port,
@@ -3090,6 +3318,13 @@ def parse_goahead_poe(body: str) -> list[PoEStatus]:
                     _gtext(iface, "detectionStatus"), PoEDetect.UNKNOWN
                 ),
                 power_mw=_int(_gtext(iface, "outputPower")),
+                priority=_goahead_poe_code(
+                    _GOAHEAD_POE_PRIORITY, iface, "powerPriority"
+                ),
+                power_limit_mw=_int(_gtext(iface, "powerLimit")),
+                pd_class=_goahead_poe_code(
+                    _GOAHEAD_POE_CLASS, iface, "powerClassification"
+                ),
             )
         )
     if not out:

@@ -35,6 +35,26 @@ def render_login(rand: str) -> str:
     )
 
 
+def render_cheetah_login(spec: HttpModelSpec) -> str:
+    """The Cheetah login page, cut down to its form. The markup is copied from
+    ``tests/fixtures/http/gsm7252ps_login.html``; note ``err_flag`` 0, which a
+    write page uses to say "accepted"."""
+    return (
+        "<html><head><TITLE>NETGEAR</TITLE></head>\n"
+        f'<FORM METHOD="POST" ACTION="{spec.login_post_path or spec.login_path}">\n'
+        '<INPUT class="input" type="TEXT" name="uname" MAXLENGTH="64" VALUE="">\n'
+        '<INPUT class="input" type="PASSWORD" name="pwd" MAXLENGTH="64" VALUE="">\n'
+        '<INPUT TYPE="hidden" NAME="err_flag" SIZE="16" MAXLENGTH="15" VALUE="0">\n'
+        '<INPUT TYPE="hidden" NAME="err_msg" SIZE="128" MAXLENGTH="512" VALUE="">\n'
+        "</FORM></html>\n"
+    )
+
+
+def render_redirect_to_login() -> str:
+    """What a Plus ``.cgi`` UI sends for a session it does not hold. ASSUMED."""
+    return "<html><head><title>Redirect to Login</title></head><body></body></html>"
+
+
 def _hash_input() -> str:
     return f'<input type="hidden" name="hash" value="{_HASH}">'
 
@@ -123,7 +143,7 @@ def _render_poe_status(state: VirtualSwitchState) -> str:
     rows = "".join(
         f'<tr class="portID"><td>{p}</td>'
         f"<td>{_detect_text(psim)}</td>"
-        f"<td>{psim.power_mw}</td></tr>"
+        f"<td>{psim.shown_power_mw}</td></tr>"
         for p, psim in sorted(state.poe.items())
     )
     return f"<html><body>{_hash_input()}<table>{rows}</table></body></html>"

@@ -41,6 +41,10 @@ class _Switch:
         self.model = get_model("gsm7252ps")
         self._port = (port, port_name)
         self.backends: list[object] = []
+        self.closed = 0
+
+    def close(self) -> None:
+        self.closed += 1
 
     def resolve_backend(self, backend=None):
         return backend or mod.Backend.SNMP
@@ -75,7 +79,10 @@ def _server(monkeypatch, switch):
 def test_the_tool_is_listed_with_its_arguments() -> None:
     srv = mod.build_server(env={})
     tools = {t.name: t for t in asyncio.run(srv.list_tools())}
-    props = tools["get_event_log"].inputSchema["properties"]
+    tool = tools["get_event_log"]
+    # SDK 1 names the attribute inputSchema, SDK 2 input_schema.
+    schema = getattr(tool, "inputSchema", None) or tool.input_schema
+    props = schema["properties"]
     assert {"port", "limit", "backend", "host", "model"} <= set(props)
     assert props["limit"]["default"] == 50
 
@@ -159,6 +166,9 @@ def test_a_model_that_cannot_serve_it_is_reported_as_unsupported(monkeypatch) ->
                 f"model {get_model('m4300-24x').key!r}: UNVERIFIED-pending-capture"
             )
 
+        def close(self) -> None:
+            """The server closes every switch it built."""
+
     srv = _server(monkeypatch, _Refusing())
     got = _call(srv, {"host": "h", "model": "m4300-24x"})
     assert got["unsupported"] is True
@@ -201,3 +211,14 @@ def test_a_backend_that_cannot_serve_it_is_refused_before_the_port_is_looked_up(
     assert got["unsupported"] is True
     assert "cannot serve get_event_log" in got["detail"]
     assert "password" not in got["detail"]
+
+
+@pytest.mark.parametrize("extra", [{}, {"port": 99}, {"limit": 0}])
+def test_the_switch_is_closed_whether_or_not_the_read_worked(
+    monkeypatch, extra
+) -> None:
+    switch = _Switch(_S3300, "1/g14", 14)
+    srv = _server(monkeypatch, switch)
+    got = _call(srv, {"host": "h", "model": "gsm7228ps", **extra})
+    assert ("error" in got) is bool(extra)
+    assert switch.closed == 1

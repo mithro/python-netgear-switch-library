@@ -76,7 +76,11 @@ def apply_ports(state: VirtualSwitchState, form: dict[str, str]) -> str:
 def render_poe(state: VirtualSwitchState, *, err_msg: str = "") -> str:
     """``/poeInterfaceConfiguration.html`` in the Smart firmware's spelling."""
     return _xe.render_poe(
-        state, err_msg=err_msg, iface=_s3300_iface, checkbox=_POE_CHECKBOX
+        state,
+        err_msg=err_msg,
+        iface=_s3300_iface,
+        checkbox=_POE_CHECKBOX,
+        headings=_xe.poe_headings_one_line("mW"),
     )
 
 

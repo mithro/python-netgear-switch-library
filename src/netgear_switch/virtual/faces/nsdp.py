@@ -62,9 +62,15 @@ class VirtualNsdpFace:
     """A UDP NSDP command responder serving a ``VirtualSwitchState``."""
 
     def __init__(
-        self, state: VirtualSwitchState, *, host: str = "127.0.0.1", port: int = 0
+        self,
+        state: VirtualSwitchState,
+        *,
+        host: str = "127.0.0.1",
+        port: int = 0,
+        lock: threading.Lock | None = None,
     ) -> None:
         self._state = state
+        self._lock = lock if lock is not None else threading.Lock()
         self._host = host
         # Requested bind port (0 = ephemeral); the bound port lands in
         # ``self._port`` in ``start()``.
@@ -75,7 +81,9 @@ class VirtualNsdpFace:
 
     def start(self) -> int:
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        # Never SO_REUSEADDR: when both sockets set it, Linux lets them share a
+        # port, and one of the two gets the other's datagrams. Seen as rare 2 s
+        # NSDP timeouts in parallel test runs. UDP needs no wait after a close.
         sock.bind((self._host, self._port))
         sock.settimeout(0.2)  # so the serve loop can observe _stop promptly
         self._port = sock.getsockname()[1]
@@ -97,7 +105,8 @@ class VirtualNsdpFace:
             except OSError:
                 break
             try:
-                response = self._handle(data)
+                with self._lock:
+                    response = self._handle(data)
             except ValueError:
                 continue  # malformed request datagram: ignore, as hardware does
             if response is not None:
@@ -192,9 +201,7 @@ class VirtualNsdpFace:
         # Past the silence threshold the switch stops answering writes entirely.
         if self._state.nsdp_auth_failures > _V2_SILENCE_AT:
             return None
-        token = next(
-            (t.value for t in req.tlvs if t.tag == Tag.AUTH_V2_PASSWORD), None
-        )
+        token = next((t.value for t in req.tlvs if t.tag == Tag.AUTH_V2_PASSWORD), None)
         salt = self._state.nsdp_last_salt
         expected = (
             auth_v2_password(self._state.nsdp_password, self._state.nsdp_mac, salt)

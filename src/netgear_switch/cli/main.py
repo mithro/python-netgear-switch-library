@@ -679,12 +679,17 @@ def _cmd_serve(
     if not model_keys:
         print("error: give one or more --model KEY, or --all", file=ctx.err)
         return EXIT_USAGE
-    if (args.port or args.http_port) and len(model_keys) > 1:
+    pinned = args.port or args.http_port or args.ssh_port or args.telnet_port
+    if pinned and len(model_keys) > 1:
         print(
-            "error: --port/--http-port pin a single listener; they cannot be "
-            "shared across multiple served models",
+            "error: --port/--http-port/--ssh-port/--telnet-port pin a single "
+            "listener; they cannot be shared across multiple served models",
             file=ctx.err,
         )
+        return EXIT_USAGE
+
+    if args.ssh_port and args.serve_ssh is False:
+        print("error: --ssh-port and --no-ssh exclude each other", file=ctx.err)
         return EXIT_USAGE
 
     switches: list[VirtualSwitch] = []
@@ -698,6 +703,11 @@ def _cmd_serve(
                     host=args.serve_host,
                     port=args.port,
                     http_port=args.http_port,
+                    ssh_port=args.ssh_port,
+                    telnet_port=args.telnet_port,
+                    cli_username=args.cli_username,
+                    cli_password=args.cli_password,
+                    ssh=args.serve_ssh,
                 )
             )
         except UnknownModelError as exc:
@@ -1025,8 +1035,8 @@ def build_parser() -> argparse.ArgumentParser:
         description=(
             "Serve one or more in-repo mock switches on real sockets so an "
             "external tool can point at them when hardware is unavailable. "
-            "Prints each switch's bound port(s), SNMP community and HTTP "
-            "password, then blocks until interrupted (SIGINT/SIGTERM)."
+            "Prints each switch's bound port(s), SNMP community, HTTP password "
+            "and CLI login, then blocks until interrupted (SIGINT/SIGTERM)."
         ),
     )
     serve.add_argument(
@@ -1073,6 +1083,41 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="N",
         help="pin the HTTP TCP port (default 0 = ephemeral; single model only)",
     )
+    serve.add_argument(
+        "--ssh-port",
+        type=int,
+        default=0,
+        metavar="N",
+        help="pin the SSH TCP port (default 0 = ephemeral; single model only)",
+    )
+    serve.add_argument(
+        "--telnet-port",
+        type=int,
+        default=0,
+        metavar="N",
+        help="pin the telnet TCP port (default 0 = ephemeral; single model only)",
+    )
+    serve.add_argument(
+        "--cli-username",
+        metavar="STR",
+        default="admin",
+        help="SSH/telnet user name the mock accepts (default: admin)",
+    )
+    serve.add_argument(
+        "--cli-password",
+        metavar="STR",
+        default=None,
+        help="SSH/telnet password the mock accepts (default: the HTTP password)",
+    )
+    serve.add_argument(
+        "--ssh",
+        dest="serve_ssh",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="require or leave out the SSH listener, which needs the '[ssh]' or "
+        "'[testing]' extra (default: serve SSH if paramiko is installed; "
+        "--ssh-port requires it too)",
+    )
     serve.set_defaults(func=_cmd_serve)
 
     return parser
@@ -1099,12 +1144,20 @@ def main(
         parser.print_help(err)
         return EXIT_USAGE
 
+    # Every switch this run built, so each is CLOSED before the process exits.
+    # Exiting without it left an HTTP-backed switch logged in on the device, and
+    # a GS110EMX refuses new logins once a few such sessions have piled up.
+    built: list[SyncSwitch] = []
+
     def get_switch() -> SyncSwitch:
         if switch_factory is not None:
-            return switch_factory(args, ctx)
-        from .resolve import resolve_switch
+            sw = switch_factory(args, ctx)
+        else:
+            from .resolve import resolve_switch
 
-        return resolve_switch(args, env=env, prompt=prompt)
+            sw = resolve_switch(args, env=env, prompt=prompt)
+        built.append(sw)
+        return sw
 
     try:
         result: int = args.func(args, ctx, get_switch)
@@ -1123,3 +1176,6 @@ def main(
             traceback.print_exc(file=err)
         print(f"error: {exc}", file=err)
         return EXIT_ERROR
+    finally:
+        for sw in built:
+            sw.close()

@@ -37,6 +37,7 @@ from ...models import (
     LLDPNeighbor,
     MacEntry,
     MgmtIpConfig,
+    PoEClass,
     PoEDetect,
     PoEStatus,
     PortSpeed,
@@ -48,6 +49,7 @@ from ...models import (
     SyslogConfig,
     SyslogServer,
     VLANInfo,
+    poe_word,
     privileged_access,
     syslog_severity,
 )
@@ -565,6 +567,8 @@ def parse_lldp(text: str) -> list[LLDPNeighbor]:
 _POE_INTF_HDR = "Intf"
 _POE_OUTPUT_MW_HDR = "Power (mW)"  # the live draw, NOT "Max Power (mW)"
 _POE_STATUS_HDR = "Status"  # the PSE state, NOT "Fault Status"
+_POE_MAX_MW_HDR = "Max Power (mW)"
+_POE_CLASS_HDR = "Class"
 
 _POE_DETECT_TEXT: dict[str, PoEDetect] = {
     "delivering": PoEDetect.DELIVERING,
@@ -585,17 +589,31 @@ def parse_poe(text: str) -> list[PoEStatus]:
     other than "Disabled" is admin-enabled (a searching/delivering PSE port is
     administratively on). Documented inference, not a fabricated field.
 
+    ``max_power_mw`` and ``pd_class`` are the ``Max Power (mW)`` and ``Class``
+    columns. The table's ``High Power`` Yes/No column says whether the port
+    supports high power; it is not the configured mode (the gsm7252ps prints Yes
+    on ports whose web page says mode ``Disable``), so it is not reported as one.
+
     Columns are keyed by HEADER NAME, not a fixed index, because the M4300 image
     drops the ``Temperature`` column the gsm7252ps prints -- see ``header_columns``.
+    A table without one of the columns read here, or without a port, raises.
     """
     names = header_columns(text)
-    try:
-        intf_i = names.index(_POE_INTF_HDR)
-        mw_i = names.index(_POE_OUTPUT_MW_HDR)
-        status_i = names.index(_POE_STATUS_HDR)
-    except ValueError:
-        return []
-    last = max(intf_i, mw_i, status_i)
+    wanted = (
+        _POE_INTF_HDR,
+        _POE_OUTPUT_MW_HDR,
+        _POE_STATUS_HDR,
+        _POE_MAX_MW_HDR,
+        _POE_CLASS_HDR,
+    )
+    missing = [name for name in wanted if name not in names]
+    if missing:
+        found = names or f"no table in {text.strip()[:200]!r}"
+        raise CliCommandError(
+            f"show poe port info all: no column {missing}; found {found}"
+        )
+    intf_i, mw_i, status_i, max_i, class_i = map(names.index, wanted)
+    last = max(intf_i, mw_i, status_i, max_i, class_i)
     out: list[PoEStatus] = []
     for cells in iter_table_rows(text):
         if len(cells) <= last:
@@ -614,8 +632,12 @@ def parse_poe(text: str) -> list[PoEStatus]:
                 admin_enabled=detect is not PoEDetect.DISABLED,
                 detect=detect,
                 power_mw=_int(cells[mw_i]),
+                max_power_mw=_int(cells[max_i]),
+                pd_class=poe_word(PoEClass, cells[class_i]),
             )
         )
+    if not out:
+        raise CliCommandError("show poe port info all: the table has no port rows")
     return out
 
 

@@ -1,17 +1,20 @@
 from __future__ import annotations
 
+import contextlib
+
 import pytest
 
+from http_specs import GS305EP_POE_PAGE
 from netgear_switch.config import SwitchConfig
 from netgear_switch.errors import UnsupportedCapabilityError
 from netgear_switch.models import VlanMode
 from netgear_switch.protocols.snmp import oids
 from netgear_switch.protocols.snmp.client import SnmpRow
 from netgear_switch.protocols.snmp.write import SetVarbind, encode_port_bitmap
-from netgear_switch.registry import get_model
+from netgear_switch.registry import Backend, get_model
 from netgear_switch.snmp_write import PoeCycleTimeouts
 from netgear_switch.sync_api import SyncSwitch, detect_model
-from snmp_fakes import walk_by_prefix
+from snmp_fakes import walk_by_prefix, whole_poe_table
 
 
 class FakeClient:
@@ -112,6 +115,9 @@ def test_lazy_cli_session_defers_build_until_first_command() -> None:
         ) -> str:
             return f"wm:{command}:{prestuff}"
 
+        def run_reload(self, command: str = "reload") -> None:
+            self.reloaded = command
+
         def close(self) -> None:
             self.closed = True
 
@@ -132,6 +138,8 @@ def test_lazy_cli_session_defers_build_until_first_command() -> None:
     assert builds["n"] == 1  # built on first command
     assert lazy.run_scp_copy("copy scp://x", "pw") == "scp:copy scp://x"
     assert lazy.run_write_memory(prestuff=True) == "wm:write memory:True"
+    lazy.run_reload("reload")
+    assert built[0].reloaded == "reload"
     assert builds["n"] == 1  # reused, not rebuilt
 
     lazy.close()
@@ -181,10 +189,7 @@ def test_snapshot_on_plus_model_uses_nsdp_and_skips_unsupported_sections() -> No
         def login(self) -> None: ...
         def get_page(self, path: str) -> str:
             if path == "/getPoePortStatus.cgi":
-                return (
-                    '<tr class="portID"><td>1</td><td>Delivering</td>'
-                    "<td>12800</td></tr>"
-                )
+                return GS305EP_POE_PAGE
             return "<input name='hash' value='h'>"
 
         def post_form(self, path: str, data: dict[str, str]) -> str:
@@ -263,10 +268,14 @@ def _all_writes_tables() -> dict[str, list[SnmpRow]]:
     tables = _ports_tables()
     tables.update(
         {
-            oids.PETH_PSE_PORT_TABLE: [
-                SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.3.1.1", 1, "INTEGER"),
-                SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.6.1.1", 3, "INTEGER"),
-            ],
+            oids.PETH_PSE_PORT_TABLE: whole_poe_table(
+                [
+                    SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.3.1.1", 1, "INTEGER"),
+                    SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.6.1.1", 3, "INTEGER"),
+                    SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.7.1.1", 4, "INTEGER"),
+                    SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.10.1.1", 1, "INTEGER"),
+                ]
+            ),
             oids.DOT1Q_PVID: [SnmpRow(f"{oids.DOT1Q_PVID}.1", 1, "Gauge32")],
             oids.DOT1Q_VLAN_STATIC_NAME: [
                 SnmpRow(
@@ -334,10 +343,12 @@ class AllWritesRecordingClient(FakeClient):
             port = int(vb.oid.rsplit(".", 1)[1])
             on = int(vb.value) == 1
             pse = oids.PETH_PSE_PORT_TABLE
-            self._tables[pse] = [
-                SnmpRow(f"{pse}.3.1.{port}", 1 if on else 2, "INTEGER"),
-                SnmpRow(f"{pse}.6.1.{port}", 3 if on else 1, "INTEGER"),
-            ]
+            self._tables[pse] = whole_poe_table(
+                [
+                    SnmpRow(f"{pse}.3.1.{port}", 1 if on else 2, "INTEGER"),
+                    SnmpRow(f"{pse}.6.1.{port}", 3 if on else 1, "INTEGER"),
+                ]
+            )
             self._tables[oids.IF_OPER_STATUS] = [
                 SnmpRow(f"{oids.IF_OPER_STATUS}.{port}", 1 if on else 2, "INTEGER")
             ]
@@ -717,10 +728,7 @@ def test_gs305ep_poe_needs_an_explicit_http_backend() -> None:
         def login(self) -> None: ...
         def get_page(self, path: str) -> str:
             if path == "/getPoePortStatus.cgi":
-                return (
-                    '<tr class="portID"><td>1</td><td>Delivering</td>'
-                    "<td>12800</td></tr>"
-                )
+                return GS305EP_POE_PAGE
             return "<input name='hash' value='h'>"
 
         def post_form(self, path: str, data: dict[str, str]) -> str:
@@ -850,9 +858,7 @@ def test_http_password_resolved_lazily(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_http_client_closed_after_http_routed_op(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # HTTP is the only one of the three backends holding a persistent
-    # connection (SNMP/NSDP build fresh per call and need no teardown); the
-    # facade must close any HttpClient IT builds, via context-manager exit.
+    # The facade must close any HttpClient IT builds, via context-manager exit.
     from netgear_switch.registry import get_model
     from netgear_switch.sync_api import SyncSwitch
 
@@ -864,10 +870,7 @@ def test_http_client_closed_after_http_routed_op(
 
         def get_page(self, path: str) -> str:
             if path == "/getPoePortStatus.cgi":
-                return (
-                    '<tr class="portID"><td>1</td><td>Delivering</td>'
-                    "<td>12800</td></tr>"
-                )
+                return GS305EP_POE_PAGE
             return "<input name='hash' value='h'>"
 
         def post_form(self, path: str, data: dict[str, str]) -> str:
@@ -911,10 +914,7 @@ def test_injected_http_client_is_never_closed_by_facade() -> None:
 
         def get_page(self, path: str) -> str:
             if path == "/getPoePortStatus.cgi":
-                return (
-                    '<tr class="portID"><td>1</td><td>Delivering</td>'
-                    "<td>12800</td></tr>"
-                )
+                return GS305EP_POE_PAGE
             return "<input name='hash' value='h'>"
 
         def post_form(self, path: str, data: dict[str, str]) -> str:
@@ -935,6 +935,114 @@ def test_injected_http_client_is_never_closed_by_facade() -> None:
         sw.get_poe(backend=Backend.HTTP)
     # __exit__ ran close() above; no AssertionError means the injected
     # session's close() was correctly never invoked.
+
+
+# --- close() ends every session the facade built ---------------------------
+
+
+class _CliSpy:
+    """A CLI session that records being closed, and can fail to close."""
+
+    def __init__(self, *, fail: bool = False) -> None:
+        self.closes = 0
+        self._fail = fail
+
+    def run(self, command: str) -> str:
+        return ""
+
+    def close(self) -> None:
+        self.closes += 1
+        if self._fail:
+            raise OSError("the link is gone")
+
+
+def _switch_with_built_cli(
+    monkeypatch: pytest.MonkeyPatch, sessions: list[_CliSpy], key: str = "gsm7252ps"
+) -> SyncSwitch:
+    pending = iter(sessions)
+    monkeypatch.setattr(
+        "netgear_switch.sync_api.build_sync_cli_client",
+        lambda host, username, password, model: next(pending),
+    )
+    return SyncSwitch(get_model(key), "sw.example", http_password="x")
+
+
+@pytest.mark.parametrize(
+    ("key", "backend"),
+    [("gsm7252ps", Backend.SSH), ("gsm7228ps", Backend.TELNET)],
+)
+def test_close_ends_the_cli_sessions_the_facade_built(
+    monkeypatch: pytest.MonkeyPatch, key: str, backend: Backend
+) -> None:
+    """The reader and the writer each open one. Unclosed, the long-lived MCP
+    server left an SSH or telnet login behind on the switch per call."""
+    spies = [_CliSpy(), _CliSpy(), _CliSpy()]
+    sw = _switch_with_built_cli(monkeypatch, spies, key)
+    sw._read(lambda r: r.session.run("x"), backend)
+    sw._write(lambda w: w.session.run("x"), backend)
+    sw.close()
+    sw.close()  # safe twice: nothing is closed again
+    assert [s.closes for s in spies] == [1, 1, 0]
+    # An op after close() opens a new session, which the next close() ends.
+    sw._read(lambda r: r.session.run("x"), backend)
+    sw.close()
+    assert [s.closes for s in spies] == [1, 1, 1]
+
+
+def test_an_injected_cli_session_is_never_closed_by_the_facade() -> None:
+    spy = _CliSpy()
+    with SyncSwitch(get_model("gsm7252ps"), "sw.example", cli_client=spy) as sw:
+        sw._read(lambda r: r.session.run("x"), Backend.SSH)
+    assert spy.closes == 0
+
+
+def test_one_failing_close_neither_stops_the_others_nor_hides_the_error(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    spies = [_CliSpy(fail=True), _CliSpy()]
+    http = _CliSpy()
+    monkeypatch.setattr(
+        "netgear_switch.sync_api.build_sync_http_client",
+        lambda host, password, model: http,
+    )
+    sw = _switch_with_built_cli(monkeypatch, spies)
+    sw._read(lambda r: r.session.run("x"), Backend.SSH)
+    sw._write(lambda w: w.session.run("x"), Backend.SSH)
+    sw._http_session()
+    with pytest.raises(ValueError, match="the original error"), sw:
+        raise ValueError("the original error")
+    assert [s.closes for s in (*spies, http)] == [1, 1, 1]
+    [record] = caplog.records
+    assert "sw.example" in record.getMessage()
+    assert "gsm7252ps" in record.getMessage()
+    assert "the link is gone" in caplog.text
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_close_during_a_certificate_upload_hides_nothing(
+    monkeypatch: pytest.MonkeyPatch, fails: bool
+) -> None:
+    """As by another thread. The upload's own result is reported, and the session,
+    which the upload may have reopened, is closed when it ends."""
+    spy = _CliSpy()
+    sw = _switch_with_built_cli(monkeypatch, [spy])
+
+    def upload(session: _CliSpy, **_kw: object) -> None:
+        assert session is spy
+        sw.close()
+        assert spy.closes == 1
+        if fails:
+            raise RuntimeError("the copy was refused")
+
+    monkeypatch.setattr("netgear_switch.sync_api.deploy_certificate_scp", upload)
+    with (
+        pytest.raises(RuntimeError, match="the copy was refused")
+        if fails
+        else contextlib.nullcontext()
+    ):
+        sw.upload_certificate_scp(scp_source="s@h", scp_password="x", remote_dir="/s")
+    assert spy.closes == 2
+    assert sw._built_cli_sessions == []
 
 
 # --- Task 2: model detection (detect_model / SyncSwitch.identify) ----------

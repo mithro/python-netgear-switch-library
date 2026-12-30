@@ -1036,6 +1036,47 @@ _GSM7252PS_POE = {
     48: (True, 2, 0),
 }
 
+# port -> powered device's class, from the same switch's PoE page
+# (tests/fixtures/http/gsm7252ps_poeInterfaceConfiguration.html). Ports 6, 19, 23,
+# 28 and 34 had no device then; theirs is from tests/fixtures/snmp/gsm7252ps_poe.txt.
+_GSM7252PS_POE_CLASS = {
+    1: 4,
+    2: 3,
+    3: 4,
+    4: 0,
+    5: 4,
+    6: 4,
+    7: 0,
+    8: 4,
+    9: 0,
+    11: 4,
+    12: 4,
+    13: 4,
+    14: 0,
+    17: 4,
+    18: 4,
+    19: 4,
+    20: 4,
+    22: 4,
+    23: 4,
+    24: 4,
+    25: 4,
+    26: 4,
+    27: 4,
+    28: 0,
+    30: 4,
+    31: 4,
+    32: 4,
+    33: 4,
+    34: 4,
+    37: 4,
+    38: 4,
+    41: 3,
+    42: 4,
+    46: 4,
+    47: 4,
+}
+
 
 def seed_gsm7252ps() -> VirtualSwitchState:
     """Build a GSM7252PS (52-port, 48-PoE) state from the REAL capture.
@@ -1145,7 +1186,22 @@ def seed_gsm7252ps() -> VirtualSwitchState:
     pvids = dict(_GSM7252PS_PVIDS)
 
     poe = {
-        port: PoeSim(admin=admin, detect=detect, power_mw=power_mw)
+        # Configuration from the same PoE page: only ports 1-8 support high
+        # power, and every port is otherwise configured alike.
+        port: PoeSim(
+            admin=admin,
+            detect=detect,
+            power_mw=power_mw,
+            high_power=port <= 8,
+            max_power_mw=32000 if port <= 8 else 18000,
+            priority="Low",
+            snmp_priority=4,
+            power_mode="Disable",
+            limit_type="User",
+            limit_mw=15400,
+            detection_type="802.3af 4point Only",
+            device_class=_GSM7252PS_POE_CLASS.get(port),
+        )
         for port, (admin, detect, power_mw) in _GSM7252PS_POE.items()
     }
 
@@ -1279,6 +1335,9 @@ def seed_gsm7252ps() -> VirtualSwitchState:
             "telnet": ServiceSim(enabled=False),
         },
         hostname="sw-netgear-gsm7252ps-s1.welland.mithis.com",
+        # The prompt recorded for this image is "(GSM7252PS) #" (see
+        # transport/cli/session.py); its running-config has no hostname line.
+        cli_prompt_name="GSM7252PS",
         nsdp_mac=b"\xe0\x91\xf5\x0c\xd6\xdb",  # captured System MAC Address
         # Illustrative sysDescr text -- NOT a captured real firmware string;
         # its only requirement is containing the model name "GSM7252PS" so
@@ -1629,6 +1688,30 @@ _GSM7228PS_PVIDS: dict[int, int] = {
     52: 1,
 }
 
+_GSM7228PS_POE_CLASS = {
+    2: 3,
+    3: 0,
+    6: 0,
+    7: 0,
+    8: 0,
+    **dict.fromkeys(range(9, 15), 3),
+    **dict.fromkeys(range(18, 26), 0),
+    26: 4,
+    30: 4,
+    33: 4,
+    34: 4,
+    35: 4,
+    36: 4,
+    38: 4,
+    41: 4,
+    42: 0,
+    43: 4,
+    44: 4,
+    46: 0,
+    47: 4,
+    48: 0,
+}
+
 _GSM7228PS_POE: dict[int, tuple[bool, int, int]] = {
     1: (True, 2, 0),
     2: (True, 2, 0),
@@ -1742,7 +1825,26 @@ def seed_gsm7228ps() -> VirtualSwitchState:
     pvids = dict(_GSM7228PS_PVIDS)
 
     poe = {
-        port: PoeSim(admin=admin, detect=detect, power_mw=power_mw)
+        # Configuration from the switch's PoE page (tests/fixtures/http/
+        # gsm7228ps_poeInterfaceConfiguration.html). Port 47 alone differs. The
+        # classes of ports 42, 44, 46 and 48 are of the devices seen there or over
+        # the CLI, the rest from tests/fixtures/snmp/gsm7228ps_poe.txt.
+        port: PoeSim(
+            admin=admin,
+            detect=detect,
+            power_mw=power_mw,
+            high_power=True,
+            max_power_mw=30000,
+            priority="Low",
+            snmp_priority=4,
+            power_mode="Disable" if port == 47 else "802.3at",
+            limit_type="User",
+            limit_mw=30000,
+            detection_type=(
+                "802.3af 4point and Legacy" if port == 47 else "802.3af 4point Only"
+            ),
+            device_class=_GSM7228PS_POE_CLASS.get(port),
+        )
         for port, (admin, detect, power_mw) in _GSM7228PS_POE.items()
     }
 
@@ -1866,6 +1968,8 @@ def seed_gsm7228ps() -> VirtualSwitchState:
             rows=list(S3300_EVENT_LOG.rows),
         ),
         hostname="sw-netgear-s3300-1",
+        # Read live on 10.1.5.11, 2026-07-30: "(manage-sw-netgear-s3300-1) >".
+        cli_prompt_name="manage-sw-netgear-s3300-1",
         nsdp_mac=b"\x08\xbd\x43\x6b\xb8\xd8",  # captured base/System MAC
         # REAL captured identity: the S3300-52X-PoE+'s actual sysDescr and
         # sysObjectID (1.3.6.1.4.1.4526.100.10.19 -- the product identifier,
@@ -2501,6 +2605,9 @@ def seed_m4300_24x() -> VirtualSwitchState:
             "telnet": ServiceSim(enabled=True),
         },
         hostname="sw-netgear-m4300-24x",
+        # INFERRED, no prompt was captured on this switch: the configured
+        # `hostname` of its running-config, which is what the S3300 shows.
+        cli_prompt_name="sw-netgear-m4300-24x",
         model_key="m4300-24x",
         ports=ports,
         vlans=vlans,
@@ -2665,6 +2772,23 @@ def seed_m4300_16x() -> VirtualSwitchState:
         15: PoeSim(admin=True, detect=2, power_mw=0),
         16: PoeSim(admin=True, detect=2, power_mw=0),
     }
+    # Configuration from the switch's PoE page (tests/fixtures/http/
+    # m4300_16x_poeInterfaceConfiguration.html), identical on all 16 ports.
+    for psim in poe.values():
+        psim.high_power = True
+        psim.max_power_mw = 30000
+        psim.priority = "Low"
+        psim.snmp_priority = 4
+        psim.power_mode = "802.3at"
+        psim.limit_type = "Dot3AF"
+        psim.limit_mw = 30000
+        psim.detection_type = "802.3af 4point Only"
+    # Port 11 was idle in every capture that shows a class, so its device's class
+    # is not known and the fake answers its stand-in (PoeSim.shown_class). Ports 5
+    # and 8 are from tests/fixtures/snmp/m4300_16x_poe.txt.
+    poe[5].device_class = 4
+    poe[8].device_class = 3
+    poe[12].device_class = 4
     sensors = [
         SensorSim(kind="fan", instance="0", raw="4200"),
         SensorSim(kind="fan", instance="1", raw="4080"),
@@ -2701,6 +2825,10 @@ def seed_m4300_16x() -> VirtualSwitchState:
         # Measured 2026-08-02: sysName and `show hosts` both report this on the
         # real switch. Was empty here, which no real FASTPATH switch is.
         hostname="sw-netgear-m4300-16x-poe-s2",
+        # INFERRED, no prompt was captured on this switch: the configured
+        # `hostname` of its running-config (10.1.5.20, 2026-08-02), which is
+        # what the S3300 shows.
+        cli_prompt_name="manage-sw-netgear-m4300-16x-poe-s2",
         model_key="m4300-16x",
         ports=ports,
         vlans=vlans,
@@ -2895,7 +3023,18 @@ def seed_gs728tpp() -> VirtualSwitchState:
     # out by ifType; seeding them keeps that filter honest work rather than a
     # no-op against a mock that never presents the case.
     pvids.update(dict.fromkeys(range(1000, 1008), 1))
-    poe = {p: PoeSim(admin=True, detect=2, power_mw=0) for p in range(1, 25)}
+    # Priority and limit from tests/fixtures/http/gs728tpp_poe.xml.
+    poe = {
+        p: PoeSim(
+            admin=True,
+            detect=2,
+            power_mw=0,
+            priority="Low",
+            snmp_priority=3,
+            limit_mw=30000,
+        )
+        for p in range(1, 25)
+    }
     # A subset of the real dynamic FDB (VLANs 1 and 5, on physical ports).
     macs = [
         MacSim(vlan=1, mac_bytes=(0x00, 0x0A, 0xFA, 0x24, 0x28, 0xD8), bridge_port=24),

@@ -72,7 +72,7 @@ def test_get_renders_the_first_vlan_byte_for_byte(
     emx: tuple[VirtualSwitch, HttpClient],
 ) -> None:
     _, client = emx
-    assert client.get_page(_PAGE) == _capture(1, client._token)
+    assert client.get_page(_PAGE) == _capture(1, client._login.token)
 
 
 @pytest.mark.parametrize("vid", _VIDS[1:])
@@ -83,7 +83,7 @@ def test_select_renders_each_vlan_byte_for_byte(
     change) renders the requested VLAN, identically to the real capture."""
     _, client = emx
     assert _post(client, VLAN_ID=str(vid), vlanIdSel="1") == _capture(
-        vid, client._token
+        vid, client._login.token
     )
 
 
@@ -149,7 +149,7 @@ def test_select_carrying_hiddenmem_applies_nothing(
         vid: (set(v.member), set(v.untagged)) for vid, v in sw.state.vlans.items()
     }
     page = _post(client, VLAN_ID="90", vlanIdSel="1", hiddenMem="1111121122", ACTION="")
-    assert page == _capture(90, client._token)
+    assert page == _capture(90, client._login.token)
     assert before == {
         vid: (set(v.member), set(v.untagged)) for vid, v in sw.state.vlans.items()
     }
