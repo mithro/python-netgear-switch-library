@@ -14,7 +14,10 @@ reports ``admin_enabled=True``, ``name=None``), so port equality is on
 (neither backend's VLAN name is compared -- both are ``None`` here anyway).
 A real HTTP<->NSDP diff against live hardware is the same comparison run against
 ``10.1.5.25``; it is not a CI test because that switch rate-limits NSDP hard
-(see the live-hardware memory notes)."""
+(see the live-hardware memory notes).
+
+The PoE configuration fields are compared in ``test_poe_config.py``, over every
+backend of every PSE model."""
 
 from __future__ import annotations
 

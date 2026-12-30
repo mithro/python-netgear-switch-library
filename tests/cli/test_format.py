@@ -142,9 +142,12 @@ def test_poe_table_distinguishes_admin_and_detect_columns() -> None:
     ]
     text = fmt.poe_table(entries)
     assert text == (
-        "Port  Admin     Detect      Power(mW)\n"
-        "1     enabled   searching   1500     \n"
-        "2     disabled  delivering  -        "
+        "Port  Admin     Detect      Power(mW)  Class  Priority  Mode  LimitType  "
+        "Limit(mW)  Max(mW)  Detection\n"
+        "1     enabled   searching   1500       -      -         -     -          "
+        "-          -        -        \n"
+        "2     disabled  delivering  -          -      -         -     -          "
+        "-          -        -        "
     )
 
 

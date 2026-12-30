@@ -123,7 +123,7 @@ def _render_poe_status(state: VirtualSwitchState) -> str:
     rows = "".join(
         f'<tr class="portID"><td>{p}</td>'
         f"<td>{_detect_text(psim)}</td>"
-        f"<td>{psim.power_mw}</td></tr>"
+        f"<td>{psim.shown_power_mw}</td></tr>"
         for p, psim in sorted(state.poe.items())
     )
     return f"<html><body>{_hash_input()}<table>{rows}</table></body></html>"
