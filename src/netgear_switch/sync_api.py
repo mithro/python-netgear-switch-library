@@ -141,6 +141,9 @@ class _LazyCliSession:
     def run_write_memory(self, command: str = "write memory", *, prestuff: bool) -> str:
         return self._live().run_write_memory(command, prestuff=prestuff)
 
+    def run_reload(self, command: str = "reload") -> None:
+        self._live().run_reload(command)
+
     def close(self) -> None:
         if self._session is not None:
             self._session.close()

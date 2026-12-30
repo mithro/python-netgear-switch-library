@@ -125,4 +125,5 @@ This is how the project's fixtures and mock seeds are produced — see
 
    ngsw serve --model gsm7228ps --model gs305ep
 
-See :doc:`fake/serving`.
+Each prints the ports of the protocols its model has: SNMP or NSDP, HTTP, and
+SSH and telnet for the FASTPATH command line. See :doc:`fake/serving`.

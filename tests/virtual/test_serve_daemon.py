@@ -7,12 +7,16 @@ printed, that one unbindable model doesn't sink the rest of the fleet, and
 that a pinned port is honoured. Everything runs on short-lived threads with a
 controllable ``stop`` Event so no daemon is ever left running.
 """
+
 from __future__ import annotations
 
 import asyncio
 import io
 import socket
+import sys
 import threading
+
+import pytest
 
 from netgear_switch.protocols.snmp import oids
 from netgear_switch.protocols.snmp.client import SnmpRow
@@ -89,6 +93,18 @@ def test_serve_forever_prints_http_endpoint_for_plus_model() -> None:
     assert f"HTTP tcp/{http_port}" in printed
 
 
+def test_serve_forever_prints_the_cli_endpoints_and_login() -> None:
+    sw = VirtualSwitch(model="m4300-16x", http_password="web")
+    thread, stop, _ready, out, _served = _run_daemon_in_thread([sw])
+    ssh_port, telnet_port = sw.ssh_port, sw.telnet_port
+    stop.set()
+    thread.join(timeout=10)
+    printed = out.getvalue()
+    assert f"SSH  tcp/{ssh_port}" in printed
+    assert f"TELNET tcp/{telnet_port}" in printed
+    assert "cli_username='admin' cli_password='web'" in printed
+
+
 def test_serve_forever_skips_unbindable_and_serves_rest() -> None:
     good = VirtualSwitch(model="gsm7252ps")
     bad = VirtualSwitch(model="gsm7252ps")
@@ -144,3 +160,23 @@ def test_pinned_port_is_honoured() -> None:
         assert sw.port == port
     finally:
         sw.stop()
+
+
+@pytest.mark.parametrize("ssh", [None, True])
+def test_serving_without_paramiko(
+    monkeypatch: pytest.MonkeyPatch, ssh: bool | None
+) -> None:
+    monkeypatch.setitem(sys.modules, "paramiko", None)
+    sw = VirtualSwitch("m4300-16x", ssh=ssh)
+    thread, stop, _ready, out, served = _run_daemon_in_thread([sw])
+    stop.set()
+    thread.join(timeout=10)
+    printed = out.getvalue()
+    assert "SSH tcp/" not in printed
+    if ssh:
+        assert served == [0]
+        assert "[ssh]" in printed
+    else:
+        assert served == [1]
+        assert "TELNET tcp/" in printed
+        assert "cli_username='admin'" in printed

@@ -173,8 +173,9 @@ class _StateInstrum:
     lazily here.
     """
 
-    def __init__(self, view: StateMibView) -> None:
+    def __init__(self, view: StateMibView, lock: threading.Lock) -> None:
         self._view = view
+        self._lock = lock
         rfc1905 = _pysnmp_rfc1905()
         self._no_such_object = rfc1905.noSuchObject
         self._no_such_instance = rfc1905.noSuchInstance
@@ -296,7 +297,16 @@ class _StateInstrum:
         pysnmp's own error path instead of a clean SNMP error (confirmed by
         reading ``CommandResponderBase.process_pdu`` on the installed pysnmp
         v7 — a deviation from the brief's sample, which used ``idx=None``).
+
+        The switch's state lock is held from the snapshot to the rebuild: a CLI or
+        web write that landed in between would be undone by the restore.
         """
+        with self._lock:
+            return self._write_locked(var_binds)
+
+    def _write_locked(
+        self, var_binds: tuple[tuple[Any, Any], ...]
+    ) -> list[tuple[Any, Any]]:
         snapshot = self._view.snapshot_state()
         out: list[tuple[Any, Any]] = []
         try:
@@ -344,8 +354,10 @@ class VirtualSnmpFace:
         community: str = "public",
         host: str = "127.0.0.1",
         port: int = 0,
+        lock: threading.Lock | None = None,
     ) -> None:
         self._view = view
+        self._lock = lock if lock is not None else threading.Lock()
         self._community = community
         self._host = host
         # Requested bind port (0 = ask the OS for an ephemeral one). The
@@ -438,7 +450,7 @@ class VirtualSnmpFace:
             )
 
             snmp_context = context.SnmpContext(engine)
-            snmp_context.context_names[b""] = _StateInstrum(self._view)
+            snmp_context.context_names[b""] = _StateInstrum(self._view, self._lock)
 
             cmdrsp.GetCommandResponder(engine, snmp_context)
             cmdrsp.NextCommandResponder(engine, snmp_context)

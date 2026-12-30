@@ -40,7 +40,7 @@ CLI
 ---
 
 Three transports for one command surface. All three satisfy the ``CliSession``
-protocol — and so does the mock's in-process CLI face.
+protocol — and so does the mock's command interpreter, in process.
 
 .. automodule:: netgear_switch.transport.cli
 

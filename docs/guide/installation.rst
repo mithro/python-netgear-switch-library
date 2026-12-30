@@ -39,6 +39,10 @@ in an HTTP stack, and vice versa.
    * - ``[ssh]``
      - :pypi:`paramiko` (<3), :pypi:`pyserial`
      - The FASTPATH CLI over SSH and over a serial console.
+   * - ``[testing]``
+     - :pypi:`pysnmp`, :pypi:`paramiko` (<5), :pypi:`mcp`
+     - The :doc:`virtual switch <../fake/index>`: its SNMP agent and its SSH
+       listener.
    * - ``[mcp]``
      - :pypi:`mcp`
      - The ``ngsw-mcp`` server (see :doc:`../mcp`).
@@ -57,6 +61,10 @@ in an HTTP stack, and vice versa.
    and an ``ssh-rsa`` (SHA-1) host key, both of which paramiko 3.0 dropped from
    its defaults. The SSH transport also re-inserts those algorithms explicitly,
    so the pin is belt-and-braces — see ``src/netgear_switch/transport/cli/ssh.py``.
+
+   That is about connecting *to* a switch. ``[testing]`` alone allows paramiko 3
+   and 4, because the virtual switch's SSH listener works with them. Paramiko 5
+   lacks the one key exchange the GSM7252PS offers.
 
 The net-snmp system dependency
 ------------------------------

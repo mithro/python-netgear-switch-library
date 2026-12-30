@@ -41,6 +41,8 @@ from .. import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from ..state import VirtualSwitchState
 
 # A virtual (non-real) session token issued to a token-session (GAMBIT)
@@ -144,6 +146,8 @@ class VirtualHttpFace:
         password: str = "password",
         rand: str = "1234",
         port: int = 0,
+        lock: threading.Lock | None = None,
+        on_change: Callable[[], None] = lambda: None,
     ) -> None:
         self.state = state
         self.spec = spec
@@ -174,8 +178,11 @@ class VirtualHttpFace:
         # with no lock of their own, so two overlapping requests (e.g. a
         # sync and an async client hitting the same VirtualSwitch) would
         # race. Serialize just the render/apply critical section on this
-        # single lock rather than the whole request.
-        self._lock = threading.Lock()
+        # single lock rather than the whole request. ``VirtualSwitch`` passes the
+        # lock its CLI sessions use too.
+        self._lock = lock if lock is not None else threading.Lock()
+        # Called, under the lock, after a POST that may have changed the state.
+        self._on_change = on_change
 
     def start(self) -> int:
         face = self
@@ -330,6 +337,7 @@ class VirtualHttpFace:
                 raw = self._raw()
                 with face._lock:
                     response = web_gs728tpp.apply_write(face.state, raw.decode("utf-8"))
+                    face._on_change()
                 self._send(response)
 
             def do_GET(self) -> None:
@@ -444,6 +452,7 @@ class VirtualHttpFace:
                     else:
                         web.apply_form(face.state, face.spec, path, form)
                         page = web.render_page(face.state, face.spec, path, form)
+                    face._on_change()
                 if page is web_gs105pe.NO_REPLY:
                     self.close_connection = True
                     return

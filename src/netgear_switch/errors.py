@@ -15,6 +15,10 @@ class CredentialError(NetgearSwitchError):
     """A required secret could not be resolved from any source."""
 
 
+class MissingDependencyError(NetgearSwitchError):
+    """An optional extra this feature needs is not installed."""
+
+
 class UnknownModelError(NetgearSwitchError):
     """A switch references a model key that is not in the registry."""
 
