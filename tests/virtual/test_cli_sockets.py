@@ -31,6 +31,7 @@ from netgear_switch.http_write import HttpWriter
 from netgear_switch.models import VlanMode
 from netgear_switch.protocols.cli.commands import cli_spec
 from netgear_switch.protocols.http.endpoints import http_spec
+from netgear_switch.protocols.nsdp.protocol import NSDPPacket, Op, Tag, TLVEntry
 from netgear_switch.protocols.snmp import oids
 from netgear_switch.protocols.snmp.write import SetVarbind
 from netgear_switch.registry import MODELS, Backend, get_model
@@ -912,3 +913,25 @@ def test_a_web_write_is_visible_to_a_running_snmp_agent(m4300: VirtualSwitch) ->
     client = PysnmpClient(m4300.host, "public", port=m4300.port)
     (row,) = asyncio.run(client.get([f"{oids.IF_ADMIN_STATUS}.1"]))
     assert row.value == 2
+
+
+def test_an_nsdp_request_waits_for_the_other_faces() -> None:
+    """A web and an NSDP write share the state as a CLI and an SNMP write do."""
+    request = NSDPPacket(
+        op=Op.READ_REQUEST,
+        client_mac=bytes(6),
+        server_mac=bytes(6),
+        sequence=1,
+        tlvs=[TLVEntry(Tag.MODEL, b"")],
+    )
+    with (
+        VirtualSwitch("gs110emx") as sw,
+        socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as conn,
+    ):
+        conn.settimeout(0.5)
+        with sw._state_lock:
+            conn.sendto(request.encode(), (sw.host, sw.port))
+            with pytest.raises(TimeoutError):
+                conn.recv(4096)
+        conn.settimeout(10)
+        assert NSDPPacket.decode(conn.recv(4096)).op == Op.READ_RESPONSE

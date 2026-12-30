@@ -170,19 +170,19 @@ def test_the_console_refuses_commands_after_a_late_answer() -> None:
                     line, _, buf = buf.partition(b"\n")
                     line = line.strip()
                     if line == b"show A":
-                        time.sleep(1.0)
+                        time.sleep(1.5)
                     os.write(master, line + b"\r\nanswer to " + line + b"\r\n(SW) #")
 
     thread = threading.Thread(target=answer, daemon=True)
     thread.start()
     session = ConsoleCliTransport(
-        os.ttyname(slave), "admin", "password", cli_spec(MODEL), timeout=0.4
+        os.ttyname(slave), "admin", "password", cli_spec(MODEL), timeout=0.6
     )
     try:
         session.connect()
         with pytest.raises(CliTransportError, match="show A"):
             session.run("show A")
-        time.sleep(1.0)
+        time.sleep(1.5)
         with pytest.raises(CliTransportError, match=r"'show B' not sent.*connect"):
             session.run("show B")
     finally:
