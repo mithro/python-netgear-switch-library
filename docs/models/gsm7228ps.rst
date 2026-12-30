@@ -30,9 +30,10 @@ What works, over which protocol
    HTTP *read* through this library makes every unsaved change on the switch
    permanent, whoever made it, and a reboot no longer undoes it. Measured on
    10.1.5.11, firmware 6.6.4.26, on 30 December 2026: four web logins, four saves,
-   each in the same second. Telnet logins did not save, and SNMP has no login, so
-   use SNMP (the default) or the CLI if there may be unsaved changes. Not known:
-   whether APPLY in the web UI saves too, and whether other models do this.
+   each in the same second. Telnet logins and SNMP reads did not save, so read over
+   SNMP (the default) or the CLI if there may be unsaved changes. Uploading a
+   certificate always logs in over the web. Not known: whether an SNMP write or
+   APPLY in the web UI saves, and whether other models do this.
 
 Measured behaviour
 ------------------

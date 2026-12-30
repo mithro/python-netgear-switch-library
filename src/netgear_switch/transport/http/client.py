@@ -330,8 +330,8 @@ class HttpClient:
 
     The first request logs in. On gsm7228ps (measured on 10.1.5.11, firmware
     6.6.4.26) EVERY web login makes the switch save its running configuration, so
-    even a read makes all unsaved changes permanent. SNMP and the CLI do not. No
-    other model has been checked.
+    even a read makes all unsaved changes permanent. SNMP reads and telnet logins do
+    not. SNMP writes and other models have not been checked.
     """
 
     def __init__(

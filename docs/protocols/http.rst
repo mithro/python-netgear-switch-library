@@ -75,8 +75,8 @@ Gotchas
 
 **On the S3300-52X, even a read saves the configuration.** Every web login there
 makes the switch save its running configuration, so unsaved changes become
-permanent and a reboot no longer undoes them. SNMP and the CLI do not do this. No
-other model has been checked. See :doc:`../models/gsm7228ps`.
+permanent and a reboot no longer undoes them. SNMP reads and telnet logins do not
+do this. SNMP writes and other models have not been checked. See :doc:`../models/gsm7228ps`.
 
 **The switch answers with a login page instead of the page you asked for.**
 :py:obj:`~netgear_switch.errors.HttpUnexpectedPageError` almost always means the session went away.

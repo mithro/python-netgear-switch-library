@@ -718,11 +718,20 @@ Each web login is followed at once by "UNITMGR[emWeb] ... Configuration propagat
 successful for config type 0". Afterwards the header of the saved configuration
 said "Current SNTP Synchronized Time: Dec 30 05:51:42 2026 UTC".
 
-So on this model even an HTTP read makes unsaved changes permanent. SNMP and the CLI
-do not. It also weakens a reload as the way back from a bad write: after the next
+SNMP reads did not save: `pethMainPseTable` was walked over SNMP v2c at about 05:52,
+after the last web login, and at 06:10 that header still said 05:51:42. SNMP writes
+are not measured.
+
+So on this model even an HTTP read makes unsaved changes permanent, and so does
+`upload_certificate`, which always logs in over the web. It also weakens a reload as the way back from a bad write: after the next
 web login, the saved configuration holds the bad write too. Not known: whether a web
 APPLY saves as well, and whether other models do this. There will be no live HTTP
 run on this switch unless its owner agrees.
+
+The same line, dated Aug 3 02:21:02, was once read as an operator's change to the
+syslog settings. INFERRED now: a web login made it. Not explained: it was the only
+one in the buffer. Older ones may have been overwritten, but that capture was not
+kept, so this cannot be checked.
 
 **M4300: still refused.** `/v1/scripts/_xe_vlanConfiguration.js` is a 404 on the
 -24X (10.1.5.13), whose pages carry their own cell metadata. Its handlers are
