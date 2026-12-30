@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from netgear_switch import http_write
 from netgear_switch.aio_api import AsyncSwitch
 from netgear_switch.capabilities import Support, support
 from netgear_switch.errors import (
@@ -23,6 +24,7 @@ from netgear_switch.errors import (
     WriteVerificationError,
 )
 from netgear_switch.http_write import AsyncHttpWriter, HttpWriter
+from netgear_switch.models import VlanMode
 from netgear_switch.protocols.http import endpoints, forms, parse
 from netgear_switch.registry import Backend, get_model
 from netgear_switch.sync_api import SyncSwitch
@@ -290,8 +292,72 @@ def test_a_pvid_page_missing_a_port_does_not_allow_a_delete(
     assert log == []
 
 
+_PVID_TR = '<tr class="portID">'
+
+
+@_BOTH_APIS
+@pytest.mark.parametrize(
+    ("row", "message"),
+    [
+        (f"{_PVID_TR}<td></td><td>6</td><td>1</td>", "port 6 is shown twice"),
+        (f"{_PVID_TR}<td></td><td>LAG6</td><td>1</td>", "could not parse port/PVID"),
+        (f"{_PVID_TR}<td></td><td>LAG 1</td><td>121</td>", "could not parse port"),
+        (f"{_PVID_TR}<td></td><td>11</td><td>VLAN 4</td>", "could not parse port"),
+        ('<tr class="lagID"><td></td><td>1</td><td>4</td>', "not understood"),
+    ],
+)
+@pytest.mark.parametrize(("op", "args"), [("delete_vlan", (4,)), ("set_pvid", (2, 90))])
+def test_a_pvid_row_that_is_not_one_port_stops_the_write(
+    live: _Live,
+    row: str,
+    message: str,
+    op: str,
+    args: tuple[object, ...],
+    use_async: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Read loosely, the first two replace port 6's PVID, 4, and hide that it is
+    in use. ``set_pvid`` reads the same table."""
+    before = live.everything()
+    render = web_gs110emx.render_pvid
+    end = "\t\t     </table>"
+
+    def with_row(*args: str) -> str:
+        html = render(*args)  # type: ignore[arg-type]
+        assert html.count(end) == 1
+        return html.replace(end, row + end)
+
+    monkeypatch.setattr(web_gs110emx, "render_pvid", with_row)
+    with pytest.raises(HttpUnexpectedPageError, match=message):
+        live.run(op, *args, use_async=use_async)
+    assert live.everything() == before
+
+
+@_BOTH_APIS
+@pytest.mark.parametrize(
+    ("op", "args"),
+    [("set_vlan_membership", (90, 2, VlanMode.EXCLUDED)), ("set_pvid", (2, 90))],
+)
+def test_the_other_vlan_writes_also_refuse_a_list_they_cannot_read(
+    live: _Live,
+    op: str,
+    args: tuple[object, ...],
+    use_async: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    before = live.everything()
+    _edit_pages(monkeypatch, _NEW_ROW, "<tr>" + _NEW_CELLS, after_write=False)
+    with pytest.raises(HttpUnexpectedPageError, match="not understood"):
+        live.run(op, *args, use_async=use_async)
+    assert live.everything() == before
+
+
 _ROW_121 = '<td class="def">121</td>'
 _ERRMSG = '<input type="hidden" name="errMsg"'
+_VLAN_TR = '<tr class="vlanID tableTr">'
+# Put before the end of the VLAN table: one more row, for the VLAN to create.
+_NEW_ROW = "\t\t     </table>\n\t\t   </td>\n\t\t </tr>\n      </table>"
+_NEW_CELLS = f'<td><input name="checkbox"></td><td>{VLAN}</td><td></td></tr>' + _NEW_ROW
 
 
 @_BOTH_APIS
@@ -308,6 +374,11 @@ _ERRMSG = '<input type="hidden" name="errMsg"'
         (_ROW_121, '<td class="def">all</td>', "not a checkbox, a new VLAN id"),
         (_ROW_121, "", "not a checkbox, a new VLAN id"),
         (' data-select-value="Enable"', "", "one 802.1Q VLAN status"),
+        (_NEW_ROW, '<tr class="vlanID">' + _NEW_CELLS, "not understood"),
+        (_NEW_ROW, "<TR class='vlanID tableTr'>" + _NEW_CELLS, "not understood"),
+        (_NEW_ROW, "<tr>" + _NEW_CELLS, "not understood"),
+        ("</form>", _VLAN_TR + _NEW_CELLS + "</form>", "rows on the page"),
+        ('id="tbl1"', 'id="tbl2"', "one table 'tbl1'"),
     ],
 )
 def test_nothing_is_sent_from_an_unexpected_page(
@@ -344,8 +415,103 @@ def test_the_switch_refusal_is_reported_in_its_words(
         return handle
 
     _wrap(monkeypatch, wrapper)
+    log = _record(monkeypatch)
     with pytest.raises(HttpError, match=r"switch refused to .* 'No more room!'"):
         live.run(op, *args, use_async=use_async)
+    assert [bool(form) for form in log] == [False, True, False]  # read back too
+
+
+@_BOTH_APIS
+@_WRITES
+@pytest.mark.parametrize("readable", [True, False])
+def test_a_refusal_that_still_changed_something_reports_both(
+    live: _Live,
+    op: str,
+    args: tuple[object, ...],
+    readable: bool,
+    use_async: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The race: VLANs were turned off, so the form's status erases them all, and
+    the switch then refuses the VLAN itself."""
+    sent: list[bool] = []
+
+    def wrapper(real: Handler) -> Handler:
+        def handle(state: VirtualSwitchState, token: str, form: dict[str, str]) -> str:
+            if form:
+                sent.append(True)
+                state.advanced_dot1q = False
+                real(state, token, form)
+                return web_gs110emx.render_cf8021q(state, token, "No more room!")
+            if sent and not readable:
+                return "<html>busy</html>"
+            return real(state, token, form)
+
+        return handle
+
+    _wrap(monkeypatch, wrapper)
+    with pytest.raises(WriteVerificationError, match="'No more room!'") as error:
+        live.run(op, *args, use_async=use_async)
+    if readable:
+        assert "VLAN 99: '1 2 3 4 5 6 7 8 9 10' -> 'absent'" in str(error.value)
+        assert set(error.value.after[1]) == {1}  # type: ignore[index]
+    else:
+        assert "could not be read back" in str(error.value)
+
+
+@_BOTH_APIS
+@pytest.mark.parametrize(
+    ("guard", "bypass", "op", "args", "message"),
+    [
+        (
+            "_gs110emx_vlan_add_body",
+            lambda page, vlan: forms.gs110emx_vlan_add_form(page, vlan=vlan),
+            "create_vlan",
+            (VLAN, ""),
+            "already exists",
+        ),
+        (
+            "_gs110emx_vlan_delete_body",
+            lambda page, vlan: forms.gs110emx_vlan_delete_form(page, vlan=vlan),
+            "delete_vlan",
+            (4008,),
+            "does not exist",
+        ),
+        (
+            "_require_no_gs110emx_pvid",
+            lambda *args: None,
+            "delete_vlan",
+            (VLAN,),
+            "Change the PVID of port 2 first",
+        ),
+    ],
+    ids=["exists", "missing", "pvid"],
+)
+def test_the_refusal_probes_planned_for_the_live_run(
+    live: _Live,
+    guard: str,
+    bypass: Callable[..., object],
+    op: str,
+    args: tuple[object, ...],
+    message: str,
+    use_async: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Step 3 of the live-run plan: one guard bypassed, all the others in place."""
+    live.run("create_vlan", VLAN, "")
+    if guard == "_require_no_gs110emx_pvid":
+        live.state.vlans[VLAN].member = live.state.vlans[VLAN].untagged = {2}
+        live.state.pvids[2] = VLAN
+    before = live.everything()
+    monkeypatch.setattr(http_write, guard, bypass)
+    with pytest.raises(HttpError, match=f"switch refused to .*{message}"):
+        live.run(op, *args, use_async=use_async)
+    assert live.everything() == before
+    live.state.advanced_dot1q = False  # the guard that must hold for every probe
+    log = _record(monkeypatch)
+    with pytest.raises(HttpUnexpectedPageError, match="'Disable', not 'Enable'"):
+        live.run(op, *args, use_async=use_async)
+    assert log == [{}]
 
 
 @_BOTH_APIS

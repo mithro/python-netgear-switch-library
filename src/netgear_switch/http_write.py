@@ -630,38 +630,61 @@ def _require_no_gs110emx_pvid(html: str, vlan: int, port_count: int) -> None:
         )
 
 
-def _verify_gs110emx_vlans(
-    before: Gs110emxVlanPage, html: str, expected: dict[int, str], what: str, reply: str
-) -> None:
-    """Raise unless the whole VLAN page reads back exactly as expected.
+def _gs110emx_vlan_changes(before: Gs110emxVlanPage, after: Gs110emxVlanPage) -> str:
+    """What differs between two readings of the VLAN page, or ``""``."""
+    changes = [
+        f"VLAN {vid}: {before.vlans.get(vid, 'absent')!r} -> "
+        f"{after.vlans.get(vid, 'absent')!r}"
+        for vid in sorted({*before.vlans, *after.vlans})
+        if before.vlans.get(vid) != after.vlans.get(vid)
+    ]
+    if after.status != before.status:
+        changes.insert(0, f"802.1Q VLANs: {before.status!r} -> {after.status!r}")
+    return "; ".join(changes)
 
-    Every VLAN's id and ports and the page's 802.1Q status, not just the one VLAN:
-    this page can also erase all of them. ``html`` is the page read afterwards and
-    ``reply`` the answer to the write.
+
+def _check_gs110emx_vlan_write(
+    before: Gs110emxVlanPage,
+    after: Gs110emxVlanPage,
+    expected: dict[int, str],
+    what: str,
+    reply: str,
+) -> None:
+    """Raise unless the switch accepted the write and did that and nothing else.
+
+    Every VLAN's id and ports and the page's 802.1Q status are compared, not just
+    the one VLAN: this page can also erase all of them. That holds for a refusal
+    too. The form carries the 802.1Q status, so the switch might refuse the VLAN and
+    still act on the rest; the caller hears both. ``reply`` is the answer to the
+    write and ``after`` the page read afterwards.
     """
-    after = parse.parse_gs110emx_vlan_page(html)
-    if (after.status, after.vlans) != (before.status, expected):
+    err = parse.parse_gs110emx_err_msg(reply)
+    changes = _gs110emx_vlan_changes(before, after)
+    if err and not changes:
+        raise HttpError(f"Cf8021q.html: switch refused to {what}; it said: {err!r}")
+    if err or (after.status, after.vlans) != (before.status, expected):
+        said = (
+            f"the switch refused, saying {err!r}, but the VLAN table changed"
+            if err
+            else "the VLAN table did not read back as expected"
+        )
         raise WriteVerificationError(
-            f"{what}: the VLAN table did not read back as expected"
-            f"{_empty_apply_reply_note(reply)}",
+            f"{what}: {said}{_empty_apply_reply_note(reply)} "
+            f"(changes: {changes or 'none'})",
             before=(before.status, before.vlans),
             after=(after.status, after.vlans),
         )
 
 
-def _raise_on_gs110emx_vlan_refusal(reply: str, what: str) -> None:
-    err = parse.parse_gs110emx_err_msg(reply)
-    if err:
-        raise HttpError(f"Cf8021q.html: switch refused to {what}; it said: {err!r}")
-
-
 def _gs110emx_vlans_unread(
-    before: Gs110emxVlanPage, what: str, exc: HttpError
+    before: Gs110emxVlanPage, what: str, reply: str, exc: HttpError
 ) -> WriteVerificationError:
     """The error for a VLAN write that WAS sent, but could not be read back."""
+    err = parse.parse_gs110emx_err_msg(reply)
+    said = f" The switch said: {err!r}." if err else ""
     return WriteVerificationError(
         f"{what} was sent, but the VLAN table could not be read back, so whether "
-        f"it took effect is unknown: {exc}",
+        f"it took effect is unknown.{said} Reading failed with: {exc}",
         before=(before.status, before.vlans),
         after=None,
     )
@@ -1314,13 +1337,12 @@ class HttpWriter:
         before = parse.parse_gs110emx_vlan_page(self.session.get_page(path))
         what = f"create VLAN {vlan}"
         reply = self.session.post_form(path, _gs110emx_vlan_add_body(before, vlan))
-        _raise_on_gs110emx_vlan_refusal(reply, what)
         expected = {**before.vlans, vlan: ""}
         try:
-            html = self.session.get_page(path)
-            _verify_gs110emx_vlans(before, html, expected, what, reply)
+            after = parse.parse_gs110emx_vlan_page(self.session.get_page(path))
         except HttpError as exc:
-            raise _gs110emx_vlans_unread(before, what, exc) from exc
+            raise _gs110emx_vlans_unread(before, what, reply, exc) from exc
+        _check_gs110emx_vlan_write(before, after, expected, what, reply)
 
     def _delete_gs110emx_vlan(self, vlan: int) -> None:
         """Delete a VLAN with the Delete button of ``Cf8021q.html``.
@@ -1338,13 +1360,12 @@ class HttpWriter:
         before = parse.parse_gs110emx_vlan_page(self.session.get_page(path))
         what = f"delete VLAN {vlan}"
         reply = self.session.post_form(path, _gs110emx_vlan_delete_body(before, vlan))
-        _raise_on_gs110emx_vlan_refusal(reply, what)
         expected = {vid: ports for vid, ports in before.vlans.items() if vid != vlan}
         try:
-            html = self.session.get_page(path)
-            _verify_gs110emx_vlans(before, html, expected, what, reply)
+            after = parse.parse_gs110emx_vlan_page(self.session.get_page(path))
         except HttpError as exc:
-            raise _gs110emx_vlans_unread(before, what, exc) from exc
+            raise _gs110emx_vlans_unread(before, what, reply, exc) from exc
+        _check_gs110emx_vlan_write(before, after, expected, what, reply)
 
     def _set_gs110emx_membership(
         self, path: str, vlan: int, port: int, mode: VlanMode
@@ -2483,13 +2504,12 @@ class AsyncHttpWriter:
         reply = await self.session.post_form(
             path, _gs110emx_vlan_add_body(before, vlan)
         )
-        _raise_on_gs110emx_vlan_refusal(reply, what)
         expected = {**before.vlans, vlan: ""}
         try:
-            html = await self.session.get_page(path)
-            _verify_gs110emx_vlans(before, html, expected, what, reply)
+            after = parse.parse_gs110emx_vlan_page(await self.session.get_page(path))
         except HttpError as exc:
-            raise _gs110emx_vlans_unread(before, what, exc) from exc
+            raise _gs110emx_vlans_unread(before, what, reply, exc) from exc
+        _check_gs110emx_vlan_write(before, after, expected, what, reply)
 
     async def _delete_gs110emx_vlan(self, vlan: int) -> None:
         """Async twin of ``HttpWriter._delete_gs110emx_vlan`` (see its docs)."""
@@ -2504,13 +2524,12 @@ class AsyncHttpWriter:
         reply = await self.session.post_form(
             path, _gs110emx_vlan_delete_body(before, vlan)
         )
-        _raise_on_gs110emx_vlan_refusal(reply, what)
         expected = {vid: ports for vid, ports in before.vlans.items() if vid != vlan}
         try:
-            html = await self.session.get_page(path)
-            _verify_gs110emx_vlans(before, html, expected, what, reply)
+            after = parse.parse_gs110emx_vlan_page(await self.session.get_page(path))
         except HttpError as exc:
-            raise _gs110emx_vlans_unread(before, what, exc) from exc
+            raise _gs110emx_vlans_unread(before, what, reply, exc) from exc
+        _check_gs110emx_vlan_write(before, after, expected, what, reply)
 
     async def _set_gs110emx_membership(
         self, path: str, vlan: int, port: int, mode: VlanMode

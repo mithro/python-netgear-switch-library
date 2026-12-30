@@ -333,60 +333,101 @@ def parse_gs110emx_port_status(html: str) -> list[PortStatus]:
     return out
 
 
+def _emx_table_rows(
+    html: str, page: str, headers: tuple[str, ...], row_tag: str
+) -> list[list[str]]:
+    """The cells of each data row of a GS110EMX page's ``tbl1`` table.
+
+    Every row must be understood: the table's ``<tr>`` tags must be exactly
+    ``headers`` and then ``row_tag`` for each data row, as in the captures, and no
+    row of that class may stand outside it. A row that was skipped instead could be
+    a VLAN or a PVID the caller is told does not exist.
+    """
+    tables = re.findall(
+        r'<table\b[^>]*\bid="tbl1"[^>]*>(.*?)</table>', html, re.DOTALL | re.I
+    )
+    if len(tables) != 1:
+        raise HttpUnexpectedPageError(
+            f"{page}: expected one table 'tbl1', found {len(tables)}"
+        )
+    tags = re.findall(r"<tr\b[^>]*>", tables[0], re.I)
+    rows = tags[len(headers) :]
+    if tuple(tags[: len(headers)]) != headers or any(tag != row_tag for tag in rows):
+        odd = [t for t in tags if t not in headers and t != row_tag]
+        raise HttpUnexpectedPageError(
+            f"{page}: expected {row_tag} rows after {len(headers)} heading rows, but "
+            f"the table has {len(tags)} rows and these are not understood: {odd[:5]}"
+        )
+    if not rows:
+        raise HttpUnexpectedPageError(f"{page}: expected {row_tag} rows, found none")
+    marker = re.search(r'class="(\w+)', row_tag)
+    assert marker is not None
+    everywhere = re.findall(rf"<tr\b[^>]*\b{marker.group(1)}\b[^>]*>", html, re.I)
+    if len(everywhere) != len(rows):
+        raise HttpUnexpectedPageError(
+            f"{page}: {len(everywhere)} {marker.group(1)} rows on the page, but "
+            f"{len(rows)} in its table"
+        )
+    chunks = re.split(r"<tr\b[^>]*>", tables[0], flags=re.I)[1 + len(headers) :]
+    return [_cells(chunk) for chunk in chunks]
+
+
 def parse_gs110emx_pvids(html: str) -> list[tuple[int, int]]:
     """GS110EMX ``vlan_pvidsetting.html`` ``portID`` rows (OPEN-row shape):
-    [1]=port#, [2]=PVID. GROUNDED in ``gs110emx_pvid.html`` (a real capture)."""
-    rows = _OPEN_ROW_RE.findall(html)
-    if not rows:
-        raise HttpUnexpectedPageError(
-            'vlan_pvidsetting.html: expected <tr class="portID"> rows, found none'
-        )
-    out: list[tuple[int, int]] = []
-    for row in rows:
-        c = _cells(row)
-        if len(c) < 3:
-            raise HttpUnexpectedPageError(
-                f"vlan_pvidsetting.html: expected >=3 <td> columns per portID "
-                f"row, got {len(c)}"
-            )
-        port = _int(c[1])
-        pvid = _int(c[2])
-        if port is None or pvid is None:
+    [1]=port#, [2]=PVID. GROUNDED in ``gs110emx_pvid.html`` (a real capture).
+
+    A port shown twice, or a label that is not a plain port number, raises. No
+    capture shows a row for a LAG, so what one would mean is not known, and reading
+    ``LAG6`` as port 6 would hide that port's own PVID.
+    """
+    pvids: dict[int, int] = {}
+    for c in _emx_table_rows(
+        html,
+        "vlan_pvidsetting.html",
+        ("<tr>", '<tr id="g_1_1" exclusive="">'),
+        '<tr class="portID">',
+    ):
+        if len(c) != 3 or not c[1].isdecimal() or not c[2].isdecimal():
             raise HttpUnexpectedPageError(
                 f"vlan_pvidsetting.html: could not parse port/PVID from row {c!r}"
             )
-        out.append((port, pvid))
-    return out
+        if int(c[1]) in pvids:
+            raise HttpUnexpectedPageError(
+                f"vlan_pvidsetting.html: port {c[1]} is shown twice"
+            )
+        pvids[int(c[1])] = int(c[2])
+    return list(pvids.items())
+
+
+def _emx_vlan_rows(html: str) -> dict[int, str]:
+    """``{VLAN id: "Port Members" cell}`` from ``Cf8021q.html``."""
+    vlans: dict[int, str] = {}
+    for cells in _emx_table_rows(
+        html,
+        "Cf8021q.html",
+        ('<tr class="trBgColor">', '<tr id="g_1_1" class="tableHead">'),
+        '<tr class="vlanID tableTr">',
+    ):
+        if len(cells) != 3 or not cells[1].isdecimal() or int(cells[1]) in vlans:
+            raise HttpUnexpectedPageError(
+                f"Cf8021q.html: VLAN row {cells!r} is not a checkbox, a new VLAN id "
+                "and its ports"
+            )
+        vlans[int(cells[1])] = " ".join(cells[2].split())
+    return vlans
 
 
 def parse_gs110emx_vlan_ids(html: str) -> list[int]:
-    """GS110EMX ``Cf8021q.html`` (Advanced 802.1Q) VLAN list: each
-    ``<tr class="vlanID tableTr">`` row's first ``<td class="def">`` is the VID.
+    """GS110EMX ``Cf8021q.html`` (Advanced 802.1Q) VLAN list. A row that cannot be
+    read raises: a VLAN left out would be reported as one the switch lacks.
     GROUNDED in ``gs110emx_cf8021q.html`` (a real capture)."""
-    ids = re.findall(
-        r'<tr class="vlanID tableTr">.*?<td class="def">\s*(\d+)\s*</td>',
-        html,
-        re.DOTALL,
-    )
-    if not ids:
-        raise HttpUnexpectedPageError(
-            'Cf8021q.html: expected <tr class="vlanID tableTr"> rows with a VID '
-            "cell, found none"
-        )
-    return sorted({int(i) for i in ids})
-
-
-_EMX_VLAN_ROW_RE = re.compile(
-    r'<tr class="vlanID tableTr">(.*?)(?=<tr|</table>)', re.DOTALL
-)
+    return sorted(_emx_vlan_rows(html))
 
 
 def parse_gs110emx_vlan_page(html: str) -> Gs110emxVlanPage:
     """All of the GS110EMX's ``Cf8021q.html`` that a VLAN write depends on.
 
-    Stricter than ``parse_gs110emx_vlan_ids``, which serves the reader: a row that
-    cannot be read, or an id shown twice, raises. GROUNDED in
-    ``gs110emx_cf8021q.html`` (a real capture).
+    GROUNDED in ``gs110emx_cf8021q.html`` (a real capture).
     """
     actions = re.findall(r'<form method="post" action="([^"]*)">', html)
     states = re.findall(r'<tr data-select-value="([^"]*)">', html)
@@ -395,20 +436,7 @@ def parse_gs110emx_vlan_page(html: str) -> Gs110emxVlanPage:
             "Cf8021q.html: expected one form and one 802.1Q VLAN status, found "
             f"{len(actions)} and {len(states)}"
         )
-    vlans: dict[int, str] = {}
-    for row in _EMX_VLAN_ROW_RE.findall(html):
-        cells = _cells(row)
-        if len(cells) != 3 or not cells[1].isdecimal() or int(cells[1]) in vlans:
-            raise HttpUnexpectedPageError(
-                f"Cf8021q.html: VLAN row {cells!r} is not a checkbox, a new VLAN id "
-                "and its ports"
-            )
-        vlans[int(cells[1])] = " ".join(cells[2].split())
-    if not vlans:
-        raise HttpUnexpectedPageError(
-            "Cf8021q.html: expected VLAN rows, found none "
-            f"(802.1Q VLAN status: {states[0]!r})"
-        )
+    vlans = _emx_vlan_rows(html)
     fields = set()
     for tag in re.findall(r"<(?:input|select|textarea|button)\b[^>]*>", html, re.I):
         name = re.search(r"\sname\s*=\s*[\"']?([^\"'\s>]+)", tag, re.I)
