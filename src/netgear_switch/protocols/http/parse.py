@@ -66,7 +66,14 @@ from ...models import (
     privileged_access,
     syslog_severity,
 )
-from .types import FastpathMembership, HttpSysInfo, XuiFormPage, XuiListPage, XuiRow
+from .types import (
+    FastpathMembership,
+    Gs110emxVlanPage,
+    HttpSysInfo,
+    XuiFormPage,
+    XuiListPage,
+    XuiRow,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
@@ -451,6 +458,26 @@ def parse_gs110emx_vlan_ids(html: str) -> list[int]:
     read raises: a VLAN left out would be reported as one the switch lacks.
     GROUNDED in ``gs110emx_cf8021q.html`` (a real capture)."""
     return sorted(_emx_vlan_rows(html))
+
+
+def parse_gs110emx_vlan_page(html: str) -> Gs110emxVlanPage:
+    """All of the GS110EMX's ``Cf8021q.html`` that a VLAN write depends on.
+
+    GROUNDED in ``gs110emx_cf8021q.html`` (a real capture).
+    """
+    actions = re.findall(r'<form method="post" action="([^"]*)">', html)
+    states = _EMX_VLAN_STATUS.findall(html)
+    if len(actions) != 1 or len(states) != 1:
+        raise HttpUnexpectedPageError(
+            "Cf8021q.html: expected one form and one 802.1Q VLAN status, found "
+            f"{len(actions)} and {len(states)}"
+        )
+    vlans = _emx_vlan_rows(html)
+    fields = set()
+    for tag in re.findall(r"<(?:input|select|textarea|button)\b[^>]*>", html, re.I):
+        name = re.search(r"\sname\s*=\s*[\"']?([^\"'\s>]+)", tag, re.I)
+        fields.add(name.group(1) if name else "")
+    return Gs110emxVlanPage(actions[0], states[0], vlans, frozenset(fields))
 
 
 # GS105PE port rows: real firmware writes `<tr class="portID">` on status.cgi /

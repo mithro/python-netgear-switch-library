@@ -513,6 +513,8 @@ class VirtualHttpFace:
         rendered onto the page as ``err_flag=1`` on a **200**, which is how these
         pages report a rejection -- never an HTTP error status.
         """
+        if self.spec.html_dialect is HtmlDialect.GS110EMX:
+            return None  # not an XUI web UI: ``_render_token_page`` serves it
         writes = _xui_write_paths(self.spec)
         page_path = writes.get(path, path)
         if page_path == self.spec.syslog_path:
@@ -741,7 +743,7 @@ class VirtualHttpFace:
                 return web_gs110emx.apply_pvid(self.state, self._token, form)
             return web_gs110emx.render_pvid(self.state, self._token)
         if path == self.spec.vlan_config_path:
-            return web_gs110emx.render_cf8021q(self.state, self._token)
+            return web_gs110emx.handle_cf8021q(self.state, self._token, form)
         if path == self.spec.vlan_membership_path:
             # Select, apply and refusal all share this URL; which one a request
             # is depends on its fields -- see ``handle_vlan_membership``.

@@ -112,6 +112,9 @@ _CLI_BACKENDS = frozenset({Backend.SSH, Backend.TELNET, Backend.CONSOLE})
 #: XML body and never scrapes a token, so "does this UI carry an <input
 #: name='hash'>" is not a question about it. Both ops are LIVE-VERIFIED there
 #: (GS728TPP 10.2.5.10, VLAN 4001 created with its name, then deleted).
+#:
+#: So is a model whose spec sets ``HttpModelSpec.vlan_rows_path``: it has a writer
+#: built for its own page (the GS110EMX).
 _CSRF_HTTP_WRITES = frozenset({"create_vlan", "delete_vlan"})
 
 READ_OPERATIONS: tuple[Operation, ...] = (

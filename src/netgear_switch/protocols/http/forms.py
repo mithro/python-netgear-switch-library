@@ -11,12 +11,19 @@ from __future__ import annotations
 import dataclasses
 from typing import TYPE_CHECKING
 
+from ...errors import HttpUnexpectedPageError
 from ...models import VlanMode
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Mapping
 
-    from .types import FastpathMembership, XuiFormPage, XuiListPage, XuiRow
+    from .types import (
+        FastpathMembership,
+        Gs110emxVlanPage,
+        XuiFormPage,
+        XuiListPage,
+        XuiRow,
+    )
 
 _WIRE = {VlanMode.UNTAGGED: "1", VlanMode.TAGGED: "2", VlanMode.EXCLUDED: "3"}
 
@@ -88,6 +95,96 @@ def gs110emx_membership_apply_form(*, vlan: int, hidden_mem: str) -> dict[str, s
         "hiddenMem": hidden_mem,
         "ACTION": "",
     }
+
+
+# --- GS110EMX VLAN Configuration page (``Cf8021q.html``) ----------------------
+#
+# These are the forms the captured page sent when its buttons were pressed in a
+# browser with the switch's own scripts; ``tests/test_http_gs110emx_vlan_evidence.py``
+# compares them with that record. The session adds ``Gambit``. Never sent to a
+# real switch.
+#
+# ``status`` is the page's radio button. Its other value turns 802.1Q VLANs off,
+# and changing it EITHER way "will erase all current VLAN settings" (function.js,
+# ``alertOnClick``). The browser sends it with every form, so it is sent here too,
+# but only as ``Enable`` and only from a page that already shows ``Enable``.
+_EMX_VLANS_ON = "Enable"
+# Every control on the captured page. ``checkALL`` is sent only when ticked, and
+# ``errMsg`` never: it is disabled.
+_EMX_VLAN_CONTROLS = frozenset(
+    {
+        "Gambit",
+        "status",
+        "ADD_VLANID",
+        "checkALL",
+        "checkbox",
+        "selectedVLANs",
+        "errMsg",
+        "ACTION",
+    }
+)
+
+
+def _checked_gs110emx_vlan_form(
+    page: Gs110emxVlanPage, body: dict[str, str], fields: Collection[str]
+) -> dict[str, str]:
+    """``body``, if nothing in it can change the switch's VLAN mode, or raise.
+
+    The last step of both builders. A control the capture does not show is refused
+    too: it could be another switch-wide action, and what a browser would send for
+    it is not known.
+    """
+    if page.status != _EMX_VLANS_ON:
+        raise HttpUnexpectedPageError(
+            f"{page.action}: Advanced 802.1Q VLANs are {page.status!r}, not "
+            f"{_EMX_VLANS_ON!r}. This form would turn them on, which erases the "
+            "VLAN settings; refusing to send it"
+        )
+    if page.fields != _EMX_VLAN_CONTROLS:
+        raise HttpUnexpectedPageError(
+            f"{page.action}: the page's controls are not the ones captured "
+            f"(differing: {sorted(page.fields ^ _EMX_VLAN_CONTROLS)}); refusing to "
+            "build a VLAN write from it"
+        )
+    if set(body) != set(fields) or body.get("status") != _EMX_VLANS_ON:
+        raise HttpUnexpectedPageError(
+            f"{page.action}: refusing to send a VLAN write with fields "
+            f"{sorted(body)} and status {body.get('status')!r}"
+        )
+    return body
+
+
+def gs110emx_vlan_add_form(page: Gs110emxVlanPage, *, vlan: int) -> dict[str, str]:
+    """The POST body of the Add button. The page has no field for a name."""
+    return _checked_gs110emx_vlan_form(
+        page,
+        {
+            "status": page.status,
+            "ADD_VLANID": str(vlan),
+            "selectedVLANs": "",
+            "ACTION": "Add",
+        },
+        ("status", "ADD_VLANID", "selectedVLANs", "ACTION"),
+    )
+
+
+def gs110emx_vlan_delete_form(page: Gs110emxVlanPage, *, vlan: int) -> dict[str, str]:
+    """The POST body of the Delete button with only ``vlan``'s row ticked.
+
+    ``selectedVLANs`` names the VLAN by its id. The ticked ``checkbox`` has an
+    empty value on every row, so it does not say which one.
+    """
+    return _checked_gs110emx_vlan_form(
+        page,
+        {
+            "status": page.status,
+            "ADD_VLANID": "",
+            "checkbox": "",
+            "selectedVLANs": f"{vlan};",
+            "ACTION": "Delete",
+        },
+        ("status", "ADD_VLANID", "checkbox", "selectedVLANs", "ACTION"),
+    )
 
 
 # FASTPATH VLAN Membership (switching/dot1q/vlan_port_cfg_rw.html) submit flag.

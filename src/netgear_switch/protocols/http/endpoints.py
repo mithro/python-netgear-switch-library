@@ -323,11 +323,11 @@ class HttpModelSpec:
     # -- used for BOTH reads (``submt=0``, the VLAN <select>'s own onChange path)
     # and applies (``submt=16``). See ``parse.parse_fastpath_membership``.
     vlan_membership_post_path: str | None = None
-    # The page that creates and deletes VLANs, for a FASTPATH model where those
-    # requests are established from captures. ``vlan_config_path`` is the READ
-    # page there (``vlanStatus.html``), whose only button is Refresh. ``None`` on
-    # a FASTPATH model means the request is not established; see
-    # ``http_write.FASTPATH_VLAN_WRITE_MISSING``.
+    # The page that creates and deletes VLANs, for a model without a CSRF token
+    # where those requests are established from its own page and scripts. On a
+    # FASTPATH model ``vlan_config_path`` is only the READ page (``vlanStatus.html``,
+    # whose only button is Refresh). ``None`` on a model without a token means the
+    # request is not established; see ``http_write.FASTPATH_VLAN_WRITE_MISSING``.
     vlan_rows_path: str | None = None
     # Whether a create and a delete through ``vlan_rows_path`` have been run on
     # a real switch. While ``False`` the facades refuse to dispatch either one.
@@ -656,6 +656,11 @@ _GS110EMX = HttpModelSpec(
     poe_config_path=None,
     poe_status_path=None,  # confirmed 404 -- no PoE on this model
     vlan_config_path="/iss/specific/Cf8021q.html",
+    # The same page creates and deletes VLANs. What it submits was recorded from
+    # the page and the switch's own scripts in a browser
+    # (tests/browser_gs110emx_vlan_forms.py); it has never been sent to a real
+    # switch, so ``vlan_rows_verified`` stays False.
+    vlan_rows_path="/iss/specific/Cf8021q.html",
     vlan_membership_path="/iss/specific/vlanMembership.html",
     pvid_path="/iss/specific/vlan_pvidsetting.html",
     # LIVE-DISCOVERED 2026-07-31 on 10.1.5.25, the same way the FASTPATH VLAN

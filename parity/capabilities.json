@@ -563,7 +563,7 @@
     "model_key": "gs110emx",
     "backend": "http",
     "operation": "create_vlan",
-    "support": "unsupported",
+    "support": "unverified",
     "reason_nonempty": true,
     "caveat_nonempty": false
   },
@@ -579,7 +579,7 @@
     "model_key": "gs110emx",
     "backend": "http",
     "operation": "delete_vlan",
-    "support": "unsupported",
+    "support": "unverified",
     "reason_nonempty": true,
     "caveat_nonempty": false
   },

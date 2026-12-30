@@ -134,10 +134,12 @@ Three flags gate dispatch, and all appear in these tables as ``?``:
     verify a CLI write either.
 
 ``HttpModelSpec.vlan_rows_verified``
-    Set once a VLAN create and delete through the FASTPATH VLAN Configuration
-    page have been run on a real switch. The GSM7252PS is the one model that has
-    this write, and it was run on 2026-12-30; see :doc:`gsm7252ps`.
+    Set once a VLAN create and delete through the model's VLAN Configuration page
+    have been run on a real switch. The GSM7252PS was run on 2026-12-30; see
+    :doc:`gsm7252ps`. It is ``False`` on the GS110EMX: both operations are written
+    from that switch's own page and scripts and pass against the emulator, but
+    **no live write has been run**, so the facades refuse them over HTTP. Use NSDP.
 
-No registered model is gated off at present. The mechanism is
+No registered model is gated off by the first two flags. The mechanism is
 documented because it is what keeps an unverified backend from quietly becoming
 a source of truth.
