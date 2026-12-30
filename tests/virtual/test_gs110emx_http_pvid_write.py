@@ -26,6 +26,7 @@ from netgear_switch.errors import (
     HttpError,
     HttpUnexpectedPageError,
     ProtectedPortError,
+    WriteVerificationError,
 )
 from netgear_switch.http_read import HttpReader
 from netgear_switch.http_write import AsyncHttpWriter, HttpWriter
@@ -198,3 +199,68 @@ def test_async_writer_matches_sync() -> None:
             sw.stop()
 
     asyncio.run(go())
+
+
+def _without_the_apply(data: dict[str, str]) -> dict[str, str]:
+    """``data`` without its ``ACTION``, so the mock renders the page and applies
+    nothing.
+
+    The reply is then what a switch that took the Apply and did nothing would
+    send: HTTP 200, the table unchanged, ``errMsg`` empty. This is a fault
+    injected to exercise the read-back; no real GS110EMX was seen doing it.
+    """
+    return {k: v for k, v in data.items() if k != "ACTION"}
+
+
+def test_apply_the_switch_ignores_fails_verification(
+    emx: tuple[VirtualSwitch, HttpClient, _Recording],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Nothing but the read-back can notice an Apply that changed nothing."""
+    sw, _, session = emx
+    before = dict(sw.state.pvids)
+    real_post = session.post_form
+    replies: list[str] = []
+
+    def ignore_apply(path: str, data: dict[str, str]) -> str:
+        replies.append(real_post(path, _without_the_apply(data)))
+        return replies[-1]
+
+    monkeypatch.setattr(session, "post_form", ignore_apply)
+    with pytest.raises(WriteVerificationError, match="did not read back") as exc:
+        HttpWriter(session, _MODEL).set_pvid(2, 90)
+    assert (exc.value.before, exc.value.after) == (1, 1)
+    assert [parse.parse_gs110emx_err_msg(r) for r in replies] == [""]
+    assert sw.state.pvids == before
+
+
+def test_async_apply_the_switch_ignores_fails_verification(
+    emx: tuple[VirtualSwitch, HttpClient, _Recording],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sw, _, _ = emx
+    before = dict(sw.state.pvids)
+
+    async def go() -> None:
+        client = AsyncHttpClient(f"127.0.0.1:{sw.http_port}", "password", _SPEC)
+        try:
+            await client.login()
+            real_post = client.post_form
+            replies: list[str] = []
+
+            async def ignore_apply(path: str, data: dict[str, str]) -> str:
+                replies.append(await real_post(path, _without_the_apply(data)))
+                return replies[-1]
+
+            monkeypatch.setattr(client, "post_form", ignore_apply)
+            with pytest.raises(
+                WriteVerificationError, match="did not read back"
+            ) as exc:
+                await AsyncHttpWriter(client, _MODEL).set_pvid(2, 90)
+            assert (exc.value.before, exc.value.after) == (1, 1)
+            assert [parse.parse_gs110emx_err_msg(r) for r in replies] == [""]
+        finally:
+            await client.aclose()
+
+    asyncio.run(go())
+    assert sw.state.pvids == before
