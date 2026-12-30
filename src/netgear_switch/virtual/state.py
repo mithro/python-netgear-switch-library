@@ -440,7 +440,7 @@ class PoeSim:
 
     @property
     def shown_class(self) -> int | None:
-        """The class the switch reports now: only a port delivering power has one.
+        """The class the switch reports now. Only a port delivering power has one.
 
         Every idle row of the three FASTPATH captures reads "Unknown", and every
         delivering row a class (tests/fixtures/{http,cli}). Also ``None`` for a
