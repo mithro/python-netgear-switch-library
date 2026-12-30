@@ -11,7 +11,7 @@ from netgear_switch.protocols.snmp.write import SetVarbind, encode_port_bitmap
 from netgear_switch.registry import get_model
 from netgear_switch.snmp_write import PoeCycleTimeouts
 from netgear_switch.sync_api import SyncSwitch, detect_model
-from snmp_fakes import walk_by_prefix
+from snmp_fakes import walk_by_prefix, whole_poe_table
 
 
 class FakeClient:
@@ -263,12 +263,14 @@ def _all_writes_tables() -> dict[str, list[SnmpRow]]:
     tables = _ports_tables()
     tables.update(
         {
-            oids.PETH_PSE_PORT_TABLE: [
-                SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.3.1.1", 1, "INTEGER"),
-                SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.6.1.1", 3, "INTEGER"),
-                SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.7.1.1", 4, "INTEGER"),
-                SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.10.1.1", 1, "INTEGER"),
-            ],
+            oids.PETH_PSE_PORT_TABLE: whole_poe_table(
+                [
+                    SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.3.1.1", 1, "INTEGER"),
+                    SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.6.1.1", 3, "INTEGER"),
+                    SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.7.1.1", 4, "INTEGER"),
+                    SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.10.1.1", 1, "INTEGER"),
+                ]
+            ),
             oids.DOT1Q_PVID: [SnmpRow(f"{oids.DOT1Q_PVID}.1", 1, "Gauge32")],
             oids.DOT1Q_VLAN_STATIC_NAME: [
                 SnmpRow(
@@ -336,10 +338,12 @@ class AllWritesRecordingClient(FakeClient):
             port = int(vb.oid.rsplit(".", 1)[1])
             on = int(vb.value) == 1
             pse = oids.PETH_PSE_PORT_TABLE
-            self._tables[pse] = [
-                SnmpRow(f"{pse}.3.1.{port}", 1 if on else 2, "INTEGER"),
-                SnmpRow(f"{pse}.6.1.{port}", 3 if on else 1, "INTEGER"),
-            ]
+            self._tables[pse] = whole_poe_table(
+                [
+                    SnmpRow(f"{pse}.3.1.{port}", 1 if on else 2, "INTEGER"),
+                    SnmpRow(f"{pse}.6.1.{port}", 3 if on else 1, "INTEGER"),
+                ]
+            )
             self._tables[oids.IF_OPER_STATUS] = [
                 SnmpRow(f"{oids.IF_OPER_STATUS}.{port}", 1 if on else 2, "INTEGER")
             ]

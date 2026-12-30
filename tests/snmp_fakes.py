@@ -11,10 +11,11 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from netgear_switch.protocols.snmp import oids
+from netgear_switch.protocols.snmp.client import SnmpRow
+
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
-
-    from netgear_switch.protocols.snmp.client import SnmpRow
 
 
 def walk_by_prefix(
@@ -37,4 +38,24 @@ def walk_by_prefix(
         for rows in tables.values()
         for row in rows
         if row.oid == base_oid or row.oid.startswith(base_oid + ".")
+    ]
+
+
+def whole_poe_table(rows: Sequence[SnmpRow], port_count: int = 48) -> list[SnmpRow]:
+    """``rows`` of pethPsePortTable, plus an idle port for each port they leave out.
+
+    A real switch answers for every PoE port, and the reader refuses less. The
+    default is the gsm7252ps's count.
+    """
+    table = oids.PETH_PSE_PORT_TABLE
+    present = {int(row.oid.rsplit(".", 1)[1]) for row in rows}
+    idle = {3: 1, 6: 2, 7: 4}  # admin on, searching, FASTPATH low priority
+    return [
+        *rows,
+        *(
+            SnmpRow(f"{table}.{column}.1.{port}", value, "INTEGER")
+            for port in range(1, port_count + 1)
+            if port not in present
+            for column, value in idle.items()
+        ),
     ]

@@ -16,7 +16,7 @@ from netgear_switch.snmp_read import (
     async_read_system_info,
     read_system_info,
 )
-from snmp_fakes import walk_by_prefix
+from snmp_fakes import walk_by_prefix, whole_poe_table
 
 
 class FakeClient:
@@ -94,12 +94,14 @@ def test_both_readers_carry_the_raw_oper_status():
 def test_get_poe_joins_status_and_vendor_mw():
     tbl = "1.3.6.1.2.1.105.1.1.1"
     tables = {
-        tbl: [
-            SnmpRow(f"{tbl}.3.1.1", "1", "INTEGER"),
-            SnmpRow(f"{tbl}.6.1.1", "3", "INTEGER"),
-            SnmpRow(f"{tbl}.7.1.1", "4", "INTEGER"),
-            SnmpRow(f"{tbl}.10.1.1", "1", "INTEGER"),
-        ],
+        tbl: whole_poe_table(
+            [
+                SnmpRow(f"{tbl}.3.1.1", "1", "INTEGER"),
+                SnmpRow(f"{tbl}.6.1.1", "3", "INTEGER"),
+                SnmpRow(f"{tbl}.7.1.1", "4", "INTEGER"),
+                SnmpRow(f"{tbl}.10.1.1", "1", "INTEGER"),
+            ]
+        ),
         "1.3.6.1.4.1.4526.10.15.1.1.1.2": [
             SnmpRow("1.3.6.1.4.1.4526.10.15.1.1.1.2.1.1", "12800", "Gauge32"),
         ],
@@ -167,12 +169,14 @@ def _full_tables() -> dict[str, list[SnmpRow]]:
         oids.DOT1D_BASE_PORT_IF_INDEX: [
             SnmpRow(f"{oids.DOT1D_BASE_PORT_IF_INDEX}.1", "1", "INTEGER"),
         ],
-        oids.PETH_PSE_PORT_TABLE: [
-            SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.3.1.1", "1", "INTEGER"),
-            SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.6.1.1", "3", "INTEGER"),
-            SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.7.1.1", "4", "INTEGER"),
-            SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.10.1.1", "1", "INTEGER"),
-        ],
+        oids.PETH_PSE_PORT_TABLE: whole_poe_table(
+            [
+                SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.3.1.1", "1", "INTEGER"),
+                SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.6.1.1", "3", "INTEGER"),
+                SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.7.1.1", "4", "INTEGER"),
+                SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.10.1.1", "1", "INTEGER"),
+            ]
+        ),
         vendor.poe_power_mw: [
             SnmpRow(f"{vendor.poe_power_mw}.1.1", "12800", "Gauge32"),
         ],
@@ -268,9 +272,11 @@ def test_get_poe_raises_for_zero_pse_model():
     # never return [] from an empty pethPsePortTable. It must raise BEFORE
     # walking, so even a client that would answer the PoE table raises.
     tables = {
-        oids.PETH_PSE_PORT_TABLE: [
-            SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.3.1.1", "1", "INTEGER"),
-        ],
+        oids.PETH_PSE_PORT_TABLE: whole_poe_table(
+            [
+                SnmpRow(f"{oids.PETH_PSE_PORT_TABLE}.3.1.1", "1", "INTEGER"),
+            ]
+        ),
     }
     r = SnmpReader(FakeClient(tables), get_model("m4300-24x"))
     with pytest.raises(UnsupportedCapabilityError):

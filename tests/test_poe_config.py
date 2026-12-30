@@ -449,11 +449,15 @@ class _AsyncAgent:
         self.agent.set_many(vbs)
 
 
-def _get_poe(agent: _Agent, key: str, *, use_async: bool) -> list[PoEStatus]:
+def _get_poe(
+    agent: _Agent, key: str, *, use_async: bool, config: bool = True
+) -> list[PoEStatus]:
+    """``get_poe``, or without ``config`` the read-back of a write."""
     if use_async:
-        reader = AsyncSnmpReader(_AsyncAgent(agent), get_model(key))
-        return asyncio.run(reader.get_poe())
-    return SnmpReader(agent, get_model(key)).get_poe()
+        aio = AsyncSnmpReader(_AsyncAgent(agent), get_model(key))
+        return asyncio.run(aio.get_poe() if config else aio.get_poe_state())
+    reader = SnmpReader(agent, get_model(key))
+    return reader.get_poe() if config else reader.get_poe_state()
 
 
 @pytest.mark.parametrize("use_async", [False, True])
@@ -468,6 +472,25 @@ def test_a_short_priority_or_class_walk_raises(key: str, use_async: bool) -> Non
     ):
         with pytest.raises(SnmpError, match=message):
             _get_poe(_Agent(tables, cut=column), key, use_async=use_async)
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.parametrize("key", sorted(_SNMP))
+def test_a_poe_table_without_every_port_raises(key: str, use_async: bool) -> None:
+    """Cut at the same port in every column, the rows that are left agree."""
+    count = get_model(key).poe_port_count
+
+    def refused(tables: dict[str, list[SnmpRow]], missing: list[int]) -> None:
+        for config in (True, False):
+            with pytest.raises(SnmpError, match=re.escape(f"missing {missing}")):
+                _get_poe(_Agent(tables), key, use_async=use_async, config=config)
+
+    cut = {
+        oid: [r for r in rows if int(r.oid.rsplit(".", 1)[1]) <= count - 2]
+        for oid, rows in _captured_rows(key).items()
+    }
+    refused(cut, [count - 1, count])
+    refused({}, list(range(1, count + 1)))
 
 
 @pytest.mark.parametrize("use_async", [False, True])

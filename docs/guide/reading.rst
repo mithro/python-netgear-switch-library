@@ -255,8 +255,9 @@ The GS305EP has no captured page with any of these, so all are ``None`` there.
   ``PoEClass.UNKNOWN`` on the GSM7252PS, S3300 and M4300-16X, but class 0 on the
   GS728TPP.
 
-On the GS728TPP, reading priority and class over SNMP roughly doubles the time
-``get_poe`` takes, to an estimated 45 seconds. Its web UI answers in one request.
+On the GS728TPP, ``get_poe`` over SNMP takes 44 seconds in all, about half of it
+for priority and class (measured on 10.2.5.10, 2026-12-30: 44 seconds with the sync
+client, 43 with the async one). Its web UI answers in one request.
 
 These fields are read-only: the library has no operation to change them.
 

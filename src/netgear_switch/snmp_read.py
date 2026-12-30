@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 from .errors import UnsupportedCapabilityError
 from .models import DetectedModel
 from .protocols.snmp import oids, parse
+from .protocols.snmp.client import SnmpError
 from .registry import MODELS, Backend
 
 if TYPE_CHECKING:
@@ -46,7 +47,8 @@ _EVENT_LOG_MAX_REPETITIONS = 50
 #: GETBULK max-repetitions for the async walks of the PoE table. It is net-snmp's
 #: default, with which the sync client reads this table on every PoE model. The
 #: async client's own default, 25, is too many for the GS728TPP: see the note on
-#: ``oids.PETH_PSE_PORT_ADMIN``.
+#: ``oids.PETH_PSE_PORT_ADMIN``. With 10, and ``SwitchModel.snmp_async_timeout``,
+#: ``get_poe`` read all 24 ports of 10.2.5.10 in 43 s (2026-12-30).
 _ASYNC_POE_MAX_REPETITIONS = 10
 
 #: Why the event log is refused, as constants so ``capabilities`` states the
@@ -118,6 +120,23 @@ def _poe_priority_codes(model: SwitchModel) -> Mapping[int, PoEPriority]:
     if oids.has_vendor_oids(model):
         return parse.FASTPATH_POE_PRIORITY
     return parse.STANDARD_POE_PRIORITY
+
+
+def _require_every_poe_port(model: SwitchModel, poe: list[PoEStatus]) -> None:
+    """Refuse a PoE table that was cut short, or is empty.
+
+    Such a walk ends without an error, and cut at one port in every column it looks
+    whole. All four models here answered exactly ports 1 to ``poe_port_count``
+    (gs728tpp 24, gsm7252ps 48, gsm7228ps 48, m4300-16x 16; 2026-12-30).
+    """
+    expected = set(range(1, model.poe_port_count + 1))
+    ports = {p.port for p in poe}
+    if ports != expected:
+        raise SnmpError(
+            f"model {model.key!r} has PoE ports 1-{model.poe_port_count}, but "
+            f"{oids.PETH_PSE_PORT_TABLE} answered {len(ports)}: "
+            f"missing {sorted(expected - ports)}, unexpected {sorted(ports - expected)}"
+        )
 
 
 class SnmpReader:
@@ -202,7 +221,7 @@ class SnmpReader:
     def get_poe_state(self) -> list[PoEStatus]:
         """``get_poe`` without priority and class, for a write's read-back.
 
-        Half the walks, an estimated 23 seconds a poll on the GS728TPP (see
+        Half the walks: some 23 seconds a poll on the GS728TPP, not 44 (see
         ``oids.PETH_PSE_PORT_ADMIN``)."""
         return self._read_poe(config=False)
 
@@ -230,14 +249,18 @@ class SnmpReader:
         # hardware (see oids.PETH_PSE_PORT_ADMIN for the measurement).
         status = w(oids.PETH_PSE_PORT_ADMIN) + w(oids.PETH_PSE_PORT_DETECT)
         if not config:
-            return parse.parse_poe(status, power)
+            poe = parse.parse_poe(status, power)
+            _require_every_poe_port(self.model, poe)
+            return poe
         status = status + w(oids.PETH_PSE_PORT_PRIORITY) + w(oids.PETH_PSE_PORT_CLASS)
-        return parse.parse_poe(
+        poe = parse.parse_poe(
             status,
             power,
             priority_codes=_poe_priority_codes(self.model),
             class_on_every_port=not oids.has_vendor_oids(self.model),
         )
+        _require_every_poe_port(self.model, poe)
+        return poe
 
     def get_sensors(self) -> list[Sensor]:
         w = self.client.walk
@@ -500,13 +523,17 @@ class AsyncSnmpReader:
         for column in columns:
             status += await w(column, max_repetitions=_ASYNC_POE_MAX_REPETITIONS)
         if not config:
-            return parse.parse_poe(status, power)
-        return parse.parse_poe(
+            poe = parse.parse_poe(status, power)
+            _require_every_poe_port(self.model, poe)
+            return poe
+        poe = parse.parse_poe(
             status,
             power,
             priority_codes=_poe_priority_codes(self.model),
             class_on_every_port=not oids.has_vendor_oids(self.model),
         )
+        _require_every_poe_port(self.model, poe)
+        return poe
 
     async def get_sensors(self) -> list[Sensor]:
         w = self.client.walk

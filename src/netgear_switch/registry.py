@@ -391,8 +391,8 @@ _MODELS: dict[str, SwitchModel] = {
             snmp_can_create_vlan=False,
             # Its PoE table takes about 0.35 s a row, so an answer of 10 rows takes
             # 3.5 s, and the async client's default of 2 s, tried twice, failed on
-            # 10.2.5.10 (firmware 6.0.1.30, 2026-12-30). 10 s is the sync client's
-            # value, which works there.
+            # 10.2.5.10 (2026-12-30). 10 s is the sync client's
+            # value. With it the async get_poe read all 24 ports there (same day).
             snmp_async_timeout=10.0,
         ),
         _model(
