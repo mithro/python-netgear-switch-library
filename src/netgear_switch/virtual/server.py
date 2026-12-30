@@ -4,18 +4,20 @@
 Constructed from a model key, it seeds (or defaults) a ``VirtualSwitchState``
 and, on ``start()``, binds whichever protocol faces the model's registry
 entry supports: SNMP for managed switches, NSDP and/or HTTP for Plus
-switches. Each supported backend is bound in its own independent ``if``
-block, so a ``{NSDP, HTTP}`` model binds both an NSDP face (``self.port``)
-and an HTTP face (``self.http_port``) concurrently.
+switches, and the FASTPATH CLI over SSH and/or telnet. Each supported backend
+is bound in its own independent ``if`` block, so a ``{NSDP, HTTP}`` model binds
+both an NSDP face (``self.port``) and an HTTP face (``self.http_port``)
+concurrently.
 """
 
 from __future__ import annotations
 
 import contextlib
 import threading
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeVar
 
 from ..errors import UnsupportedCapabilityError
+from ..protocols.cli.commands import cli_spec
 from ..protocols.http.endpoints import http_spec
 from ..registry import Backend, get_model
 from .faces.cli import VirtualCliFace
@@ -23,6 +25,8 @@ from .faces.http import VirtualHttpFace
 from .faces.mibview import StateMibView
 from .faces.nsdp import VirtualNsdpFace
 from .faces.snmp import VirtualSnmpFace
+from .faces.ssh import VirtualSshFace
+from .faces.telnet import VirtualTelnetFace
 from .seed import (
     seed_gs105pe,
     seed_gs110emx,
@@ -38,6 +42,10 @@ from .state import VirtualSwitchState
 if TYPE_CHECKING:
     from collections.abc import Sequence
     from typing import TextIO
+
+    from .faces.cli_shell import CliListener
+
+_ListenerT = TypeVar("_ListenerT", bound="CliListener")
 
 # Model key -> hand-authored seed builder. Models without a seed here get a
 # blank (but valid) VirtualSwitchState — every VirtualSwitchState field has a
@@ -65,9 +73,17 @@ class VirtualSwitch:
     ``host`` defaults to loopback (``127.0.0.1``); pass another address (e.g.
     ``0.0.0.0`` to expose the mock to other hosts) to bind elsewhere. The
     ``port``/``http_port`` arguments pin the UDP (SNMP *or* NSDP) and HTTP
-    listen ports respectively; the default of ``0`` asks the OS for an
-    ephemeral port, whose actual value is readable off ``self.port`` /
-    ``self.http_port`` after ``start()``.
+    listen ports respectively, and ``ssh_port``/``telnet_port`` those of the CLI;
+    the default of ``0`` asks the OS for an ephemeral port, whose actual value is
+    readable off ``self.port`` / ``self.http_port`` / ``self.ssh_port`` /
+    ``self.telnet_port`` after ``start()``. A port attribute stays ``0`` for a
+    face the model does not have.
+
+    The CLI logins accept ``cli_username`` and ``cli_password``; the latter
+    defaults to ``http_password``, because a switch has one admin account for
+    both. The SSH listener needs the ``[ssh]`` extra: without it ``start()``
+    raises ``MissingDependencyError`` for a model that has SSH, unless
+    ``ssh=False`` leaves that listener out.
     """
 
     def __init__(
@@ -79,6 +95,11 @@ class VirtualSwitch:
         host: str = "127.0.0.1",
         port: int = 0,
         http_port: int = 0,
+        ssh_port: int = 0,
+        telnet_port: int = 0,
+        cli_username: str = "admin",
+        cli_password: str | None = None,
+        ssh: bool = True,
     ) -> None:
         self._model_info = get_model(model)  # raises UnknownModelError early
         self.model = model
@@ -91,13 +112,31 @@ class VirtualSwitch:
         # ports by ``start()``.
         self.port: int = port
         self.http_port: int = http_port
+        self.ssh_port: int = ssh_port
+        self.telnet_port: int = telnet_port
+        self.cli_username = cli_username
+        self.cli_password = http_password if cli_password is None else cli_password
+        self._ssh_wanted = ssh
+        # One web request or CLI command at a time: their threads share the state.
+        self._state_lock = threading.Lock()
+        self._ssh_face: VirtualSshFace | None = None
+        self._telnet_face: VirtualTelnetFace | None = None
         self._snmp_face: VirtualSnmpFace | None = None
         self._nsdp_face: VirtualNsdpFace | None = None
         self._http_face: VirtualHttpFace | None = None
         self._snmp_view: StateMibView | None = None
 
     def start(self) -> None:
-        """Bind every protocol face this model's registry entry supports."""
+        """Bind every protocol face this model's registry entry supports.
+
+        If one of them fails, those already bound are stopped again."""
+        try:
+            self._start_faces()
+        except BaseException:
+            self.stop()
+            raise
+
+    def _start_faces(self) -> None:
         if Backend.SNMP in self._model_info.backends:
             view = StateMibView(self.state)
             face = VirtualSnmpFace(
@@ -117,17 +156,40 @@ class VirtualSwitch:
                 host=self.host,
                 password=self.http_password,
                 port=self.http_port,
+                lock=self._state_lock,
+                on_change=self._state_changed,
             )
             self.http_port = http_face.start()
             self._http_face = http_face
-        if (
-            self._snmp_face is None
-            and self._nsdp_face is None
-            and self._http_face is None
-        ):
+        if Backend.SSH in self._model_info.backends and self._ssh_wanted:
+            ssh_face = self._cli_listener(VirtualSshFace, self.ssh_port)
+            self.ssh_port = ssh_face.start()
+            self._ssh_face = ssh_face
+        if Backend.TELNET in self._model_info.backends:
+            telnet_face = self._cli_listener(VirtualTelnetFace, self.telnet_port)
+            self.telnet_port = telnet_face.start()
+            self._telnet_face = telnet_face
+        if not self.bound_endpoints:
             raise UnsupportedCapabilityError(
                 f"model {self.model!r} has no bindable protocol face"
             )
+
+    def _cli_listener(self, face: type[_ListenerT], port: int) -> _ListenerT:
+        return face(
+            self.state,
+            cli_spec(self._model_info),
+            username=self.cli_username,
+            password=self.cli_password,
+            host=self.host,
+            port=port,
+            lock=self._state_lock,
+            on_change=self._state_changed,
+        )
+
+    def _state_changed(self) -> None:
+        """Let the running SNMP agent see what the web UI or a CLI session wrote."""
+        if self._snmp_view is not None:
+            self._snmp_view.rebuild()
 
     def log_event(self, time_text: str, message: str) -> None:
         """Log one more event on the running switch, as the real one does: the
@@ -145,13 +207,11 @@ class VirtualSwitch:
     def cli_session(self) -> VirtualCliFace:
         """Return an in-process mock FASTPATH CLI session over this switch's state.
 
-        Unlike the SNMP/NSDP/HTTP faces (real sockets bound in ``start()``), the
-        CLI face is an in-process ``CliSession`` needing no socket -- see
-        ``virtual.faces.cli``. Raises ``UnsupportedCapabilityError`` (via
-        ``cli_spec``) for a model with no CLI backend.
+        It needs no socket, no login and no ``start()``: a ready ``CliSession``
+        (see ``virtual.faces.cli``). For the same CLI over TCP, connect to
+        ``ssh_port`` or ``telnet_port``. Raises ``UnsupportedCapabilityError``
+        (via ``cli_spec``) for a model with no CLI backend.
         """
-        from ..protocols.cli.commands import cli_spec
-
         return VirtualCliFace(self.state, cli_spec(self._model_info))
 
     def stop(self) -> None:
@@ -165,16 +225,25 @@ class VirtualSwitch:
         if self._http_face is not None:
             self._http_face.stop()
             self._http_face = None
+        if self._ssh_face is not None:
+            self._ssh_face.stop()
+            self._ssh_face = None
+        if self._telnet_face is not None:
+            self._telnet_face.stop()
+            self._telnet_face = None
         self.port = 0
         self.http_port = 0
+        self.ssh_port = 0
+        self.telnet_port = 0
 
     @property
     def bound_endpoints(self) -> list[tuple[str, str, int]]:
         """The faces this switch has actually bound, as ``(protocol, l4, port)``.
 
-        ``protocol`` is the upper-case backend name (``SNMP``/``NSDP``/``HTTP``),
-        ``l4`` the transport (``udp``/``tcp``), and ``port`` the actually-bound
-        port. Empty until ``start()`` has run (and again after ``stop()``).
+        ``protocol`` is the upper-case backend name
+        (``SNMP``/``NSDP``/``HTTP``/``SSH``/``TELNET``), ``l4`` the transport
+        (``udp``/``tcp``), and ``port`` the actually-bound port. Empty until
+        ``start()`` has run (and again after ``stop()``).
         """
         out: list[tuple[str, str, int]] = []
         if self._snmp_face is not None:
@@ -183,6 +252,10 @@ class VirtualSwitch:
             out.append(("NSDP", "udp", self.port))
         if self._http_face is not None:
             out.append(("HTTP", "tcp", self.http_port))
+        if self._ssh_face is not None:
+            out.append(("SSH", "tcp", self.ssh_port))
+        if self._telnet_face is not None:
+            out.append(("TELNET", "tcp", self.telnet_port))
         return out
 
     def __enter__(self) -> VirtualSwitch:
@@ -206,8 +279,9 @@ def serve_forever(
     face (``UnsupportedCapabilityError``) or otherwise fails to start is
     reported on ``out`` and skipped, so one bad model never takes the rest of
     the fleet down. For every switch that does come up, its model, host, bound
-    port(s) (with transport), SNMP community and HTTP password are printed so an
-    external tool knows exactly where and how to connect.
+    port(s) (with transport), SNMP community, HTTP password and, if it has a CLI
+    listener, CLI login are printed so an external tool knows exactly where and how
+    to connect.
 
     Blocks on ``stop.wait()`` (a fresh ``Event`` is created if none is passed —
     in that case only a ``KeyboardInterrupt`` unblocks it) until signalled, then
@@ -261,3 +335,9 @@ def _print_switch(sw: VirtualSwitch, out: TextIO) -> None:
         file=out,
         flush=True,
     )
+    if sw.ssh_port or sw.telnet_port:
+        print(
+            f"    cli_username={sw.cli_username!r} cli_password={sw.cli_password!r}",
+            file=out,
+            flush=True,
+        )

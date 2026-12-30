@@ -1279,6 +1279,9 @@ def seed_gsm7252ps() -> VirtualSwitchState:
             "telnet": ServiceSim(enabled=False),
         },
         hostname="sw-netgear-gsm7252ps-s1.welland.mithis.com",
+        # The prompt recorded for this image is "(GSM7252PS) #" (see
+        # transport/cli/session.py); its running-config has no hostname line.
+        cli_prompt_name="GSM7252PS",
         nsdp_mac=b"\xe0\x91\xf5\x0c\xd6\xdb",  # captured System MAC Address
         # Illustrative sysDescr text -- NOT a captured real firmware string;
         # its only requirement is containing the model name "GSM7252PS" so
@@ -1866,6 +1869,8 @@ def seed_gsm7228ps() -> VirtualSwitchState:
             rows=list(S3300_EVENT_LOG.rows),
         ),
         hostname="sw-netgear-s3300-1",
+        # Read live on 10.1.5.11, 2026-07-30: "(manage-sw-netgear-s3300-1) >".
+        cli_prompt_name="manage-sw-netgear-s3300-1",
         nsdp_mac=b"\x08\xbd\x43\x6b\xb8\xd8",  # captured base/System MAC
         # REAL captured identity: the S3300-52X-PoE+'s actual sysDescr and
         # sysObjectID (1.3.6.1.4.1.4526.100.10.19 -- the product identifier,
@@ -2495,6 +2500,9 @@ def seed_m4300_24x() -> VirtualSwitchState:
             "telnet": ServiceSim(enabled=True),
         },
         hostname="sw-netgear-m4300-24x",
+        # INFERRED, no prompt was captured on this switch: the configured
+        # `hostname` of its running-config, which is what the S3300 shows.
+        cli_prompt_name="sw-netgear-m4300-24x",
         model_key="m4300-24x",
         ports=ports,
         vlans=vlans,
@@ -2695,6 +2703,10 @@ def seed_m4300_16x() -> VirtualSwitchState:
         # Measured 2026-08-02: sysName and `show hosts` both report this on the
         # real switch. Was empty here, which no real FASTPATH switch is.
         hostname="sw-netgear-m4300-16x-poe-s2",
+        # INFERRED, no prompt was captured on this switch: the configured
+        # `hostname` of its running-config (10.1.5.20, 2026-08-02), which is
+        # what the S3300 shows.
+        cli_prompt_name="manage-sw-netgear-m4300-16x-poe-s2",
         model_key="m4300-16x",
         ports=ports,
         vlans=vlans,

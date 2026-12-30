@@ -8,9 +8,12 @@ SIGINT/SIGTERM handlers (only legal from the main thread), so its blocking path
 can't run under a background test thread; here we pin down the parser and the
 validation branches that return *before* any signal handler or socket bind.
 """
+
 from __future__ import annotations
 
 import io
+
+import pytest
 
 from netgear_switch.cli.context import EXIT_USAGE
 from netgear_switch.cli.main import build_parser, main
@@ -54,4 +57,15 @@ def test_serve_parser_collects_repeated_models_and_all() -> None:
     assert args.http_password == "password"
     assert args.port == 0
     assert args.http_port == 0
+    assert (args.ssh_port, args.telnet_port) == (0, 0)
+    assert (args.cli_username, args.cli_password) == ("admin", None)
+    assert args.serve_ssh is True
+    assert parser.parse_args(["serve", "--all", "--no-ssh"]).serve_ssh is False
     assert args.func.__name__ == "_cmd_serve"
+
+
+@pytest.mark.parametrize("option", ["--ssh-port", "--telnet-port"])
+def test_serve_rejects_cli_port_pins_with_multiple_models(option: str) -> None:
+    code, _out, err = _run(["serve", "--all", option, "16022"])
+    assert code == EXIT_USAGE
+    assert option in err

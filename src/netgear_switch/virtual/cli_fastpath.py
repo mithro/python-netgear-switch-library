@@ -292,6 +292,14 @@ def render_mac_table(state: VirtualSwitchState) -> str:
 # --- show lldp remote-device all -------------------------------------------
 
 
+def _port_id_text(port_id: str) -> str:
+    """The ``Port ID`` column. A neighbour that names its port by MAC address is
+    six raw bytes in lldpRemTable and "00:0A:FA:24:28:1F" here (m4300-16x port
+    16, tests/fixtures/cli/m4300_16x_show_lldp_remote_device_all.txt)."""
+    is_mac = len(port_id) == 6 and not (port_id.isascii() and port_id.isprintable())
+    return _mac_text(port_id) if is_mac else port_id
+
+
 def render_lldp(state: VirtualSwitchState) -> str:
     headers = ["Interface", "RemID", "Chassis ID", "Port ID", "System Name"]
     widths = [9, 8, 20, 18, 18]
@@ -302,7 +310,7 @@ def render_lldp(state: VirtualSwitchState) -> str:
                 _iface(state, nb.local_port),
                 nb.rem_idx,
                 _mac_text(nb.chassis) if nb.chassis else "",
-                nb.port_id,
+                _port_id_text(nb.port_id),
                 nb.sys_name,
             ]
         )

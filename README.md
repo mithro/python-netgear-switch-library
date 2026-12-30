@@ -96,15 +96,17 @@ ngsw serve --all
 ```
 
 For each switch that comes up it prints the model, bind host, the actual bound
-port(s) (SNMP/NSDP over UDP, HTTP over TCP), and the SNMP community and HTTP
-password it accepts, then blocks until interrupted (`Ctrl-C` / `SIGTERM`), at
+port(s) (SNMP/NSDP over UDP, HTTP/SSH/telnet over TCP), and the SNMP community,
+HTTP password and CLI login it accepts, then blocks until interrupted (`Ctrl-C` / `SIGTERM`), at
 which point every switch is stopped cleanly:
 
 ```text
 [gsm7228ps] host=127.0.0.1
     SNMP udp/36540
     HTTP tcp/42629
+    TELNET tcp/33017
     community='public' http_password='password'
+    cli_username='admin' cli_password='password'
 serving 1 mock switch(es); press Ctrl-C to stop
 ```
 
@@ -125,8 +127,11 @@ Options:
   mock to other hosts on the network.
 - `--community STR` / `--http-password STR` — credentials the mock accepts
   (defaults `public` / `password`).
-- `--port N` / `--http-port N` — pin the SNMP/NSDP UDP port and the HTTP TCP
-  port instead of using ephemeral ones. Because a pinned port is a single
+- `--cli-username STR` / `--cli-password STR` — SSH/telnet login (defaults
+  `admin` / the HTTP password). `--no-ssh` leaves out the SSH listener, which
+  needs the `[ssh]` or `[testing]` extra.
+- `--port N` / `--http-port N` / `--ssh-port N` / `--telnet-port N` — pin the
+  SNMP/NSDP UDP port and the HTTP, SSH and telnet TCP ports instead of using ephemeral ones. Because a pinned port is a single
   listener, these are only allowed when serving exactly one model; otherwise
   leave them unset and read the printed ephemeral ports.
 

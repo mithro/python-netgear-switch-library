@@ -15,7 +15,9 @@ tool.
    [gsm7228ps] host=127.0.0.1
        SNMP udp/36540
        HTTP tcp/42629
+       TELNET tcp/33017
        community='public' http_password='password'
+       cli_username='admin' cli_password='password'
    serving 1 mock switch(es); press Ctrl-C to stop
 
 Then, from any tool:
@@ -88,7 +90,8 @@ How it is put together
    (captured                (one in-memory                          snmp.py
     device                   device state)                          nsdp.py
     values)                                                         http.py
-                                                                    cli.py
+                                                                    telnet.py
+                                                                    ssh.py
 
 `netgear_switch.virtual.state.VirtualSwitchState` is the single authoritative
 device state: ports, VLANs, PVIDs, PoE, sensors, MAC table, LLDP neighbours,

@@ -7,6 +7,7 @@ printed, that one unbindable model doesn't sink the rest of the fleet, and
 that a pinned port is honoured. Everything runs on short-lived threads with a
 controllable ``stop`` Event so no daemon is ever left running.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -87,6 +88,18 @@ def test_serve_forever_prints_http_endpoint_for_plus_model() -> None:
     printed = out.getvalue()
     assert f"NSDP udp/{udp_port}" in printed
     assert f"HTTP tcp/{http_port}" in printed
+
+
+def test_serve_forever_prints_the_cli_endpoints_and_login() -> None:
+    sw = VirtualSwitch(model="m4300-16x", http_password="web")
+    thread, stop, _ready, out, _served = _run_daemon_in_thread([sw])
+    ssh_port, telnet_port = sw.ssh_port, sw.telnet_port
+    stop.set()
+    thread.join(timeout=10)
+    printed = out.getvalue()
+    assert f"SSH  tcp/{ssh_port}" in printed
+    assert f"TELNET tcp/{telnet_port}" in printed
+    assert "cli_username='admin' cli_password='web'" in printed
 
 
 def test_serve_forever_skips_unbindable_and_serves_rest() -> None:

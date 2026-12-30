@@ -20,7 +20,7 @@ One state, several faces
      ┌────────┼────────┬─────────┐
      ▼        ▼        ▼         ▼
    faces/   faces/   faces/    faces/
-   snmp.py  nsdp.py  http.py   cli.py
+   snmp.py  nsdp.py  http.py   cli.py ◀── telnet.py, ssh.py
 
 `netgear_switch.virtual.state.VirtualSwitchState` holds everything a switch
 knows: ports (``PortSim``), VLANs (``VlanSim``), PVIDs, PoE (``PoeSim``),
@@ -64,14 +64,57 @@ The faces
        CSRF check.
    * - ``faces/cli.py``
      - nothing
-     - In-process: implements the ``CliSession`` protocol directly, so no SSH
-       or telnet server is needed. Reached via :py:obj:`~netgear_switch.virtual.server.VirtualSwitch.cli_session`.
+     - The command interpreter: one session, its mode stack and its prompt.
+       Implements the ``CliSession`` protocol, so it is also usable in process,
+       via :py:obj:`~netgear_switch.virtual.server.VirtualSwitch.cli_session`.
+   * - ``faces/telnet.py``
+     - real TCP socket
+     - The interpreter behind a ``User:`` / ``Password:`` login.
+   * - ``faces/ssh.py``
+     - real TCP socket
+     - The interpreter behind paramiko's SSH server. Makes a new host key at
+       each start and keeps it in memory only.
 
 ``faces/mibview.py`` deserves a note. It builds a **sorted** OID view from the
 state so GETNEXT and GETBULK have real lexicographic-ordering semantics rather
 than dictionary iteration order. A write mutates the state and rebuilds the view;
 a multi-varbind SET defers the rebuild until every varbind has applied, so a
 failure mid-PDU can roll the whole thing back — the atomicity a real agent has.
+
+``faces/cli_shell.py`` holds what the telnet and SSH faces share. Each connection
+gets its own thread and its own interpreter, so sessions have separate modes over
+the one state; commands run one at a time. After a command that may have changed
+the state, the SNMP view is rebuilt, so a running agent reports the change.
+
+What the CLI listeners take from real switches, and what they do not
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Recorded: the telnet login prompts; the S3300's whole prompt,
+``(manage-sw-netgear-s3300-1) >``; the ``(GSM7252PS) #`` and
+``(GSM7252PS) (Config)#`` shapes; that ``enable`` asks an admin for no password
+on the GSM7252PS; and that this switch offers only the old SSH algorithms.
+
+Not recorded on any switch, so to be corrected by the first capture:
+
+* the name in the two M4300 prompts, which is taken from their configured host
+  name because the S3300 shows its own there;
+* the words in the VLAN-database and interface prompts, ``(Vlan)`` and
+  ``(Interface 1/0/3)``;
+* the answer to a wrong telnet password. The mock closes the connection;
+* the questions asked by ``reload``, ``write memory`` and ``copy scp://``;
+* the pager. The mock accepts ``terminal length 0`` but never pauses a long
+  answer, so it does not catch a client that forgets the command;
+* a command that ends the session. Close the connection instead;
+* whether ``hostname`` changes the prompt. Here it does not.
+
+Turning a service off
+~~~~~~~~~~~~~~~~~~~~~
+
+``VirtualSwitchState.services`` says which management services are on, and does
+not yet act on the listeners. The GSM7252PS seed records telnet as off, as the
+real switch had it, yet its mock listens on telnet. Both listeners can stop and
+start again on the same port while the switch runs, so the step that remains is to
+compare the state with the listeners at start and after each write.
 
 The per-model web renderers
 ---------------------------

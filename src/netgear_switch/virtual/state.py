@@ -548,6 +548,12 @@ class VirtualSwitchState:
     serial: str = ""
     firmware: str = ""
     hostname: str = ""
+    #: The name the CLI prints between the brackets of its prompt. NOT
+    #: ``hostname``: on the S3300 (10.1.5.11, 2026-07-30) the prompt read
+    #: "(manage-sw-netgear-s3300-1) >" while sysName was "sw-netgear-s3300-1".
+    #: Whether a ``hostname`` write changes the prompt was never measured, so it
+    #: does not here. Each seed says where its value comes from.
+    cli_prompt_name: str = ""
     #: Remote-logging state. Only meaningful for a model with a vendor subtree;
     #: oid_map() projects it under <vendor base>.14 for those models only, which
     #: is what makes gs728tpp (no vendor OIDs) correctly unable to answer.

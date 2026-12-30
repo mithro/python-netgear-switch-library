@@ -46,7 +46,8 @@ A pytest fixture
 
 After ``start()``, ``mock.port`` is the bound UDP port (SNMP *or* NSDP,
 whichever the model has) and ``mock.http_port`` the bound TCP port.
-``mock.bound_endpoints`` lists what actually came up.
+``mock.ssh_port`` and ``mock.telnet_port`` are the command line's, on a model that
+has it. ``mock.bound_endpoints`` lists what actually came up.
 
 Testing code that uses this library
 -----------------------------------
@@ -126,7 +127,10 @@ Every backend takes an injected client:
      - sync: ``http_client=HttpClient(f"{host}:{http_port}", password, http_spec(model))``;
        async: the same arguments to ``AsyncHttpClient``.
    * - CLI
-     - ``cli_client=mock.cli_session()`` — **synchronous only**. The CLI
+     - ``cli_client=mock.cli_session()`` in process, or a real connection:
+       ``cli_client=SshCliTransport(host, "admin", password, cli_spec(model), port=mock.ssh_port)``
+       and ``TelnetCliTransport`` with ``mock.telnet_port``.
+       **Synchronous only**. The CLI
        transports block, so :py:class:`~netgear_switch.aio_api.AsyncSwitch` has no CLI
        backend and takes no ``cli_client``.
 
