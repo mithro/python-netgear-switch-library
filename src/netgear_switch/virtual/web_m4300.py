@@ -228,20 +228,32 @@ def render_pvids(state: VirtualSwitchState, *, err_msg: str = "") -> str:
     """``/v1/portPvidConfiguration.html`` -- per-port PVID.
 
     From the m4300-24x. The m4300-16x's page is not captured and is ASSUMED to read
-    the same; the fake takes no PVID from it, see ``faces.http``.
+    the same; the fake takes no PVID from it, see ``faces.http``. What it
+    answers to an APPLY is ASSUMED to be the page again, as on the gsm7252ps.
     """
-    body = ""
     ports = _pvid_ports(state)
+    blank = {xid: "" for xid, *_ in _pvid_cells(state, ports[0])}
+    body = xui.global_row(blank, _PORTS_CHECKBOX, "glblCbs_1_2")
     for index, port in enumerate(ports):
         inst = xui.instance(index, len(ports))
         cells = "".join(_cell(inst, *cell) for cell in _pvid_cells(state, port))
         body += xui.row(inst, cells, checkbox=_PORTS_CHECKBOX)
     return xui.page(
         "/v1/portPvidConfiguration.html",
-        f"{xui.nav_rows()}<table>\n{body}</table>\n",
+        f"{xui.nav_rows(go_to=True)}<table>\n{body}</table>\n",
         buttons={"3_1_1": "Cancel", "3_1_2": "Apply"},
         err_msg=err_msg,
         title="NETGEAR -  PVID Configuration",
+        applet={
+            "applet_slot": "",
+            "applet_unit": "",
+            "applet_40gport": "",
+            "applet_portpos": "",
+            "m_83": "1",
+            "m_84": "^Physical$",
+            "m_85": "1",
+            "m_86": "^Physical$",
+        },
     )
 
 

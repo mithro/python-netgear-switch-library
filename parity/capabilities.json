@@ -3227,8 +3227,8 @@
     "model_key": "gsm7252ps",
     "backend": "http",
     "operation": "set_pvid",
-    "support": "unverified",
-    "reason_nonempty": true,
+    "support": "supported",
+    "reason_nonempty": false,
     "caveat_nonempty": false
   },
   {

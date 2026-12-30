@@ -1,7 +1,7 @@
 """HTTP ``set_pvid`` on the FASTPATH models: what is built, and what is refused.
 
-Three models have a request, each taken from its own page and scripts; none has run on
-a switch. The m4300-16x names the capture that is missing.
+Three models have a request, each taken from its own page and scripts. The gsm7252ps's
+has run on a switch. The m4300-16x names the capture that is missing.
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ from netgear_switch.errors import (
     WriteVerificationError,
 )
 from netgear_switch.http_write import AsyncHttpWriter, HttpWriter
+from netgear_switch.protocols.http import parse
 from netgear_switch.protocols.http.endpoints import http_spec
 from netgear_switch.registry import Backend, get_model
 from netgear_switch.transport.http.client import AsyncHttpClient, HttpClient
@@ -34,6 +35,7 @@ from netgear_switch.virtual.seed import (
     seed_m4300_24x,
 )
 from netgear_switch.virtual.server import VirtualSwitch
+from netgear_switch.virtual.state import VlanSim
 
 if TYPE_CHECKING:
     from netgear_switch.virtual.state import VirtualSwitchState
@@ -156,7 +158,8 @@ def _assert_sent_like_the_page(page: _Page, run: str) -> None:
     assert path == f"{case.path}/a1"
     assert form.pop(f"{case.row}.v_1_2_4") == str(case.vlan)
     assert browser.pop(f"{case.row}.v_1_2_4") == "4007"
-    # Left out, as in the port page's request, which has run on these switches.
+    # Left out, as in the port page's request, which has run on these switches, and in
+    # the PVID requests that ran on 10.1.5.23.
     for name in (
         "v_1_1_1_extn",
         "v_1_3_1_extn",
@@ -217,6 +220,75 @@ def test_the_fake_shows_the_captured_rows(case: _Case) -> None:
         assert differ == {("1.49.52", "1_2_9"), ("1.50.52", "1_2_9")}
     else:
         assert differ == set()
+
+
+def _inputs(page: str) -> dict[str, str]:
+    """Name and value of every input but the ports' rows."""
+    found = {}
+    for tag in re.findall(r"(?i)<input[^>]*>", page):
+        if name := re.search(r'(?i)\bname="?([^"\s>]+)', tag):
+            value = re.search(r'(?i)\bvalue="([^"]*)"', tag)
+            found[name[1]] = html.unescape(value[1]) if value else ""
+    return {k: v for k, v in found.items() if not re.match(r"1\.\d+\.", k)}
+
+
+@_built
+def test_the_fake_page_has_every_input_of_the_captured_one(case: _Case) -> None:
+    assert _inputs(case.fake.render_pvids(_SEEDS[case.key]())) == _inputs(
+        case.captured()
+    )
+
+
+@_both
+def test_the_fake_answers_an_apply_as_the_gsm7252ps_did(
+    use_async: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """10.1.5.23, firmware 10.0.0.53, 2026-12-30: PVID 1 -> 4001 -> 1 on 1/0/45."""
+    measured = json.loads((_FIXTURES / "gsm7252ps_pvid_apply_replies.json").read_text())
+    writer = "AsyncHttpWriter" if use_async else "HttpWriter"
+    posts = [p for p in measured["posts"] if p["writer"] == writer]
+    assert [p["form"]["1.44.52.v_1_2_4"] for p in posts] == ["4001", "1"]
+    forms: list[dict[str, str]] = []
+    replies: list[str] = []
+    apply_pvids, render_pvids = web_gsm7252ps.apply_pvids, web_gsm7252ps.render_pvids
+
+    def apply(state: VirtualSwitchState, form: dict[str, str]) -> str:
+        forms.append(form)
+        return apply_pvids(state, form)
+
+    def render(state: VirtualSwitchState, *, err_msg: str | None = None) -> str:
+        page = render_pvids(state, err_msg=err_msg)
+        if len(replies) < len(forms):  # the first one after a POST is its answer
+            replies.append(page)
+        return page
+
+    monkeypatch.setattr(web_gsm7252ps, "apply_pvids", apply)
+    monkeypatch.setattr(web_gsm7252ps, "render_pvids", render)
+    mock = _CASES[0].switch()
+    mock.state.pvids[45] = 1
+    mock.state.vlans[4001] = VlanSim(name="ngsw-test")
+    with mock:
+        _set_pvid(mock, 45, 4001, use_async)
+        _set_pvid(mock, 45, 1, use_async)
+    assert len(replies) == len(posts)
+    for post, form, reply in zip(posts, forms, replies, strict=True):
+        assert {k: v for k, v in form.items() if v or k in post["form"]} == post["form"]
+        real, page = post["reply"], parse.parse_xui_list_page(reply)
+        assert page.action == real["action"]
+        assert dict(page.hidden) == real["hidden"]
+        assert dict(page.nav) == real["nav"]
+        assert dict(page.buttons) == real["buttons"]
+        assert len(page.rows) == real["rows"]
+        assert dict(page.rows[44].fields) == real["row"]
+        inputs = _inputs(reply)
+        assert {k: inputs[k] for k in real["match"]} == real["match"]
+    was, now = _cells(replies[0]), _cells(replies[1])
+    changed = [
+        f"{row}.v_{column}"
+        for (row, column) in was
+        if was[row, column] != now[row, column]
+    ]
+    assert sorted(changed) == posts[1]["reply"]["changed_since_the_last_reply"]
 
 
 def _set_pvid(mock: VirtualSwitch, port: int, vlan: int, use_async: bool) -> None:
@@ -490,7 +562,30 @@ def test_the_m4300_16x_says_what_is_missing() -> None:
             session.post_form(f"{http_spec(model).pvid_path}/a1", {"submit_flag": "8"})
 
 
-@_built
+@_both
+def test_both_facades_set_a_pvid_on_the_gsm7252ps(use_async: bool) -> None:
+    case = _CASES[0]
+    model = get_model(case.key)
+    assert support(model, Backend.HTTP, "set_pvid").support is Support.SUPPORTED
+    with case.switch() as mock:
+        host = f"127.0.0.1:{mock.http_port}"
+
+        async def run() -> None:
+            client = AsyncHttpClient(host, mock.http_password, http_spec(model))
+            async with client as session:
+                switch = AsyncSwitch(model, "192.0.2.1", http_client=session)
+                await switch.set_pvid(case.port, case.vlan, backend=Backend.HTTP)
+
+        if use_async:
+            asyncio.run(run())
+        else:
+            with HttpClient(host, mock.http_password, http_spec(model)) as session:
+                switch = SyncSwitch(model, "192.0.2.1", http_client=session)
+                switch.set_pvid(case.port, case.vlan, backend=Backend.HTTP)
+        assert mock.state.pvids[case.port] == case.vlan
+
+
+@_with_lists
 def test_both_facades_refuse_what_has_not_run_on_a_switch(case: _Case) -> None:
     model = get_model(case.key)
     said = support(model, Backend.HTTP, "set_pvid")

@@ -131,9 +131,10 @@ These flags gate dispatch, and each appears in these tables as ``?``:
     writes: unchecked output is worse than no output.
 
 ``HttpModelSpec.pvid_rows_verified``
-    The same for ``set_pvid`` through a FASTPATH web UI. It is ``False`` on the
-    GSM7252PS, S3300 and M4300-24X: the write is built from each switch's own page
-    and scripts, and has only run against the emulator.
+    The same for ``set_pvid`` through a FASTPATH web UI. The GSM7252PS was run on
+    2026-12-30; see :doc:`gsm7252ps`. It is ``False`` on the S3300 and M4300-24X: the
+    write is built from each switch's own page and scripts, and has only run against
+    the emulator.
 
 ``CliModelSpec.reads_verified`` / ``writes_verified``
     The same for the FASTPATH CLI. ``writes_verified`` requires
@@ -148,6 +149,6 @@ These flags gate dispatch, and each appears in these tables as ``?``:
     write has been run**, only the emulator's, so the facades refuse them over HTTP.
     Use NSDP on the GS110EMX; for the GSM7228PS see :doc:`gsm7228ps`.
 
-Those four operations, and ``set_pvid`` on the three models above, are the only ones
+Those four operations, and ``set_pvid`` on those two models, are the only ones
 these flags hold back at present. The gate is what keeps an unverified backend from
 quietly becoming a source of truth.

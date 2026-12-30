@@ -787,7 +787,7 @@ What the captures say about the request (`portPvidConfiguration.html`):
 
 | Model | Verdict | Why |
 |---|---|---|
-| gsm7252ps | Built, UNVERIFIED | Page and scripts from 10.1.5.22, but the PVID script from 10.1.5.23. Both run 10.0.0.53, and page and script name the same columns |
+| gsm7252ps | Built, and run on 10.1.5.23 | Page and scripts from 10.1.5.22, but the PVID script from 10.1.5.23. Both run 10.0.0.53, and page and script name the same columns |
 | gsm7228ps | Built, UNVERIFIED | Page and scripts from 10.1.5.11 (6.6.4.26) |
 | m4300-24x | Built, UNVERIFIED | Page and scripts from 10.1.5.13 (12.0.13.8) |
 | m4300-16x | Not established | Neither its page nor its scripts are captured. It runs another firmware |
@@ -820,10 +820,31 @@ NETGEAR's scripts are not in this repository. Of the two that were missing,
 `6dbeff8fc4d8a6b6c992ccdf225c8516288bb2e86669427b1650f95b2a473355` (10.1.5.23) and
 `3587273f104bdbcb61cf275d39e319436c0ecd54ccab4a26b4bd4c5ff31c81c8` (10.1.5.11).
 
-Not known, for a live run on each model to settle:
+Run on a GSM7252PS, 10.1.5.23 (10.0.0.53), 2026-12-30, 21:20 to 21:30: port 1/0/45
+(link-down, undescribed, not in a LAG) went from PVID 1 to 4001 and back with
+`HttpWriter`, then with `AsyncHttpWriter`.
 
-- What the page answers, both when it accepts and when it refuses. The emulator's
-  answers are assumed.
+- Each of the 4 POSTs was answered in about 2 s with the page again: `err_flag` 0,
+  `err_msg` empty, `submit_flag` 0. Only the two PVID cells of that port changed. The
+  replies are described in `tests/fixtures/http/gsm7252ps_pvid_apply_replies.json`.
+- Current PVID followed the Configured one at once.
+- In the first form, which only holds page state, `m_68` and `m_69` are `.` in a reply;
+  a GET of 10.1.5.22 has `1` and `^Physical$`.
+- Over SNMP only that port's PVID changed, each time.
+- One `set_pvid` took 8.7 to 12.2 s.
+- `show logging buffered` had one line for each web login and none for the POSTs. Whether
+  a login or an APPLY saves the configuration is still not known: this switch has no
+  `show startup-config` to look with.
+
+The emulator's PVID pages now have the inputs they lacked: the row for all ports, the
+"Go To Interface" boxes and the first form's fields. The GSM7252PS one answers as
+measured.
+
+Not known, for a live run to settle:
+
+- What the page answers when it refuses, on any model, and what the S3300 and the M4300
+  answer when they accept. The emulator's answers there are assumed.
+- On the GSM7252PS, what it does for a port in a LAG.
 - What it does for a port in access mode. Over the CLI, `vlan pvid` is accepted there
   and does nothing on the M4300 and the S3300, so on those a PVID and the access VLAN
   are tied together. The emulator's page does the same, and `set_pvid` then raises

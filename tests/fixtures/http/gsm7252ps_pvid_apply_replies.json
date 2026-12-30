@@ -1,0 +1,265 @@
+{
+ "_comment": [
+  "What a real GSM7252PS answered to set_pvid. The replies are its own web page, so only",
+  "what they say is kept, with a SHA-256 of each (UTF-8). changed_since_the_last_reply",
+  "covers every cell of every row."
+ ],
+ "host": "10.1.5.23",
+ "firmware": "10.0.0.53",
+ "date": "2026-12-30",
+ "posts": [
+  {
+   "writer": "HttpWriter",
+   "form": {
+    "v_1_1_1": "1",
+    "v_1_1_2": "^Physical$",
+    "v_1_3_1": "1",
+    "1.44.52.v_1_2_1": "1/0/45",
+    "1.44.52.v_1_2_4": "4001",
+    "1.44.52.v_1_2_9": "1",
+    "1.44.52.v_1_2_5": "Admit All",
+    "1.44.52.v_1_2_6": "Disable",
+    "1.44.52.v_1_2_10": "Disable",
+    "1.44.52.v_1_2_8": "0",
+    "1.44.52.gecb297": "on",
+    "submit_flag": "8",
+    "submit_target": "portPvidConfiguration.html",
+    "err_flag": "0",
+    "err_msg": "",
+    "clazz_information": "portPvidConfiguration.html",
+    "v_3_1_2": "APPLY"
+   },
+   "seconds": 2.1,
+   "reply": {
+    "length": 64569,
+    "sha256": "35b67583819d06fa75d86a345bcf510e2d7e1d244878b3811010202cca39af0f",
+    "action": "/portPvidConfiguration.html/a1",
+    "match": {
+     "m_66": "1",
+     "m_67": "^Physical$",
+     "m_68": ".",
+     "m_69": "."
+    },
+    "hidden": {
+     "submit_flag": "0",
+     "submit_target": "portPvidConfiguration.html",
+     "err_flag": "0",
+     "err_msg": "",
+     "clazz_information": "portPvidConfiguration.html"
+    },
+    "nav": {
+     "v_1_1_1": "1",
+     "v_1_1_2": "^Physical$",
+     "v_1_3_1": "1"
+    },
+    "buttons": {
+     "v_3_1_1": "CANCEL",
+     "v_3_1_2": "APPLY"
+    },
+    "rows": 52,
+    "row": {
+     "1.44.52.v_1_2_1": "1/0/45",
+     "1.44.52.v_1_2_4": "4001",
+     "1.44.52.v_1_2_9": "4001",
+     "1.44.52.v_1_2_5": "Admit All",
+     "1.44.52.v_1_2_6": "Disable",
+     "1.44.52.v_1_2_10": "Disable",
+     "1.44.52.v_1_2_8": "0"
+    },
+    "changed_since_the_last_reply": []
+   }
+  },
+  {
+   "writer": "HttpWriter",
+   "form": {
+    "v_1_1_1": "1",
+    "v_1_1_2": "^Physical$",
+    "v_1_3_1": "1",
+    "1.44.52.v_1_2_1": "1/0/45",
+    "1.44.52.v_1_2_4": "1",
+    "1.44.52.v_1_2_9": "4001",
+    "1.44.52.v_1_2_5": "Admit All",
+    "1.44.52.v_1_2_6": "Disable",
+    "1.44.52.v_1_2_10": "Disable",
+    "1.44.52.v_1_2_8": "0",
+    "1.44.52.gecb297": "on",
+    "submit_flag": "8",
+    "submit_target": "portPvidConfiguration.html",
+    "err_flag": "0",
+    "err_msg": "",
+    "clazz_information": "portPvidConfiguration.html",
+    "v_3_1_2": "APPLY"
+   },
+   "seconds": 1.9,
+   "reply": {
+    "length": 64557,
+    "sha256": "393fa0266cf951b5ee005fcfba3cbbd72439c57b8de701fe573a7ed7bf3e202f",
+    "action": "/portPvidConfiguration.html/a1",
+    "match": {
+     "m_66": "1",
+     "m_67": "^Physical$",
+     "m_68": ".",
+     "m_69": "."
+    },
+    "hidden": {
+     "submit_flag": "0",
+     "submit_target": "portPvidConfiguration.html",
+     "err_flag": "0",
+     "err_msg": "",
+     "clazz_information": "portPvidConfiguration.html"
+    },
+    "nav": {
+     "v_1_1_1": "1",
+     "v_1_1_2": "^Physical$",
+     "v_1_3_1": "1"
+    },
+    "buttons": {
+     "v_3_1_1": "CANCEL",
+     "v_3_1_2": "APPLY"
+    },
+    "rows": 52,
+    "row": {
+     "1.44.52.v_1_2_1": "1/0/45",
+     "1.44.52.v_1_2_4": "1",
+     "1.44.52.v_1_2_9": "1",
+     "1.44.52.v_1_2_5": "Admit All",
+     "1.44.52.v_1_2_6": "Disable",
+     "1.44.52.v_1_2_10": "Disable",
+     "1.44.52.v_1_2_8": "0"
+    },
+    "changed_since_the_last_reply": [
+     "1.44.52.v_1_2_4",
+     "1.44.52.v_1_2_9"
+    ]
+   }
+  },
+  {
+   "writer": "AsyncHttpWriter",
+   "form": {
+    "v_1_1_1": "1",
+    "v_1_1_2": "^Physical$",
+    "v_1_3_1": "1",
+    "1.44.52.v_1_2_1": "1/0/45",
+    "1.44.52.v_1_2_4": "4001",
+    "1.44.52.v_1_2_9": "1",
+    "1.44.52.v_1_2_5": "Admit All",
+    "1.44.52.v_1_2_6": "Disable",
+    "1.44.52.v_1_2_10": "Disable",
+    "1.44.52.v_1_2_8": "0",
+    "1.44.52.gecb297": "on",
+    "submit_flag": "8",
+    "submit_target": "portPvidConfiguration.html",
+    "err_flag": "0",
+    "err_msg": "",
+    "clazz_information": "portPvidConfiguration.html",
+    "v_3_1_2": "APPLY"
+   },
+   "seconds": 2.2,
+   "reply": {
+    "length": 64569,
+    "sha256": "35b67583819d06fa75d86a345bcf510e2d7e1d244878b3811010202cca39af0f",
+    "action": "/portPvidConfiguration.html/a1",
+    "match": {
+     "m_66": "1",
+     "m_67": "^Physical$",
+     "m_68": ".",
+     "m_69": "."
+    },
+    "hidden": {
+     "submit_flag": "0",
+     "submit_target": "portPvidConfiguration.html",
+     "err_flag": "0",
+     "err_msg": "",
+     "clazz_information": "portPvidConfiguration.html"
+    },
+    "nav": {
+     "v_1_1_1": "1",
+     "v_1_1_2": "^Physical$",
+     "v_1_3_1": "1"
+    },
+    "buttons": {
+     "v_3_1_1": "CANCEL",
+     "v_3_1_2": "APPLY"
+    },
+    "rows": 52,
+    "row": {
+     "1.44.52.v_1_2_1": "1/0/45",
+     "1.44.52.v_1_2_4": "4001",
+     "1.44.52.v_1_2_9": "4001",
+     "1.44.52.v_1_2_5": "Admit All",
+     "1.44.52.v_1_2_6": "Disable",
+     "1.44.52.v_1_2_10": "Disable",
+     "1.44.52.v_1_2_8": "0"
+    },
+    "changed_since_the_last_reply": [
+     "1.44.52.v_1_2_4",
+     "1.44.52.v_1_2_9"
+    ]
+   }
+  },
+  {
+   "writer": "AsyncHttpWriter",
+   "form": {
+    "v_1_1_1": "1",
+    "v_1_1_2": "^Physical$",
+    "v_1_3_1": "1",
+    "1.44.52.v_1_2_1": "1/0/45",
+    "1.44.52.v_1_2_4": "1",
+    "1.44.52.v_1_2_9": "4001",
+    "1.44.52.v_1_2_5": "Admit All",
+    "1.44.52.v_1_2_6": "Disable",
+    "1.44.52.v_1_2_10": "Disable",
+    "1.44.52.v_1_2_8": "0",
+    "1.44.52.gecb297": "on",
+    "submit_flag": "8",
+    "submit_target": "portPvidConfiguration.html",
+    "err_flag": "0",
+    "err_msg": "",
+    "clazz_information": "portPvidConfiguration.html",
+    "v_3_1_2": "APPLY"
+   },
+   "seconds": 1.9,
+   "reply": {
+    "length": 64557,
+    "sha256": "393fa0266cf951b5ee005fcfba3cbbd72439c57b8de701fe573a7ed7bf3e202f",
+    "action": "/portPvidConfiguration.html/a1",
+    "match": {
+     "m_66": "1",
+     "m_67": "^Physical$",
+     "m_68": ".",
+     "m_69": "."
+    },
+    "hidden": {
+     "submit_flag": "0",
+     "submit_target": "portPvidConfiguration.html",
+     "err_flag": "0",
+     "err_msg": "",
+     "clazz_information": "portPvidConfiguration.html"
+    },
+    "nav": {
+     "v_1_1_1": "1",
+     "v_1_1_2": "^Physical$",
+     "v_1_3_1": "1"
+    },
+    "buttons": {
+     "v_3_1_1": "CANCEL",
+     "v_3_1_2": "APPLY"
+    },
+    "rows": 52,
+    "row": {
+     "1.44.52.v_1_2_1": "1/0/45",
+     "1.44.52.v_1_2_4": "1",
+     "1.44.52.v_1_2_9": "1",
+     "1.44.52.v_1_2_5": "Admit All",
+     "1.44.52.v_1_2_6": "Disable",
+     "1.44.52.v_1_2_10": "Disable",
+     "1.44.52.v_1_2_8": "0"
+    },
+    "changed_since_the_last_reply": [
+     "1.44.52.v_1_2_4",
+     "1.44.52.v_1_2_9"
+    ]
+   }
+  }
+ ]
+}

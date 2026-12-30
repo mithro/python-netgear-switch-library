@@ -46,6 +46,9 @@ established for gsm7252ps and gsm7228ps. It was run on a real gsm7252ps on
 2026-12-30 (see ``HttpWriter._xui_create_vlan`` for what that run did not cover),
 and NEVER on a real gsm7228ps, so the facades refuse it there (see
 ``unverified_vlan_write``).
+
+The PVID page's write has run on a real gsm7252ps too, on the same day, and NEVER on a
+real gsm7228ps or m4300-24x (see ``unverified_pvid_write``).
 """
 
 from __future__ import annotations
@@ -684,7 +687,7 @@ def _vlan_ids(shown: str | None) -> frozenset[int] | None:
 def _pvid_cell_is_fine(before: XuiRow, after: XuiRow, column: str) -> bool:
     """Whether ``column`` of a port's PVID row is unchanged, or changes by itself.
 
-    ASSUMED, from what the columns are: none was seen to change. Links and LAGs come
+    ASSUMED, from what the columns are: none was seen to do it. Links and LAGs come
     and go during a write, and GVRP adds and removes VLANs, so these may differ:
 
     * Current Ingress Filtering and Dynamic VLANs, which show only what is in effect.
@@ -1621,12 +1624,19 @@ class HttpWriter:
     def _set_fastpath_pvid(self, path: str, port: int, vlan: int) -> None:
         """Set one port's PVID through ``portPvidConfiguration.html``.
 
-        **UNVERIFIED: never run on a real switch.** The request is what the captured
-        pages of the GSM7252PS, the S3300 and the M4300-24X send when the switch's
-        own scripts run them in a browser: ``tests/browser_pvid_form.py`` records it
-        in ``fixtures/http/fastpath_pvid_submitted_forms.json``. How a switch answers
-        is not known, so a refusal is expected in ``err_msg``, as from its other
-        pages.
+        The request is what the captured pages of the GSM7252PS, the S3300 and the
+        M4300-24X send when the switch's own scripts run them in a browser:
+        ``tests/browser_pvid_form.py`` records it in
+        ``fixtures/http/fastpath_pvid_submitted_forms.json``.
+
+        Run on a GSM7252PS (10.1.5.23, firmware 10.0.0.53) on 2026-12-30: port
+        1/0/45, link-down and not in a LAG, PVID 1 -> 4001 -> 1, sync and async. It
+        answered with the page again and ``err_flag`` 0, both PVID columns followed,
+        and over SNMP nothing else changed. One call took 9 to 12 seconds.
+        **UNVERIFIED on the S3300 and the M4300-24X: never run on either.**
+
+        No refusal was seen on any model, so one is expected in ``err_msg``, as from
+        the switch's other pages.
 
         The rest of the row goes back as the page showed it. Over the CLI, the PVID
         of a port in access mode is accepted and does nothing on the M4300 and the
@@ -1637,10 +1647,10 @@ class HttpWriter:
         changed is a ``WriteVerificationError`` too, unless it may change by itself
         (``_pvid_cell_is_fine``).
 
-        Not known until a live run: whether a new PVID moves the VLAN lists of an
-        M4300 trunk. Those of 10.1.5.13 (12.0.13.8) with PVID 1 show Tagged VLANs
-        ``2-4093``, every VLAN but the PVID. If the list follows the PVID, a good
-        write there raises "more changed".
+        Not known until a live run on an M4300: whether a new PVID moves the VLAN
+        lists of a trunk there. On 10.1.5.13 (12.0.13.8) the trunks with PVID 1 show
+        Tagged VLANs ``2-4093``, every VLAN but the PVID. If the list follows the
+        PVID, a good write there raises "more changed".
 
         On the GSM7252PS only the Configured PVID is checked. The page's Current
         PVID, the one in effect, was 0 on both LAG ports of 10.1.5.22, so on a port

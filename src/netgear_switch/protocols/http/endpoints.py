@@ -1087,7 +1087,10 @@ _GSM7252PS = HttpModelSpec(
     vlan_membership_path=_FASTPATH_VLAN_MEMBERSHIP,
     vlan_membership_post_path=_FASTPATH_VLAN_MEMBERSHIP_RW,
     pvid_path="/portPvidConfiguration.html",
-    pvid_rows_verified=False,  # run on the emulator only
+    # Run on 10.1.5.23 (10.0.0.53) on 2026-12-30: port 1/0/45, link-down and not in a
+    # LAG, PVID 1 -> 4001 -> 1 with the sync and the async writer. Over SNMP only that
+    # port's PVID changed. tests/fixtures/http/gsm7252ps_pvid_apply_replies.json.
+    pvid_rows_verified=True,
     syslog_path=_FASTPATH_SYSLOG,
     users_path=_FASTPATH_USERS,
     http_service_path=_FASTPATH_SERVICE_PAGES[0],

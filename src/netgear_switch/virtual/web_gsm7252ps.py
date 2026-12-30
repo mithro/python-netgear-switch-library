@@ -197,15 +197,37 @@ def _pvid_cells(state: VirtualSwitchState, port: int) -> list[tuple[str, str]]:
     ]
 
 
-def render_pvids(state: VirtualSwitchState, *, err_msg: str = "") -> str:
-    """``/portPvidConfiguration.html`` -- Configured + Current PVID columns."""
+def render_pvids(state: VirtualSwitchState, *, err_msg: str | None = None) -> str:
+    """``/portPvidConfiguration.html`` -- Configured + Current PVID columns.
+
+    ``err_msg`` is ``None`` for a GET. After an APPLY that worked the switch answers
+    with the page again: ``err_flag`` 0, ``err_msg`` empty, both PVID columns with the
+    new value, and ``.`` in ``m_68`` and ``m_69``. Measured on 10.1.5.23 (10.0.0.53),
+    2026-12-30: ``gsm7252ps_pvid_apply_replies.json``. How it refuses is ASSUMED.
+    """
     labels = {
         "1_2_1": "Interface",
         "1_2_4": "Configured <br/> PVID",
         "1_2_9": "Current <br/> PVID",
     }
     cells = {port: _pvid_cells(state, port) for port in _pvid_ports(state)}
-    return pvid_page(labels, cells, checkbox=_PVID_CHECKBOX, err_msg=err_msg)
+    got = err_msg is None
+    applet = {
+        "applet_unit": "",
+        "dbgopt": "0",
+        "m_66": "1",
+        "m_67": "^Physical$",
+        "m_68": "1" if got else ".",
+        "m_69": "^Physical$" if got else ".",
+    }
+    return pvid_page(
+        labels,
+        cells,
+        checkbox=_PVID_CHECKBOX,
+        global_checkbox="gecb296",
+        applet=applet,
+        err_msg=err_msg or "",
+    )
 
 
 def pvid_page(
@@ -213,19 +235,25 @@ def pvid_page(
     cells: Mapping[int, list[tuple[str, str]]],
     *,
     checkbox: str,
+    global_checkbox: str,
+    applet: Mapping[str, str],
     err_msg: str,
+    header_box: str = "",
 ) -> str:
     """The PVID page of the gsm7252ps or the S3300, from one row of cells per port."""
-    body = _header(labels)
+    # The global row is blank, but for the hidden column 40 of the S3300.
+    blank = {c: "0" if c == "1_2_40" else "" for c, _ in next(iter(cells.values()))}
+    body = _header(labels) + xui.global_row(blank, global_checkbox, header_box)
     for index, row in enumerate(cells.values()):
         inst = xui.instance(index, len(cells))
         body += xui.row(inst, "".join(_cell(inst, *c) for c in row), checkbox=checkbox)
     return xui.page(
         "/portPvidConfiguration.html",
-        f"{xui.nav_rows()}<table>\n{body}</table>\n",
+        f"{xui.nav_rows(go_to=True)}<table>\n{body}</table>\n",
         buttons={"3_1_1": "CANCEL", "3_1_2": "APPLY"},
         err_msg=err_msg,
         title="NetGear - PVID Configuration",
+        applet=applet,
     )
 
 

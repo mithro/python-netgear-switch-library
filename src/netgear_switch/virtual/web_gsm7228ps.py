@@ -106,11 +106,24 @@ def _pvid_cells(state: VirtualSwitchState, port: int) -> list[tuple[str, str]]:
 
 
 def render_pvids(state: VirtualSwitchState, *, err_msg: str = "") -> str:
-    """``/portPvidConfiguration.html`` -- per-port PVID and VLAN lists."""
+    """``/portPvidConfiguration.html`` -- per-port PVID and VLAN lists.
+
+    What it answers to an APPLY is ASSUMED to be the page again, as on the gsm7252ps.
+    """
     return _xe.pvid_page(
         {"1_2_1": "Interface", "1_2_4": "PVID"},
         {port: _pvid_cells(state, port) for port in _pvid_ports(state)},
         checkbox=_PVID_CHECKBOX,
+        global_checkbox="gecb242",
+        header_box="glblCbs240",
+        applet={
+            "applet_unit": "",
+            "dbgopt": "0",
+            "m_76": "1",
+            "m_77": "^Physical$",
+            "m_78": "1",
+            "m_79": "^Physical$",
+        },
         err_msg=err_msg,
     )
 
