@@ -569,8 +569,25 @@ def _require_membership_is_for(spec: HttpModelSpec, html: str, vlan: int) -> Non
     if parse.parse_selected_vlan(html) is None:
         raise HttpUnexpectedPageError(
             f"{spec.vlan_membership_path}: asked for VLAN {vlan} but the page does "
-            "not say which VLAN it shows -- refusing to edit its membership"
+            "not say which VLAN it shows, so its ports cannot be trusted to be "
+            f"VLAN {vlan}'s. Its VLAN options: {parse.vlan_options(html)}"
         )
+
+
+def _sent_but_unverified(
+    vlan: int,
+    port: int,
+    mode: VlanMode,
+    before: VlanMode | None,
+    exc: HttpUnexpectedPageError,
+) -> WriteVerificationError:
+    """The error for a write that WAS sent, but whose read-back was unusable."""
+    return WriteVerificationError(
+        f"VLAN {vlan} port {port} was sent as {mode.value}, but could not be read "
+        f"back, so whether it took effect is unknown: {exc}",
+        before=before,
+        after=None,
+    )
 
 
 def _vlan_checkbox_index(html: str, vlan: int) -> int | None:
@@ -1042,7 +1059,10 @@ class HttpWriter:
             path,
             forms.membership_form(vlan=vlan, hidden_mem=hidden, csrf_hash=_csrf(html)),
         )
-        verify = self._read_plus_membership(path, vlan)
+        try:
+            verify = self._read_plus_membership(path, vlan)
+        except HttpUnexpectedPageError as exc:
+            raise _sent_but_unverified(vlan, port, mode, before, exc) from exc
         after = parse.parse_membership(verify, self.model.port_count)
         if after.get(port) is not mode:
             raise WriteVerificationError(
@@ -2065,7 +2085,10 @@ class AsyncHttpWriter:
             path,
             forms.membership_form(vlan=vlan, hidden_mem=hidden, csrf_hash=_csrf(html)),
         )
-        verify = await self._read_plus_membership(path, vlan)
+        try:
+            verify = await self._read_plus_membership(path, vlan)
+        except HttpUnexpectedPageError as exc:
+            raise _sent_but_unverified(vlan, port, mode, before, exc) from exc
         after = parse.parse_membership(verify, self.model.port_count)
         if after.get(port) is not mode:
             raise WriteVerificationError(

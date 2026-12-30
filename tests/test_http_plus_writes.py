@@ -25,7 +25,7 @@ from netgear_switch.errors import (
 from netgear_switch.http_read import HttpReader
 from netgear_switch.http_write import AsyncHttpWriter, HttpWriter
 from netgear_switch.models import VlanMode
-from netgear_switch.protocols.http import forms
+from netgear_switch.protocols.http import forms, parse
 from netgear_switch.protocols.http.endpoints import http_spec
 from netgear_switch.registry import get_model
 from netgear_switch.transport.http.client import AsyncHttpClient, HttpClient
@@ -249,7 +249,30 @@ def test_verify_does_not_accept_another_vlans_page(key: str, flavour: str) -> No
         ],
     )
     assert session.applied == [{"VLAN_ID": "90", "hiddenMem": "33122", "hash": "18007"}]
-    assert isinstance(session.error, HttpUnexpectedPageError)
+    assert isinstance(session.error, WriteVerificationError)
+    assert "was sent as tagged" in str(session.error)
+    assert "shows VLAN 41" in str(session.error)
+    assert session.error.before is VlanMode.EXCLUDED
+    assert session.error.after is None
+
+
+@pytest.mark.parametrize(
+    "option",
+    [
+        '<option value="90" selected>',
+        "<option value='90' selected>",
+        "<OPTION SELECTED VALUE=90>",
+        '<option selected="selected" value="90">',
+    ],
+)
+def test_the_selected_vlan_is_read_however_the_tag_is_written(option: str) -> None:
+    page = f'<select><option value="1">1</option>{option}90</option></select>'
+    assert parse.parse_selected_vlan(page) == 90
+
+
+def test_a_page_with_no_selection_is_quoted_in_the_error() -> None:
+    session = _tag_port_4_in_vlan_90("gs305ep", "sync", [_captured_page(None, "11321")])
+    assert "<option" in str(session.error)
 
 
 @both

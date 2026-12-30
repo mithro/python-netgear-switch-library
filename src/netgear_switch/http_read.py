@@ -284,11 +284,14 @@ def _membership_form(
 ) -> dict[str, str]:
     """The POST body that selects VLAN ``vid``'s membership page.
 
-    Each model needs a different extra field, all confirmed live 2026-07-21:
+    Each model needs a different extra field, the first two confirmed live
+    2026-07-21:
     gs110emx's vlanMembership.html returns an EMPTY body unless the hidden
     ``vlanIdSel`` is present (``VLAN_ID`` alone is silently ignored); gs105pe's
     8021qMembe.cgi ignores ``VLAN_ID`` (returning VLAN 1 every time) unless the
-    per-page CSRF ``hash`` accompanies it. gs305ep needs only ``VLAN_ID``.
+    per-page CSRF ``hash`` accompanies it. That gs305ep needs only ``VLAN_ID``
+    is ASSUMED: no real page of it was captured. If it needs the ``hash`` too,
+    ``_check_membership_is_for`` refuses the page rather than mislabel it.
     ``ACTION`` is deliberately never sent so the POST stays a READ -- a
     non-empty ACTION would APPLY a membership change."""
     data = {"VLAN_ID": str(vid)}

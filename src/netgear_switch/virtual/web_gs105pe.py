@@ -70,10 +70,11 @@ def handle_vlan_membership(state: VirtualSwitchState, form: dict[str, str]) -> s
 
     * A GET shows the first VLAN.
     * A POST without the ``hash`` is ignored: the first VLAN's page comes back
-      whatever ``VLAN_ID`` said (live, 10.1.5.30, 2026-07-21). A ``VLAN_ID`` the
-      switch does not have gets the same page.
+      whatever ``VLAN_ID`` said (live, 10.1.5.30, 2026-07-21). That a
+      ``VLAN_ID`` the switch does not have gets the same page is ASSUMED.
     * A POST selecting the VLAN already shown gets no reply at all: the switch
-      closes the connection (live, 2026-07-21).
+      closes the connection (live, 2026-07-21). That an APPLY to the shown VLAN
+      does get a reply is ASSUMED.
     """
     shown = min(state.vlans, default=1)
     if form.get("hash") != VIRTUAL_CSRF_HASH:
