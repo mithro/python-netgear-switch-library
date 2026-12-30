@@ -29,6 +29,11 @@ Asynchronous
 
 .. automodule:: netgear_switch.transport.aio.nsdp_udp
 
+Shared by both
+--------------
+
+.. automodule:: netgear_switch.transport.nsdp_port
+
 HTTP
 ----
 

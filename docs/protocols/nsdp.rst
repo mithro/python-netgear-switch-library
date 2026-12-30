@@ -47,6 +47,31 @@ the inventory, or ``--nsdp-interface`` on the command line.
    *blamed tag*. That is the single most useful field when a write is rejected,
    and the library surfaces it.
 
+Which reply is taken, and sharing the port
+------------------------------------------
+
+A reply is taken only if it comes from the switch's own IP address, carries the
+request's sequence number and is the response to that operation. Anything else is
+ignored until the timeout, and the timeout error then says what arrived. The
+evidence for each check, and what is assumed, is in
+`netgear_switch.protocols.nsdp.match`.
+
+Every request leaves from port 63321, so only one can be under way at a time:
+
+* **In one process**, threads and event loops queue for the port. Reading many
+  switches at once is safe but not faster, and each one that does not answer
+  holds the others up for its timeout (2 seconds).
+* **In several processes**, the port is bound for one exchange at a time. A
+  process that cannot get it within 10 seconds raises
+  :py:obj:`~netgear_switch.protocols.nsdp.client.NsdpError`, "in use by another
+  program", having sent nothing. Another NSDP tool that keeps the port open has to
+  be closed first.
+* **A synchronous client called from a coroutine** raises if a task of the same
+  event loop has the port, because neither could then finish.
+
+The library queries switches it knows the address of. It has no broadcast
+discovery, so no request here expects more than one answer.
+
 What NSDP can and cannot do
 ---------------------------
 
@@ -133,6 +158,7 @@ API
 * `netgear_switch.nsdp_read` — :py:obj:`~netgear_switch.nsdp_read.NsdpReader`, :py:obj:`~netgear_switch.nsdp_read.AsyncNsdpReader`.
 * `netgear_switch.nsdp_write` — :py:obj:`~netgear_switch.nsdp_write.NsdpWriter`, :py:obj:`~netgear_switch.nsdp_write.AsyncNsdpWriter`.
 * `netgear_switch.protocols.nsdp.protocol` — header, tags and error codes.
+* `netgear_switch.protocols.nsdp.match` — which datagram answers a request.
 * `netgear_switch.protocols.nsdp.auth` — v1 XOR and the v2 fold, with the full
   investigation record in the module docstring.
 * `netgear_switch.protocols.nsdp.types` — :py:obj:`~netgear_switch.protocols.nsdp.types.NsdpDevice` and its components.
