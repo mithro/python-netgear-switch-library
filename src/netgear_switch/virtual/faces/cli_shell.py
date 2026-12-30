@@ -187,9 +187,10 @@ def run_shell(
             answer = ""
             if key == "y":
                 with lock:
+                    if command == "reload":
+                        face.run_reload(command)
+                        return  # a switch that restarts drops the session
                     answer = face.run_write_memory(command, prestuff=False)
-                if command == "reload":
-                    return  # a switch that restarts drops the session
         elif not command:
             answer = ""
         else:

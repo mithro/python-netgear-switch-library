@@ -69,6 +69,14 @@ failure closes the connection and raises ``CliTransportError``; the next command
 opens a new session. A serial console cannot be closed at the switch's end, so there
 the next command is refused until ``connect()`` is called.
 
+**A reboot succeeds only if the switch hangs up.** ``reboot()`` first proves the
+session alive with ``show version``, logging in again if it had ended, and sends
+``reload`` once. It returns when the switch has asked its ``(y/n)`` and then closed the
+connection. If a prompt comes back instead, it raises with the switch's answer. If
+nothing comes, it raises an error that says the outcome is unknown. Over a serial
+console that is always so: no connection closes there, and no recording shows what a
+switch prints when it reboots.
+
 ``timeout`` limits the whole login. For a command it limits each wait for more of the
 answer, since a long answer or a file copy may take longer in all.
 

@@ -36,11 +36,7 @@ from netgear_switch.protocols.snmp import oids
 from netgear_switch.protocols.snmp.write import SetVarbind
 from netgear_switch.registry import MODELS, Backend, get_model
 from netgear_switch.transport.aio.snmp_pysnmp import PysnmpClient
-from netgear_switch.transport.cli.session import (
-    CliConnectError,
-    CliTimeoutError,
-    CliTransportError,
-)
+from netgear_switch.transport.cli.session import CliTransportError
 from netgear_switch.transport.cli.ssh import SshCliTransport
 from netgear_switch.transport.cli.telnet import TelnetCliTransport, TelnetStream
 from netgear_switch.transport.http.client import HttpClient
@@ -252,9 +248,6 @@ def test_reload_drops_the_session(switch: VirtualSwitch, backend: Backend) -> No
         session.connect()
         CliWriter(session, get_model(switch.model)).reboot(force=True)
         assert switch.state.reboots == 1
-        with pytest.raises(CliTransportError) as dropped:
-            session.run_write_memory("reload", prestuff=True)
-        assert not isinstance(dropped.value, (CliConnectError, CliTimeoutError))
         # The next command opens a new session: here the switch is back at once.
         assert "Host name" in session.run("show hosts")
     finally:

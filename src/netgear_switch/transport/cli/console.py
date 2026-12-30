@@ -29,6 +29,10 @@ class ConsoleCliTransport(ShellTransport):
     A serial line is not a connection: closing it ends nothing at the switch, whose
     late answer would reach the next session. So after a failed command this
     transport refuses further ones, until ``connect()`` is called on purpose.
+
+    For the same reason ``run_reload`` never returns here. No console output of a
+    reboot has been captured, so nothing is known that would prove one, and it
+    raises ``CliTimeoutError``: sent, outcome unknown.
     """
 
     _connect_text = "console open/login failed"
@@ -82,9 +86,12 @@ class ConsoleCliTransport(ShellTransport):
         )
 
     def _recv(self, n: int) -> bytes:
-        # pyserial returns what came within its own timeout, b"" for nothing.
         self._time_left()  # raises once connect() has taken too long in all
         data: bytes = self._serial.read(n)
+        if not data:
+            # pyserial's way to say that its timeout ran out. A serial line has
+            # no end of stream, which b"" would mean to the driver.
+            raise TimeoutError(f"nothing received within {self._timeout} s")
         return data
 
     def _close_connection(self) -> None:

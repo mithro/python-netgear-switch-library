@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from netgear_switch.cli_write import CliWriter
+from netgear_switch.errors import CliCommandError
 from netgear_switch.protocols.cli.commands import cli_spec
 from netgear_switch.registry import get_model
 from netgear_switch.transport.cli.session import (
@@ -131,25 +132,169 @@ def test_a_write_that_fails_in_a_mode_is_not_followed_by_exits(
     release.set()
 
 
-def test_a_reboot_without_a_dropped_session_is_not_a_success(
-    mock: VirtualSwitch, monkeypatch: pytest.MonkeyPatch
+# --- reboot: only a switch that hangs up after the confirm has rebooted ------
+
+
+def _count_reloads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Every ``reload`` a transport sends, whatever comes of it."""
+    sent: list[str] = []
+    real = ShellDriver.run_reload
+
+    def run_reload(self: ShellDriver, command: str = "reload") -> None:
+        sent.append(command)
+        real(self, command)
+
+    monkeypatch.setattr(ShellDriver, "run_reload", run_reload)
+    return sent
+
+
+@pytest.mark.parametrize("kind", ["ssh", "telnet"])
+def test_a_session_that_had_dropped_is_not_taken_for_a_reboot(
+    kind: str, mock: VirtualSwitch, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The dropped session is ``reboot``'s only sign of success."""
-    release = threading.Event()
-
-    def never(_self: VirtualCliFace, _command: str, *, prestuff: bool) -> str:
-        release.wait(20)
-        return ""
-
-    monkeypatch.setattr(VirtualCliFace, "run_write_memory", never)
-    session = _transport("telnet", mock, 1.0)
+    session = _transport(kind, mock, 5.0)
     session.connect()
-    with pytest.raises(CliTimeoutError, match="reload"):
-        CliWriter(session, MODEL).reboot(force=True)
-    release.set()
-    mock.stop()
+    face = mock._ssh_face if kind == "ssh" else mock._telnet_face
+    assert face is not None
+    reloads = _count_reloads(monkeypatch)
+    face.stop()  # ends the session, as an idle logout does
     with pytest.raises(CliConnectError):
         CliWriter(session, MODEL).reboot(force=True)
+    assert reloads == []
+    face.start()
+    session.connect()
+    face.stop()
+    face.start()
+    CliWriter(session, MODEL).reboot(force=True)  # logs in again
+    assert mock.state.reboots == 1
+    assert reloads == ["reload"]
+
+
+@pytest.mark.parametrize("kind", ["ssh", "telnet"])
+def test_a_refused_reload_is_an_error_with_the_answer(
+    kind: str, mock: VirtualSwitch, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuses(_self: VirtualCliFace, command: str) -> str | None:
+        return "% Invalid input" if command == "reload" else None
+
+    monkeypatch.setattr(VirtualCliFace, "refuses", refuses)
+    session = _transport(kind, mock, 5.0)
+    with pytest.raises(CliCommandError, match=r"did not reboot.*% Invalid input"):
+        CliWriter(session, MODEL).reboot(force=True)
+    assert mock.state.reboots == 0
+    # The "y" was read as a command: its answer must not reach the next one.
+    assert "Host name" in session.run("show hosts")
+    session.close()
+
+
+@pytest.mark.parametrize("kind", ["ssh", "telnet"])
+def test_silence_after_reload_is_an_unknown_outcome(
+    kind: str, mock: VirtualSwitch, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    release = threading.Event()
+    monkeypatch.setattr(
+        VirtualCliFace, "run_reload", lambda *_args: release.wait(20) and None
+    )
+    session = _transport(kind, mock, 2.0)
+    with pytest.raises(CliTimeoutError, match="'reload' was sent, outcome unknown"):
+        CliWriter(session, MODEL).reboot(force=True)
+    release.set()
+
+
+class _Script:
+    """A driver whose reads are given: bytes, or an exception to raise."""
+
+    def __init__(self, *reads: bytes | Exception) -> None:
+        self.reads = list(reads)
+        self.sent: list[bytes] = []
+        self.driver = ShellDriver(self.sent.append, self._recv)
+
+    def _recv(self, _n: int) -> bytes:
+        read = self.reads.pop(0)
+        if isinstance(read, Exception):
+            raise read
+        return read
+
+
+@pytest.mark.parametrize("end", [b"", ConnectionResetError("reset")])
+def test_only_a_hang_up_after_the_question_is_a_reboot(end: bytes | Exception) -> None:
+    asked = _Script(b"reload\r\n", b"Are you sure? (y/n) y\r\n", end)
+    asked.driver.run_reload()
+    assert asked.sent == [b"reload\ry\r"]
+    unasked = _Script(b"reload\r\n", end)
+    with pytest.raises(CliTransportError, match="was sent, outcome unknown"):
+        unasked.driver.run_reload()
+    assert unasked.sent == [b"reload\ry\r"]
+
+
+def test_a_prompt_after_the_confirm_is_not_a_reboot() -> None:
+    script = _Script(b"reload\r\nAre you sure? (y/n) y\r\nNot now.\r\n\r\n(SW) #")
+    with pytest.raises(CliCommandError, match="Not now"):
+        script.driver.run_reload()
+
+
+@contextlib.contextmanager
+def _console(answers: dict[bytes, bytes], timeout: float) -> Iterator[ShellTransport]:
+    """A console transport on a pty. A line without an entry is answered with a
+    prompt, ``b""`` is silence."""
+    pytest.importorskip("serial")
+    from netgear_switch.transport.cli.console import ConsoleCliTransport
+
+    master, slave = os.openpty()
+    tty.setraw(slave)
+
+    def answer() -> None:
+        buf = b""
+        with contextlib.suppress(OSError):
+            while data := os.read(master, 4096):
+                buf += data.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+                while b"\n" in buf:
+                    line, _, buf = buf.partition(b"\n")
+                    os.write(master, answers.get(line, line + b"\r\n(SW) #"))
+
+    threading.Thread(target=answer, daemon=True).start()
+    session = ConsoleCliTransport(
+        os.ttyname(slave), "admin", "password", cli_spec(MODEL), timeout=timeout
+    )
+    try:
+        yield session
+    finally:
+        session.close()
+        for fd in (master, slave):
+            os.close(fd)
+
+
+def test_a_console_reload_has_an_unknown_outcome() -> None:
+    """No connection drops there, and no capture shows what a reboot prints."""
+    answers = {b"reload": b"reload\r\nAre you sure? (y/n) ", b"y": b"y\r\n"}
+    with (
+        _console(answers, 0.6) as session,
+        pytest.raises(CliTimeoutError, match="'reload' was sent, outcome unknown"),
+    ):
+        CliWriter(session, MODEL).reboot(force=True)
+
+
+def test_a_refused_console_reload_is_an_error_with_the_answer() -> None:
+    answers = {b"reload": b"reload\r\n% Invalid input\r\n(SW) #"}
+    with (
+        _console(answers, 0.6) as session,
+        pytest.raises(CliCommandError, match=r"did not reboot.*% Invalid input"),
+    ):
+        CliWriter(session, MODEL).reboot(force=True)
+
+
+def test_a_silent_console_is_not_sent_a_reload() -> None:
+    with _console({b"show version": b""}, 0.6) as session:
+        session.connect()
+        with pytest.raises(CliConnectError, match=r"not sent.*connect\(\)"):
+            CliWriter(session, MODEL).reboot(force=True)
+
+
+def test_console_silence_is_a_timeout() -> None:
+    with _console({b"show A": b""}, 0.6) as session:
+        session.connect()
+        with pytest.raises(CliTimeoutError, match="nothing received within"):
+            session.run("show A")
 
 
 def test_the_console_refuses_commands_after_a_late_answer() -> None:

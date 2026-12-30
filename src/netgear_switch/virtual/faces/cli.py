@@ -39,6 +39,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING
 
+from ...errors import CliCommandError
 from ...models import syslog_severity
 from ...registry import get_model
 from .. import cli_fastpath
@@ -228,23 +229,22 @@ class VirtualCliFace:
         return f"Data transfer complete. bytes transferred to {dest}"
 
     def run_write_memory(self, command: str = "write memory", *, prestuff: bool) -> str:
-        """In-process stand-in for a command with a ``(y/n)`` confirm.
-
-        Two commands use this transport path: ``write memory`` (save config) and
-        ``reload`` (reboot). They are NOT interchangeable, so the mock keeps them
-        apart -- a ``reload`` must never look like a config save. A real reload
-        also tears the session down; the mock cannot restart itself, so it records
-        the request (``state.reboots``) and returns, which is what lets a test
-        prove the right command was issued.
-        """
-        c = command.strip()
-        if c == "reload":
-            self.state.reboots += 1
-            return ""
+        """In-process stand-in for ``write memory`` (save config)."""
         deploy = self._deploy()
-        deploy.commands.append(c)
+        deploy.commands.append(command.strip())
         deploy.saved = True
         return ""
+
+    def run_reload(self, command: str = "reload") -> None:
+        """In-process stand-in for ``reload``, its confirm and the dropped session.
+
+        The mock cannot restart itself, so it records the request
+        (``state.reboots``), which lets a test prove the right command was issued.
+        """
+        refusal = self.refuses(command)
+        if refusal is not None:
+            raise CliCommandError(f"the switch did not reboot: {refusal}")
+        self.state.reboots += 1
 
     # --- write helpers ------------------------------------------------------
 

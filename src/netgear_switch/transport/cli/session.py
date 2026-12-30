@@ -21,6 +21,8 @@ import time
 from abc import abstractmethod
 from typing import TYPE_CHECKING, Protocol, TypeVar
 
+from ...errors import CliCommandError
+
 if TYPE_CHECKING:
     from collections.abc import Callable
 
@@ -73,6 +75,13 @@ class CliSession(Protocol):
         """Issue ``write memory`` and answer its ``(y/n)`` save-config confirm."""
         ...
 
+    def run_reload(self, command: str = "reload") -> None:
+        """Reboot the switch. Returns only if the switch asked its ``(y/n)``, was
+        answered, and then closed the connection. Raises ``CliCommandError`` if it
+        gave a prompt instead, and ``CliTransportError`` if the outcome is
+        unknown. The command is sent once at most."""
+        ...
+
     def close(self) -> None: ...
 
 
@@ -85,8 +94,8 @@ class CliConnectError(CliTransportError):
 
 
 class CliTimeoutError(CliTransportError):
-    """The command was sent and the switch stayed connected, but its answer did not
-    come in time. Whether the command took effect is not known."""
+    """The command was sent, but its answer did not come in time. Whether the
+    command took effect is not known."""
 
 
 class ShellDriver:
@@ -241,6 +250,42 @@ class ShellDriver:
                 break
         raise CliTransportError("write memory did not complete")
 
+    def run_reload(self, command: str = "reload") -> None:
+        """Reboot the switch, answering the ``(y/n)`` confirm.
+
+        See ``CliSession.run_reload``. The ``y`` goes in the same write as the
+        command, for the reason given in ``run_write_memory``.
+        """
+        unknown = f"{command!r} was sent, outcome unknown"
+        transcript = ""
+        confirmed = False
+        try:
+            self._send((command + "\ry\r").encode("latin-1"))
+            for _ in range(_MAX_READS):
+                try:
+                    chunk = self._recv(4096)
+                except ConnectionResetError:
+                    chunk = b""  # closed all the same, only less politely
+                if not chunk:
+                    if confirmed:
+                        return
+                    raise CliTransportError(
+                        f"{unknown}: connection closed before the (y/n) question; "
+                        f"received {transcript!r}"
+                    )
+                transcript += chunk.decode("latin-1", errors="replace")
+                confirmed = confirmed or bool(_SCP_CONFIRM_RE.search(transcript))
+                if _PROMPT_RE.search(transcript):
+                    answer = self._clean(transcript, command).strip()
+                    raise CliCommandError(
+                        f"the switch did not reboot, it answered {command!r} with "
+                        f"{answer!r} and a new prompt"
+                    )
+        except OSError as exc:
+            kind = TimeoutError if isinstance(exc, TimeoutError) else CliTransportError
+            raise kind(f"{unknown}: {exc or repr(exc)}") from exc
+        raise CliTransportError(f"{unknown}: the switch kept sending")
+
     @staticmethod
     def _clean(raw: str, command: str) -> str:
         """Drop the echoed command line and the trailing prompt line."""
@@ -334,7 +379,7 @@ class ShellTransport(CliSession):
         except BaseException as exc:
             self.close()
             self._failure = f"{command!r} failed earlier"
-            if not isinstance(exc, Exception):
+            if isinstance(exc, CliCommandError) or not isinstance(exc, Exception):
                 raise
             kind = (
                 CliTimeoutError if isinstance(exc, TimeoutError) else CliTransportError
@@ -355,6 +400,10 @@ class ShellTransport(CliSession):
         return self._do(
             command, lambda driver: driver.run_write_memory(command, prestuff=prestuff)
         )
+
+    def run_reload(self, command: str = "reload") -> None:
+        self._do(command, lambda driver: driver.run_reload(command))
+        self.close()
 
     def close(self) -> None:
         self._driver = None

@@ -112,6 +112,9 @@ def test_lazy_cli_session_defers_build_until_first_command() -> None:
         ) -> str:
             return f"wm:{command}:{prestuff}"
 
+        def run_reload(self, command: str = "reload") -> None:
+            self.reloaded = command
+
         def close(self) -> None:
             self.closed = True
 
@@ -132,6 +135,8 @@ def test_lazy_cli_session_defers_build_until_first_command() -> None:
     assert builds["n"] == 1  # built on first command
     assert lazy.run_scp_copy("copy scp://x", "pw") == "scp:copy scp://x"
     assert lazy.run_write_memory(prestuff=True) == "wm:write memory:True"
+    lazy.run_reload("reload")
+    assert built[0].reloaded == "reload"
     assert builds["n"] == 1  # reused, not rebuilt
 
     lazy.close()
