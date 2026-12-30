@@ -1,20 +1,19 @@
 """The mock switch's SSH CLI: a real SSH server (see ``faces.cli_shell``).
 
 Uses paramiko's server side. paramiko is the optional ``[ssh]`` extra and is
-imported only by ``start()``, which raises ``MissingDependencyError`` without it.
+imported only by ``start()``, which raises ``MissingDependencyError`` without it;
+``VirtualSwitch`` decides whether that is fatal.
 The host key is made at each ``start()`` and lives only in memory.
 """
 
 from __future__ import annotations
 
+import socket
 import threading
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from ...errors import MissingDependencyError
 from .cli_shell import ByteReader, CliListener
-
-if TYPE_CHECKING:
-    import socket
 
 _CHANNEL_POLL = 0.2
 _JOIN_TIMEOUT = 5.0
@@ -35,9 +34,8 @@ def _paramiko() -> Any:
         import paramiko
     except ImportError as exc:
         raise MissingDependencyError(
-            "the mock switch's SSH listener needs paramiko: install the '[ssh]' "
-            "extra, or leave the listener out with VirtualSwitch(ssh=False) / "
-            "'ngsw serve --no-ssh'"
+            f"the mock switch's SSH listener needs paramiko ({exc}): install the "
+            "'[ssh]' or '[testing]' extra"
         ) from exc
     return paramiko
 
@@ -49,7 +47,21 @@ class VirtualSshFace(CliListener):
     _host_key: Any = None
 
     def start(self) -> int:
-        self._host_key = _paramiko().RSAKey.generate(2048)
+        paramiko = _paramiko()
+        if self.state.model_key in _LEGACY_ONLY_MODELS:
+            unused, parked = socket.socketpair()
+            with unused, parked:
+                options = paramiko.Transport(unused).get_security_options()
+                missing = {*_LEGACY_KEX, *_LEGACY_HOST_KEYS}.difference(
+                    options.kex, options.key_types
+                )
+            if missing:
+                raise MissingDependencyError(
+                    f"the {self.state.model_key} mock's SSH listener offers only "
+                    f"{', '.join(sorted(missing))}, which paramiko "
+                    f"{paramiko.__version__} no longer has: install 'paramiko<5'"
+                )
+        self._host_key = paramiko.RSAKey.generate(2048)
         return super().start()
 
     def _server(self, shell_requested: threading.Event) -> Any:

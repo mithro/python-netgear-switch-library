@@ -64,10 +64,12 @@ Options
        ephemeral ones.
    * - ``--ssh-port N`` / ``--telnet-port N``
      - Pin the TCP ports of the command line.
-   * - ``--no-ssh``
-     - Leave out the SSH listener. It needs :pypi:`paramiko`, from the ``[ssh]``
-       or ``[testing]`` extra; without it, a model that has SSH is reported as
-       not servable unless this option is given.
+   * - ``--ssh`` / ``--no-ssh``
+     - Require or leave out the SSH listener. It needs :pypi:`paramiko`, from the
+       ``[ssh]`` or ``[testing]`` extra. By default a model that has SSH serves it
+       if paramiko is installed; otherwise a warning is logged and the rest of the
+       model is served. With ``--ssh`` or ``--ssh-port``, a model that has SSH is
+       then reported as not servable.
 
 .. note::
 
@@ -159,17 +161,18 @@ can log in: the GSM7252PS and the M4300s have both, the S3300 telnet only.
    ssh -p 10022 -o HostKeyAlgorithms=+ssh-rsa admin@127.0.0.1
    telnet 127.0.0.1 10023
 
+A session, with the empty lines left out:
+
 .. code-block:: text
 
    (manage-sw-netgear-m4300-16x-poe-s2) >enable
-
    (manage-sw-netgear-m4300-16x-poe-s2) #configure
-
    (manage-sw-netgear-m4300-16x-poe-s2) (Config)#hostname renamed
 
 A session starts unprivileged and refuses configuration until ``enable``. Several
 clients can be logged in at once, each in its own mode, and all of them see each
-other's changes. The SSH host key is new at every start, so tell the client not to
+other's changes. The mock shows what is typed over SSH and understands a backspace,
+but has no history, completion or ``?`` help. The SSH host key is new at every start, so tell the client not to
 remember it.
 
 The GSM7252PS mock offers only ``diffie-hellman-group14-sha1`` and ``ssh-rsa``,

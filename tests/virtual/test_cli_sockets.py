@@ -8,11 +8,14 @@ compared with the in-process ``cli_session()`` of the same switch.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import socket
 import subprocess
 import sys
 import threading
+import time
 import warnings
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -29,17 +32,25 @@ from netgear_switch.models import VlanMode
 from netgear_switch.protocols.cli.commands import cli_spec
 from netgear_switch.protocols.http.endpoints import http_spec
 from netgear_switch.protocols.snmp import oids
+from netgear_switch.protocols.snmp.write import SetVarbind
 from netgear_switch.registry import MODELS, Backend, get_model
 from netgear_switch.transport.aio.snmp_pysnmp import PysnmpClient
-from netgear_switch.transport.cli.session import CliTransportError
+from netgear_switch.transport.cli.session import (
+    CliConnectError,
+    CliTimeoutError,
+    CliTransportError,
+)
 from netgear_switch.transport.cli.ssh import SshCliTransport
 from netgear_switch.transport.cli.telnet import TelnetCliTransport, TelnetStream
 from netgear_switch.transport.http.client import HttpClient
+from netgear_switch.virtual.faces.cli import VirtualCliFace
 from netgear_switch.virtual.faces.cli_shell import ByteReader
+from netgear_switch.virtual.faces.mibview import StateMibView
 from netgear_switch.virtual.server import VirtualSwitch
+from netgear_switch.virtual.state import CommitFailedError
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
 
     from netgear_switch.transport.cli.session import CliSession
 
@@ -240,8 +251,11 @@ def test_reload_drops_the_session(switch: VirtualSwitch, backend: Backend) -> No
         session.connect()
         CliWriter(session, get_model(switch.model)).reboot(force=True)
         assert switch.state.reboots == 1
-        with pytest.raises((CliTransportError, OSError)):
-            session.run("show hosts")
+        with pytest.raises(CliTransportError) as dropped:
+            session.run_write_memory("reload", prestuff=True)
+        assert not isinstance(dropped.value, (CliConnectError, CliTimeoutError))
+        # The next command opens a new session: here the switch is back at once.
+        assert "Host name" in session.run("show hosts")
     finally:
         session.close()
 
@@ -400,6 +414,92 @@ def test_parallel_writes_from_many_sessions(m4300: VirtualSwitch) -> None:
     assert set(range(4001, 4009)) <= set(m4300.state.vlans)
 
 
+def test_commands_run_one_at_a_time(
+    m4300: VirtualSwitch, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    inside, most = 0, 0
+    real = VirtualCliFace.run
+
+    def slow_run(self: VirtualCliFace, command: str) -> str:
+        nonlocal inside, most
+        inside += 1
+        most = max(most, inside)
+        time.sleep(0.1)
+        try:
+            return real(self, command)
+        finally:
+            inside -= 1
+
+    sessions = [connect(m4300, b) for b in (Backend.SSH, Backend.TELNET)]
+    for session in sessions:
+        session.connect()
+    monkeypatch.setattr(VirtualCliFace, "run", slow_run)
+    threads = [threading.Thread(target=s.run, args=("show hosts",)) for s in sessions]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(30)
+    for session in sessions:
+        session.close()
+    assert most == 1
+
+
+def _during_a_refused_snmp_set(
+    sw: VirtualSwitch, monkeypatch: pytest.MonkeyPatch, write: Callable[[], object]
+) -> None:
+    """Run ``write`` between an SNMP SET's snapshot and its refusal, or as soon
+    after that as the switch lets it."""
+    in_set, wrote = threading.Event(), threading.Event()
+
+    def refuse_late(*_args: object) -> None:
+        in_set.set()
+        wrote.wait(1)  # with the lock this runs out: the write has to wait
+        raise CommitFailedError
+
+    monkeypatch.setattr(StateMibView, "apply_write_uncommitted", refuse_late)
+
+    def other() -> None:
+        assert in_set.wait(10)
+        write()
+        wrote.set()
+
+    thread = threading.Thread(target=other)
+    thread.start()
+    client = PysnmpClient(sw.host, "public", port=sw.port, timeout=5.0)
+    with pytest.raises(Exception, match="commitFailed"):
+        asyncio.run(client.set(SetVarbind(f"{oids.IF_ADMIN_STATUS}.1", 1, "i")))
+    thread.join(20)
+    assert wrote.is_set()
+
+
+def test_a_refused_snmp_set_does_not_undo_a_cli_write(
+    m4300: VirtualSwitch, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session = connect(m4300, Backend.TELNET)
+    session.connect()
+    writer = CliWriter(session, get_model("m4300-16x"))
+    _during_a_refused_snmp_set(
+        m4300, monkeypatch, lambda: writer.create_vlan(4001, "kept")
+    )
+    session.close()
+    assert 4001 in m4300.state.vlans
+
+
+def test_a_refused_snmp_set_does_not_undo_a_logged_event(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    key = next(
+        k
+        for k, m in MODELS.items()
+        if Backend.SNMP in m.backends and VirtualSwitch(k).state.event_log is not None
+    )
+    with VirtualSwitch(key, ssh=False) as sw:
+        _during_a_refused_snmp_set(
+            sw, monkeypatch, lambda: sw.log_event("Jan  1 00:00:00 2026", "kept event")
+        )
+        assert "kept event" in repr(sw.state.event_log)
+
+
 # --- stopping ---------------------------------------------------------------
 
 
@@ -423,7 +523,7 @@ def test_stop_ends_open_sessions_and_leaves_nothing(key: str) -> None:
         sw.stop()
     assert cli_threads() == []
     for session in sessions:
-        with pytest.raises((CliTransportError, OSError)):
+        with pytest.raises(CliTransportError):
             session.run("show hosts")
         session.close()
     for conn in silent:
@@ -467,25 +567,142 @@ def test_pinned_ports_and_a_failed_start_releases_what_it_bound() -> None:
         with pytest.raises(OSError, match="in use"):
             clash.start()
         assert clash.bound_endpoints == []
+        # What was asked for is still asked for, and nothing else is.
+        assert (clash.port, clash.http_port, clash.ssh_port) == (0, 0, 0)
+        assert clash.telnet_port == telnet_port
+    with clash:
+        assert clash.telnet_port == telnet_port
     with VirtualSwitch("m4300-16x", ssh_port=ssh_port, telnet_port=telnet_port) as sw:
         assert (sw.ssh_port, sw.telnet_port) == (ssh_port, telnet_port)
+
+
+def test_a_second_start_is_refused_and_disturbs_nothing(m4300: VirtualSwitch) -> None:
+    session = connect(m4300, Backend.TELNET)
+    session.connect()
+    before = m4300.bound_endpoints
+    with pytest.raises(RuntimeError, match="already started"):
+        m4300.start()
+    assert m4300.bound_endpoints == before
+    assert "Host name" in session.run("show hosts")
+    session.close()
+
+
+def _listening_addresses() -> dict[int, str]:
+    """Port -> address of this process's TCP listeners, as the kernel has them."""
+    mine = set()
+    for fd in Path("/proc/self/fd").iterdir():
+        with contextlib.suppress(OSError):
+            mine.add(str(fd.readlink()))
+    out = {}
+    for line in Path("/proc/self/net/tcp").read_text().splitlines()[1:]:
+        _, local, _, state, *rest = line.split()
+        if state == "0A" and f"socket:[{rest[5]}]" in mine:
+            address, port = local.split(":")
+            out[int(port, 16)] = socket.inet_ntoa(bytes.fromhex(address)[::-1])
+    return out
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc")
+def test_the_listeners_bind_loopback_only(m4300: VirtualSwitch) -> None:
+    listening = _listening_addresses()
+    assert listening[m4300.ssh_port] == "127.0.0.1"
+    assert listening[m4300.telnet_port] == "127.0.0.1"
 
 
 # --- SSH specifics ----------------------------------------------------------
 
 
-def test_missing_paramiko_is_a_clear_error(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_without_paramiko_the_rest_of_the_switch_runs(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     monkeypatch.setitem(sys.modules, "paramiko", None)
-    sw = VirtualSwitch("m4300-16x")
-    with pytest.raises(MissingDependencyError, match=r"\[ssh\].*--no-ssh"):
+    with VirtualSwitch("m4300-16x") as sw:
+        assert [r.levelname for r in caplog.records] == ["WARNING"]
+        assert "[ssh]" in caplog.text
+        assert [e[0] for e in sw.bound_endpoints] == ["SNMP", "HTTP", "TELNET"]
+        with pytest.raises(MissingDependencyError, match=r"\[ssh\].*\[testing\]"):
+            _ = sw.ssh_port
+        session = connect(sw, Backend.TELNET)
+        assert "Host name" in session.run("show hosts")
+        session.close()
+    assert sw.ssh_port == 0
+
+
+@pytest.mark.parametrize("asked", [{"ssh": True}, {"ssh_port": 16022}])
+def test_without_paramiko_ssh_on_request_is_an_error(
+    monkeypatch: pytest.MonkeyPatch, asked: dict[str, Any]
+) -> None:
+    monkeypatch.setitem(sys.modules, "paramiko", None)
+    sw = VirtualSwitch("m4300-16x", **asked)
+    with pytest.raises(MissingDependencyError, match=r"\[ssh\]"):
         sw.start()
     assert sw.bound_endpoints == []
-    # Left out on request, and never needed by a model without SSH.
+
+
+def test_a_paramiko_without_the_old_algorithms_cannot_be_a_gsm7252ps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """paramiko 5 removed them, and then failed on every connection."""
+    import paramiko
+
+    known = dict(paramiko.Transport._kex_info)
+    del known["diffie-hellman-group14-sha1"]
+    monkeypatch.setattr(paramiko.Transport, "_kex_info", known)
+    monkeypatch.setattr(paramiko.Transport, "_preferred_kex", tuple(known))
+    with pytest.raises(MissingDependencyError, match="paramiko<5"):
+        VirtualSwitch("gsm7252ps", ssh=True).start()
+    with VirtualSwitch("m4300-16x", ssh=True) as sw:
+        assert sw.ssh_port
+
+
+def test_paramiko_is_not_missed_where_it_is_not_needed(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setitem(sys.modules, "paramiko", None)
     with VirtualSwitch("m4300-16x", ssh=False) as without:
         assert without.ssh_port == 0
         assert without.telnet_port
-    with VirtualSwitch("gsm7228ps") as s3300:
+    with VirtualSwitch("gsm7228ps", ssh=True) as s3300:
+        assert s3300.ssh_port == 0
         assert s3300.telnet_port
+    assert caplog.records == []
+
+
+def test_ssh_port_and_no_ssh_exclude_each_other() -> None:
+    with pytest.raises(ValueError, match="ssh_port"):
+        VirtualSwitch("m4300-16x", ssh_port=16022, ssh=False)
+
+
+def test_ssh_shows_what_is_typed_and_takes_a_backspace(m4300: VirtualSwitch) -> None:
+    import paramiko
+
+    transport = paramiko.Transport((m4300.host, m4300.ssh_port))
+    transport.start_client(timeout=10)
+    transport.auth_password("admin", "password")
+    channel = transport.open_session(timeout=10)
+    channel.settimeout(10)
+    channel.get_pty()
+    channel.invoke_shell()
+
+    def until(expected: bytes) -> None:
+        seen = b""
+        while not seen.endswith(expected):
+            data = channel.recv(4096)
+            assert data, seen
+            seen += data
+
+    until(b">")
+    for typed, shown in (
+        (b"\x7f", b""),  # nothing to erase
+        (b"e", b"e"),
+        (b"x", b"x"),
+        (b"\x7f", b"\b \b"),
+        (b"nable", b"nable"),
+        (b"\r", b"#"),
+    ):
+        channel.sendall(typed)
+        until(shown)
+    transport.close()
 
 
 def test_importing_the_server_does_not_import_paramiko() -> None:
@@ -593,6 +810,52 @@ def test_telnet_stream_escapes_and_unescapes_a_data_byte_255() -> None:
         assert right.recv(100) == b"a\xff\xffb\x00\x11c"
         left.sendall(b"a\xff\xffb\x00\x11c")
         assert TelnetStream(right).recv() == b"a\xffbc"
+
+
+def _stream_of(*chunks: bytes) -> tuple[bytes, bytes]:
+    """What a TelnetStream makes of chunks that arrive one ``recv`` each: the data,
+    and what it sent back."""
+
+    class Conn:
+        def __init__(self) -> None:
+            self.sent = b""
+            self.left = list(chunks)
+
+        def gettimeout(self) -> None:
+            return None
+
+        def settimeout(self, _timeout: object) -> None:
+            pass
+
+        def recv(self, _n: int) -> bytes:
+            return self.left.pop(0) if self.left else b""
+
+        def sendall(self, data: bytes) -> None:
+            self.sent += data
+
+    conn = Conn()
+    stream = TelnetStream(conn)  # type: ignore[arg-type]
+    out = b""
+    while data := stream.recv():
+        out += data
+    return out, conn.sent
+
+
+@pytest.mark.parametrize(
+    ("raw", "data", "sent"),
+    [
+        (b"ad\xff\xfd\x03min", b"admin", b"\xff\xfc\x03"),
+        (b"a\xff\xffb", b"a\xffb", b""),
+        (b"x\xff\xfa\x1f\x00\x50\xff\xf0y", b"xy", b""),
+        # RFC 855: a 255 inside a subnegotiation is doubled, so the first FF F0
+        # here is data and only the second ends it.
+        (b"x\xff\xfa\x1f\xff\xff\xf0A\xff\xf0y", b"xy", b""),
+    ],
+)
+def test_telnet_commands_split_anywhere(raw: bytes, data: bytes, sent: bytes) -> None:
+    for cut in range(1, len(raw)):
+        assert _stream_of(raw[:cut], raw[cut:]) == (data, sent), cut
+    assert _stream_of(*(bytes((b,)) for b in raw)) == (data, sent)
 
 
 def test_the_client_names_what_it_got_instead_of_a_login_prompt() -> None:

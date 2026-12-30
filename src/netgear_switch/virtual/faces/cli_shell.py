@@ -3,7 +3,7 @@
 ``VirtualCliFace`` interprets commands. This module puts it on a wire:
 
 * ``run_shell`` is one session: it prints the prompt for the current mode, echoes
-  each line, sends the answer, and asks the questions ``copy scp://``,
+  what is typed, sends the answer, and asks the questions ``copy scp://``,
   ``write memory`` and ``reload`` ask before they act.
 * ``CliListener`` accepts TCP connections and gives each one its own thread and
   its own ``VirtualCliFace`` over the ONE shared state, so every session has its
@@ -18,9 +18,10 @@ Recorded: the ``User:`` / ``Password:`` login, the prompt shapes named in
 NOT recorded, and so kept minimal here: what a switch says after a wrong telnet
 password (this one closes the connection), the wording of the confirmations, how
 a CLI session is ended by a command, which telnet options a switch negotiates
-(none here), and the pager. No capture shows a paused page, so this shell never
-pauses: ``terminal length 0`` is accepted, and a client that forgets it is NOT
-caught here, although a real switch would stop after one screen.
+(none here), line editing beyond a backspace, and the pager. No capture shows a
+paused page, so this shell never pauses: ``terminal length 0`` is accepted, and a
+client that forgets it is NOT caught here, although a real switch would stop after
+one screen.
 
 Turning a service off
 ---------------------
@@ -49,6 +50,7 @@ if TYPE_CHECKING:
     from ..state import VirtualSwitchState
 
 _CR, _LF = 0x0D, 0x0A
+_ERASE = (0x08, 0x7F)
 _JOIN_TIMEOUT = 10.0
 
 _COPY_SCP_RE = re.compile(r"^copy\s+scp://\S+\s+\S+$")
@@ -100,18 +102,32 @@ class ByteReader:
         self._after_key = True
         return chr(byte)
 
-    def line(self) -> str | None:
+    def line(self, echo: Callable[[str], object] = lambda _text: None) -> str | None:
         """The next whole line, or None at the end of the stream. A line the
-        client never finished is dropped, not run."""
+        client never finished is dropped, not run.
+
+        ``echo`` is given what a terminal should show, as it is typed. Backspace
+        and DEL erase the last character."""
         out = bytearray()
+        shown = ""
         while True:
+            if shown and not self._buf:
+                echo(shown)
+                shown = ""
             byte = self._byte()
             if byte is None:
                 return None
             if byte in (_CR, _LF):
                 self._after_cr = byte == _CR
+                echo(f"{shown}\n")
                 return out.decode("latin-1")
+            if byte in _ERASE:
+                if out:
+                    del out[-1]
+                    shown += "\b \b"
+                continue
             out.append(byte)
+            shown += chr(byte)
 
 
 def run_shell(
@@ -134,11 +150,10 @@ def run_shell(
 
     write(f"\n{face.prompt}")
     while True:
-        line = reader.line()
+        line = reader.line(echo=write)
         if line is None:
             return
         command = line.strip()
-        write(f"{command}\n")
         refusal = face.refuses(command)
         if refusal is not None:
             answer = refusal
@@ -147,9 +162,8 @@ def run_shell(
                 "The authenticity of the remote host can't be established.\n"
                 "Are you sure you want to continue connecting (yes/no)? "
             )
-            if (reply := reader.line()) is None:
+            if (reply := reader.line(echo=write)) is None:
                 return
-            write(f"{reply}\n")
             if reply.strip() != "yes":
                 answer = "Transfer failed!"
             else:

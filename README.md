@@ -128,8 +128,9 @@ Options:
 - `--community STR` / `--http-password STR` — credentials the mock accepts
   (defaults `public` / `password`).
 - `--cli-username STR` / `--cli-password STR` — SSH/telnet login (defaults
-  `admin` / the HTTP password). `--no-ssh` leaves out the SSH listener, which
-  needs the `[ssh]` or `[testing]` extra.
+  `admin` / the HTTP password). SSH needs the `[ssh]` or `[testing]` extra and
+  is left out with a warning without it; `--ssh` makes that an error, `--no-ssh`
+  leaves it out on purpose.
 - `--port N` / `--http-port N` / `--ssh-port N` / `--telnet-port N` — pin the
   SNMP/NSDP UDP port and the HTTP, SSH and telnet TCP ports instead of using ephemeral ones. Because a pinned port is a single
   listener, these are only allowed when serving exactly one model; otherwise

@@ -688,6 +688,10 @@ def _cmd_serve(
         )
         return EXIT_USAGE
 
+    if args.ssh_port and args.serve_ssh is False:
+        print("error: --ssh-port and --no-ssh exclude each other", file=ctx.err)
+        return EXIT_USAGE
+
     switches: list[VirtualSwitch] = []
     for key in model_keys:
         try:
@@ -1106,10 +1110,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="SSH/telnet password the mock accepts (default: the HTTP password)",
     )
     serve.add_argument(
-        "--no-ssh",
+        "--ssh",
         dest="serve_ssh",
-        action="store_false",
-        help="leave out the SSH listener, which needs the '[ssh]' extra",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="require or leave out the SSH listener, which needs the '[ssh]' or "
+        "'[testing]' extra (default: serve SSH if paramiko is installed; "
+        "--ssh-port requires it too)",
     )
     serve.set_defaults(func=_cmd_serve)
 

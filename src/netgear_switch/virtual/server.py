@@ -13,10 +13,11 @@ concurrently.
 from __future__ import annotations
 
 import contextlib
+import logging
 import threading
 from typing import TYPE_CHECKING, TypeVar
 
-from ..errors import UnsupportedCapabilityError
+from ..errors import MissingDependencyError, UnsupportedCapabilityError
 from ..protocols.cli.commands import cli_spec
 from ..protocols.http.endpoints import http_spec
 from ..registry import Backend, get_model
@@ -44,6 +45,8 @@ if TYPE_CHECKING:
     from typing import TextIO
 
     from .faces.cli_shell import CliListener
+
+_LOG = logging.getLogger(__name__)
 
 _ListenerT = TypeVar("_ListenerT", bound="CliListener")
 
@@ -81,9 +84,13 @@ class VirtualSwitch:
 
     The CLI logins accept ``cli_username`` and ``cli_password``; the latter
     defaults to ``http_password``, because a switch has one admin account for
-    both. The SSH listener needs the ``[ssh]`` extra: without it ``start()``
-    raises ``MissingDependencyError`` for a model that has SSH, unless
-    ``ssh=False`` leaves that listener out.
+    both.
+
+    The SSH listener of a model that has SSH needs paramiko, an optional extra.
+    By default (``ssh=None``) it is bound if paramiko is installed; otherwise
+    ``start()`` logs a warning, the rest of the switch runs, and reading
+    ``ssh_port`` raises ``MissingDependencyError``. With ``ssh=True`` or an
+    ``ssh_port`` it is ``start()`` that raises. ``ssh=False`` leaves it out.
     """
 
     def __init__(
@@ -99,7 +106,7 @@ class VirtualSwitch:
         telnet_port: int = 0,
         cli_username: str = "admin",
         cli_password: str | None = None,
-        ssh: bool = True,
+        ssh: bool | None = None,
     ) -> None:
         self._model_info = get_model(model)  # raises UnknownModelError early
         self.model = model
@@ -112,12 +119,16 @@ class VirtualSwitch:
         # ports by ``start()``.
         self.port: int = port
         self.http_port: int = http_port
-        self.ssh_port: int = ssh_port
+        if ssh_port and ssh is False:
+            raise ValueError("ssh_port asks for the listener that ssh=False leaves out")
+        self._ssh_port = ssh_port
+        self._ssh_missing: MissingDependencyError | None = None
         self.telnet_port: int = telnet_port
         self.cli_username = cli_username
         self.cli_password = http_password if cli_password is None else cli_password
-        self._ssh_wanted = ssh
-        # One web request or CLI command at a time: their threads share the state.
+        self._ssh_wanted = True if ssh_port else ssh
+        # Held by every face while it answers a request that may write: their
+        # threads share the state.
         self._state_lock = threading.Lock()
         self._ssh_face: VirtualSshFace | None = None
         self._telnet_face: VirtualTelnetFace | None = None
@@ -129,24 +140,45 @@ class VirtualSwitch:
     def start(self) -> None:
         """Bind every protocol face this model's registry entry supports.
 
-        If one of them fails, those already bound are stopped again."""
+        If one of them fails, those already bound are stopped again and the
+        requested ports are kept, so ``start()`` can be tried once more. Raises
+        ``RuntimeError`` on a running switch, which runs on undisturbed."""
+        if self.bound_endpoints:
+            raise RuntimeError(f"mock switch {self.model!r} is already started")
+        requested = (self.port, self.http_port, self._ssh_port, self.telnet_port)
         try:
             self._start_faces()
         except BaseException:
             self.stop()
+            self.port, self.http_port, self._ssh_port, self.telnet_port = requested
             raise
+
+    @property
+    def ssh_port(self) -> int:
+        """The SSH listener's TCP port: the bound one while the switch runs, 0 if
+        it has none. Raises ``MissingDependencyError`` if the running switch would
+        have one but for paramiko, which is not installed."""
+        if self._ssh_missing is not None:
+            raise MissingDependencyError(str(self._ssh_missing))
+        return self._ssh_port
 
     def _start_faces(self) -> None:
         if Backend.SNMP in self._model_info.backends:
             view = StateMibView(self.state)
             face = VirtualSnmpFace(
-                view, community=self.community, host=self.host, port=self.port
+                view,
+                community=self.community,
+                host=self.host,
+                port=self.port,
+                lock=self._state_lock,
             )
             self.port = face.start()
             self._snmp_face = face
             self._snmp_view = view
         if Backend.NSDP in self._model_info.backends:
-            nsdp_face = VirtualNsdpFace(self.state, host=self.host, port=self.port)
+            nsdp_face = VirtualNsdpFace(
+                self.state, host=self.host, port=self.port, lock=self._state_lock
+            )
             self.port = nsdp_face.start()
             self._nsdp_face = nsdp_face
         if Backend.HTTP in self._model_info.backends:
@@ -161,10 +193,16 @@ class VirtualSwitch:
             )
             self.http_port = http_face.start()
             self._http_face = http_face
-        if Backend.SSH in self._model_info.backends and self._ssh_wanted:
-            ssh_face = self._cli_listener(VirtualSshFace, self.ssh_port)
-            self.ssh_port = ssh_face.start()
-            self._ssh_face = ssh_face
+        if Backend.SSH in self._model_info.backends and self._ssh_wanted is not False:
+            ssh_face = self._cli_listener(VirtualSshFace, self._ssh_port)
+            try:
+                self._ssh_port = ssh_face.start()
+                self._ssh_face = ssh_face
+            except MissingDependencyError as exc:
+                if self._ssh_wanted:
+                    raise
+                self._ssh_missing = exc
+                _LOG.warning("%s: no SSH listener: %s", self.model, exc)
         if Backend.TELNET in self._model_info.backends:
             telnet_face = self._cli_listener(VirtualTelnetFace, self.telnet_port)
             self.telnet_port = telnet_face.start()
@@ -196,13 +234,15 @@ class VirtualSwitch:
         next row of the event ring is overwritten and the SNMP view rebuilt, so
         the very next request sees it. For tests of a read that overlaps a
         busy switch's own logging."""
-        log = self.state.event_log
-        if log is None or self._snmp_view is None:
-            raise UnsupportedCapabilityError(
-                f"model {self.model!r} serves no event log on a running SNMP face"
-            )
-        log.append(time_text, message)
-        self._snmp_view.rebuild()
+        with self._state_lock:
+            # Looked up under the lock: undoing a refused SET replaces the log.
+            log = self.state.event_log
+            if log is None or self._snmp_view is None:
+                raise UnsupportedCapabilityError(
+                    f"model {self.model!r} serves no event log on a running SNMP face"
+                )
+            log.append(time_text, message)
+            self._snmp_view.rebuild()
 
     def cli_session(self) -> VirtualCliFace:
         """Return an in-process mock FASTPATH CLI session over this switch's state.
@@ -233,7 +273,8 @@ class VirtualSwitch:
             self._telnet_face = None
         self.port = 0
         self.http_port = 0
-        self.ssh_port = 0
+        self._ssh_port = 0
+        self._ssh_missing = None
         self.telnet_port = 0
 
     @property
@@ -253,7 +294,7 @@ class VirtualSwitch:
         if self._http_face is not None:
             out.append(("HTTP", "tcp", self.http_port))
         if self._ssh_face is not None:
-            out.append(("SSH", "tcp", self.ssh_port))
+            out.append(("SSH", "tcp", self._ssh_port))
         if self._telnet_face is not None:
             out.append(("TELNET", "tcp", self.telnet_port))
         return out
@@ -335,7 +376,7 @@ def _print_switch(sw: VirtualSwitch, out: TextIO) -> None:
         file=out,
         flush=True,
     )
-    if sw.ssh_port or sw.telnet_port:
+    if {"SSH", "TELNET"} & {protocol for protocol, _l4, _port in sw.bound_endpoints}:
         print(
             f"    cli_username={sw.cli_username!r} cli_password={sw.cli_password!r}",
             file=out,

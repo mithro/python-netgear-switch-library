@@ -13,7 +13,10 @@ from __future__ import annotations
 import asyncio
 import io
 import socket
+import sys
 import threading
+
+import pytest
 
 from netgear_switch.protocols.snmp import oids
 from netgear_switch.protocols.snmp.client import SnmpRow
@@ -157,3 +160,23 @@ def test_pinned_port_is_honoured() -> None:
         assert sw.port == port
     finally:
         sw.stop()
+
+
+@pytest.mark.parametrize("ssh", [None, True])
+def test_serving_without_paramiko(
+    monkeypatch: pytest.MonkeyPatch, ssh: bool | None
+) -> None:
+    monkeypatch.setitem(sys.modules, "paramiko", None)
+    sw = VirtualSwitch("m4300-16x", ssh=ssh)
+    thread, stop, _ready, out, served = _run_daemon_in_thread([sw])
+    stop.set()
+    thread.join(timeout=10)
+    printed = out.getvalue()
+    assert "SSH tcp/" not in printed
+    if ssh:
+        assert served == [0]
+        assert "[ssh]" in printed
+    else:
+        assert served == [1]
+        assert "TELNET tcp/" in printed
+        assert "cli_username='admin'" in printed
