@@ -292,12 +292,21 @@ def test_a_managed_write_whose_read_back_is_lost_says_it_was_sent(
 
 @pytest.mark.parametrize("make", [HttpClient, AsyncHttpClient])
 @pytest.mark.parametrize(
-    "model", ["gs305ep", "gs728tpp", "gsm7228ps", "gsm7252ps", "m4300-16x"]
+    ("model", "op"),
+    [
+        *(
+            (model, "get_poe")
+            for model in ("gs305ep", "gs728tpp", "gsm7228ps", "gsm7252ps", "m4300-16x")
+        ),
+        ("gsm7228ps", "get_poe_budget"),
+        ("gsm7252ps", "get_poe_budget"),
+    ],
 )
-def test_a_session_lost_before_a_poe_read_is_not_a_page_without_ports(
-    make, model: str
+def test_a_session_lost_before_a_poe_read_is_not_a_page_without_its_values(
+    make, model: str, op: str
 ) -> None:
-    """A PoE page without every port raises too, and would name the wrong cause.
+    """A page without every port or the budget raises too, and would name the wrong
+    cause.
 
     The GS728TPP names its lost session, so its read logs in again by itself."""
     is_async = make is AsyncHttpClient
@@ -311,14 +320,15 @@ def test_a_session_lost_before_a_poe_read_is_not_a_page_without_ports(
         spec = get_model(model)
         client = make(f"127.0.0.1:{switch.http_port}", "password", http_spec(spec))
         reader = (AsyncHttpReader if is_async else HttpReader)(client, spec)
+        read = getattr(reader, op)
         try:
-            before = await settle(reader.get_poe())
+            before = await settle(read())
             assert before
             face._sessions.clear()
             if model != "gs728tpp":
                 with pytest.raises(HttpAuthError, match="session lost fetching"):
-                    await settle(reader.get_poe())
-            assert await settle(reader.get_poe()) == before
+                    await settle(read())
+            assert await settle(read()) == before
         finally:
             await settle(client.aclose() if is_async else client.close())
 
