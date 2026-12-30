@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import contextlib
+
 import pytest
 
 from http_specs import GS305EP_POE_PAGE
@@ -1014,6 +1016,33 @@ def test_one_failing_close_neither_stops_the_others_nor_hides_the_error(
     assert "sw.example" in record.getMessage()
     assert "gsm7252ps" in record.getMessage()
     assert "the link is gone" in caplog.text
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_close_during_a_certificate_upload_hides_nothing(
+    monkeypatch: pytest.MonkeyPatch, fails: bool
+) -> None:
+    """As by another thread. The upload's own result is reported, and the session,
+    which the upload may have reopened, is closed when it ends."""
+    spy = _CliSpy()
+    sw = _switch_with_built_cli(monkeypatch, [spy])
+
+    def upload(session: _CliSpy, **_kw: object) -> None:
+        assert session is spy
+        sw.close()
+        assert spy.closes == 1
+        if fails:
+            raise RuntimeError("the copy was refused")
+
+    monkeypatch.setattr("netgear_switch.sync_api.deploy_certificate_scp", upload)
+    with (
+        pytest.raises(RuntimeError, match="the copy was refused")
+        if fails
+        else contextlib.nullcontext()
+    ):
+        sw.upload_certificate_scp(scp_source="s@h", scp_password="x", remote_dir="/s")
+    assert spy.closes == 2
+    assert sw._built_cli_sessions == []
 
 
 # --- Task 2: model detection (detect_model / SyncSwitch.identify) ----------

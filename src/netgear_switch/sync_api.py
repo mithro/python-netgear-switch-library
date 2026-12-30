@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import threading
@@ -1135,5 +1136,8 @@ class SyncSwitch:
         finally:
             # Only tear down a session THIS facade built; never one injected.
             if self._cli_client is None:
-                self._built_cli_sessions.remove(session)
+                # close() in another thread may have taken it off the list already,
+                # and the upload may have reopened it since: close it regardless.
+                with contextlib.suppress(ValueError):
+                    self._built_cli_sessions.remove(session)
                 self._close_session(session)
