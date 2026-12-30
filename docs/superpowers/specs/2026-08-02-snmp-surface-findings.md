@@ -676,23 +676,33 @@ forms, and the reply with most rows left out, are in
 Not measured: a refusal by the switch, a blank name, deleting a VLAN that has
 member ports, and the concurrent change described above.
 
-**gsm7228ps (10.1.5.11) sends a different form and stays refused.** Its
-`_xe_vlanConfiguration.js` is captured, and it differs:
+**gsm7228ps (10.1.5.11) sends a different form, now built, and stays refused.**
+**NO form has been sent to a real S3300**: the verdict is UNVERIFIED
+(`vlan_rows_verified` is False) until a live run. The page and the scripts it loads
+were captured on 2026-12-30, when the switch had 53 VLANs. The page was then opened
+in a browser from a local web server and its buttons pressed
+(`tests/browser_vlan_forms_gsm7228ps.py`; results in
+`gsm7228ps_vlan_submitted_forms.json`). Stand-ins were still needed for the outer
+frame and nine scripts that were not captured, and `_xeobj_jsvars.js` is the
+M4300-24X's. Those can stop a submit, but none of them sets a field.
 
-* ADD disables nothing, so what goes with it, including the reset control's
-  section, depends on the values the page renders.
-* ADD runs `addDefaultVlanName`, which turns a blank name into `VLAN4007`.
-* DELETE runs `storeLastVlanToDelete`, which fills in `2_2_1`, "Last VLAN To
-  Delete". Where the page renders that field, and under what name, is unknown.
-* Its `xui_*.js` scripts match the gsm7252ps ones, apart from a comment in
-  `xui_shed.js` and extra `id` and `aid` attributes on the controls `xui_load.js`
-  draws. They cannot replace the page: they act on whatever inputs it renders.
+Besides the fields gsm7252ps sends, without its two allocation settings:
 
-The lines behind this, from its `_xe_vlanConfiguration.js`:
+* ADD sends `v_g_2_1_6=Disable` ("Make Static") and `v_1_1_1=Disable`. **That
+  second one is the Reset Configuration control, which erases every VLAN when set.**
+  "Disable" is its "no": it is a checkbox with the values `["Enable","Disable"]`,
+  `xui_submit.js` sends the first if ticked and the second if not, and only
+  "Enable" asks "Are you sure you want to reset all the VLAN Configuration?". With
+  the box ticked, the browser sent `Enable`, and `v_6_1_5` in place of `v_6_1_4`.
+* DELETE sends `v_2_2_1`, "Last VLAN To Delete": the id of the VLAN, or of the last
+  one ticked. It does not send `v_1_1_1`.
+* A blank name is sent as `VLAN4007` (id 7: `VLAN0007`). The writer refuses a blank
+  name and names that default, so the caller always knows the name.
 
-    xeData.xa_6_1_1 = ["","","","","","","","","","","","","","","","","",[]];
-    xeData["js_6_1_1_button"]=["addDefaultVlanName","2_1_2|2_1_1"]
-    xeData["js_6_1_2_button"]=["storeLastVlanToDelete","2_2_1||2_1_2|2_1_3|2_1_5|2_1_6"]
+The writer sends nothing if the page shows the reset control as anything but
+"Disable", for DELETE too, and never sends `v_6_1_5`. The emulator erases every VLAN
+if either rule is broken. Still ASSUMED: every reply of the switch, and that a new
+VLAN has no member ports.
 
 **M4300: still refused.** `/v1/scripts/_xe_vlanConfiguration.js` is a 404 on the
 -24X (10.1.5.13), whose pages carry their own cell metadata. Its handlers are
@@ -704,7 +714,6 @@ Still needed, all read-only GETs with a login:
 
 | Model | Capture |
 |---|---|
-| gsm7228ps | `/vlanConfiguration.html` |
 | m4300-24x | its VLAN Configuration page (URL assumed: `/v1/vlanConfiguration.html`) |
 | m4300-16x | the same page, plus its `NetGearAppJS.js` and `NetGearGlobalJS.js` |
 

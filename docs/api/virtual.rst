@@ -54,6 +54,8 @@ One renderer per HTML dialect, producing each model's real pages from state.
 
 .. automodule:: netgear_switch.virtual.web_gsm7228ps
 
+.. automodule:: netgear_switch.virtual.web_gsm7228ps_vlan
+
 .. automodule:: netgear_switch.virtual.web_gs110emx
 
 .. automodule:: netgear_switch.virtual.web_gs110emx_templates

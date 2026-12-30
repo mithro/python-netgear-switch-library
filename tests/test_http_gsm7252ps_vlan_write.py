@@ -46,6 +46,7 @@ KEY = "gsm7252ps"
 PATH = "/vlanConfiguration.html"
 VLAN = 4007
 PROTECTED = 7
+_LAYOUT = endpoints.http_spec(get_model(KEY)).vlan_rows_layout
 _FIX = Path(__file__).parent / "fixtures" / "http"
 
 
@@ -123,7 +124,7 @@ def test_no_request_carries_the_reset_field(
 
 
 def test_emulator_punishes_a_form_with_the_reset_field(live: _Live) -> None:
-    body = forms.xui_vlan_add_form(live.page(), vlan=VLAN, name="x")
+    body = forms.xui_vlan_add_form(live.page(), layout=_LAYOUT, vlan=VLAN, name="x")
     before = live.names()
     answer = live.client.post_form(f"{PATH}/a1", {**body, "v_1_1_1": "Disable"})
     assert answer == "/index.html "
@@ -145,7 +146,7 @@ def test_emulator_punishes_a_form_with_the_reset_field(live: _Live) -> None:
 def test_emulator_ignores_a_create_the_page_would_not_send(
     live: _Live, change: dict[str, str]
 ) -> None:
-    body = forms.xui_vlan_add_form(live.page(), vlan=VLAN, name="x")
+    body = forms.xui_vlan_add_form(live.page(), layout=_LAYOUT, vlan=VLAN, name="x")
     before = live.names()
     live.client.post_form(f"{PATH}/a1", {**body, **change})
     assert live.names() == before
@@ -156,7 +157,7 @@ def test_emulator_ignores_a_create_the_page_would_not_send(
 )
 def test_emulator_ignores_an_incomplete_delete(live: _Live, missing: str) -> None:
     page = live.page()
-    body = forms.xui_vlan_delete_form(page, page.rows[1])
+    body = forms.xui_vlan_delete_form(page, page.rows[1], layout=_LAYOUT)
     del body[missing]
     before = live.names()
     live.client.post_form(f"{PATH}/a1", body)
@@ -165,7 +166,7 @@ def test_emulator_ignores_an_incomplete_delete(live: _Live, missing: str) -> Non
 
 def test_the_switch_refusal_is_reported(live: _Live) -> None:
     """The page's own message reaches the caller through ``err_msg``."""
-    body = forms.xui_vlan_add_form(live.page(), vlan=5000, name="x")
+    body = forms.xui_vlan_add_form(live.page(), layout=_LAYOUT, vlan=5000, name="x")
     answer = live.client.post_form(f"{PATH}/a1", body)
     assert parse.parse_fastpath_err(answer) == (
         "Error! Value 5000 is out of range for VLAN ID. The valid range is 1 to 4093."

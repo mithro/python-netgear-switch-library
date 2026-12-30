@@ -55,6 +55,14 @@ the two-PDU sequence on for this model alone.
 agent silently *drops* an unauthorised request, so a wrong write community looks
 exactly like an unreachable host — reads had worked the whole time.
 
+**Creating and deleting a VLAN over HTTP is written but has never been run on a
+real switch**, so the facade refuses it; use SNMP or the CLI. The requests are
+those the switch's own page sent in a browser. Creating one sends the page's Reset
+Configuration control, set to ``Disable``; the writer sends nothing if the page
+shows that control as anything else, because set it erases every VLAN. A VLAN needs
+a name here: for a blank one the page fills in, say, ``VLAN4007``, and the writer
+raises instead.
+
 **Certificate upload is an HTTP multipart form**, not SCP — the opposite of its
 FASTPATH cousins. :py:meth:`~netgear_switch.sync_api.SyncSwitch.upload_certificate`
 is the right call for this model.
