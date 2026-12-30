@@ -48,11 +48,13 @@ writer sends it. To keep it from changing anything, the writer:
 * builds and sends nothing unless the page shows `Enable`. On a switch with these
   VLANs off, `Enable` would turn them on and erase the settings;
 * checks the finished form: exactly the fields above, `status` exactly `Enable`;
-* refuses a page with any control the capture does not show.
+* refuses a page with any control, or any row in its VLAN table, that the capture
+  does not show.
 
 **One gap cannot be closed.** If someone turns 802.1Q VLANs off between the read and
 the write, the form may turn them back on. The page is read immediately before the
-write, and the read-back reports a changed table, but cannot undo it.
+write, and the read-back, done even when the switch refuses, reports a changed table,
+but cannot undo it.
 
 ## Measured and assumed
 
@@ -78,15 +80,43 @@ therefore cannot see a change of tagging.
 
 ## What a live run needs
 
-One GS110EMX, a login, and a throwaway VLAN id from 4001 to 4008:
+One GS110EMX, a login, and two throwaway VLAN ids from 4001 to 4008, **A** and **B**.
+Agree them with anyone else testing. Rules for every step:
 
-1. Record the VLAN list, all memberships and all PVIDs, over HTTP and over NSDP.
-2. Drive `HttpWriter.create_vlan` directly, as the facades refuse. Save the raw reply.
-   Check the new VLAN's ports, and that nothing else moved.
-3. With the VLAN empty, `HttpWriter.delete_vlan`. Save the reply and compare
-   everything with step 1.
-4. For the refusals, post the recorded forms by hand: an id that exists, an id that does
-   not, and a VLAN that is the PVID of a link-down, undescribed port. Never post
-   `status=Disable`.
-5. Put the real replies in the emulator, then set `vlan_rows_verified=True` and
+* Only A and B may ever be named in a write. Never 1, 99, 121, or any VLAN that is on
+  the switch in step 1. If A or B is there already, pick another.
+* Every write goes through `HttpWriter`, never a hand-made post. It reads the page
+  afresh before each post and sends nothing unless the page shows `Enable`, and it
+  compares the whole VLAN list afterwards.
+* If a step ends in any way not listed here, stop. Send nothing more over HTTP, read
+  everything, and go to step 6.
+* Never save the configuration.
+
+1. Record the VLAN list, all memberships and all PVIDs, over HTTP and over NSDP. The
+   page must show `Enable`.
+2. `HttpWriter.create_vlan(A, "")`, driven directly, as the facades refuse. Save the raw
+   reply. Check that A has no ports and that nothing else moved.
+3. The refusals, while A exists. Each bypasses ONE guard of the writer, for that call
+   only; the others stay. Save each raw reply.
+
+   | Probe | Replace in `netgear_switch.http_write` | Call | Expected |
+   |---|---|---|---|
+   | id exists | `_gs110emx_vlan_add_body` with `lambda page, vlan: forms.gs110emx_vlan_add_form(page, vlan=vlan)` | `create_vlan(A, "")` | refused, nothing changed |
+   | id missing | `_gs110emx_vlan_delete_body` with `lambda page, vlan: forms.gs110emx_vlan_delete_form(page, vlan=vlan)` | `delete_vlan(B)` | refused, nothing changed |
+   | id is a PVID | `_require_no_gs110emx_pvid` with `lambda *args: None` | `delete_vlan(A)` | refused, nothing changed |
+
+   The PVID probe is optional. Run it only on a port that is link-down **and** has no
+   description (or `empty`): record the port's PVID and its membership of A, put it in A
+   untagged, set its PVID to A, probe, then set the PVID back **before** taking the port
+   out of A. With no such port, skip the probe and record that it was not run. If the
+   switch deletes A instead of refusing, set the port's PVID back at once.
+4. `HttpWriter.delete_vlan(A)`, with no guard bypassed. Save the raw reply.
+5. Read everything again, over HTTP and over NSDP, and compare it with step 1. It must
+   be identical. This is the proof of the restore; quote it in the record.
+6. If it is not identical, restore each difference over NSDP or HTTP from the record of
+   step 1, then repeat step 5 until it is.
+7. Put the real replies in the emulator, then set `vlan_rows_verified=True` and
    regenerate `parity/capabilities.json`.
+
+`tests/test_http_gs110emx_vlan_write.py` runs the three probes of step 3 against the
+emulator.
