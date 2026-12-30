@@ -47,6 +47,9 @@ command -v snmpget snmpbulkwalk snmpset
 command -v ngsw-mcp
 if python3 -c 'import importlib.util, sys; sys.exit(importlib.util.find_spec("mcp") is None)'; then
   ngsw-mcp --help
+  # --help stops before the SDK is loaded: start it and have it answer.
+  printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"install-test","version":"0"}}}' \
+    | ngsw-mcp | grep -q '"name":"netgear-switch"'
 fi
 
 # A real round trip, with no switch: serve the in-package mock GS305EP (a Plus

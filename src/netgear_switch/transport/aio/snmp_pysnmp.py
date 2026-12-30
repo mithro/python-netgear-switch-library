@@ -151,7 +151,9 @@ class PysnmpClient:
         finally:
             engine.close_dispatcher()
 
-    async def _do_walk(self, base_oid: str) -> list[Triple]:
+    async def _do_walk(
+        self, base_oid: str, max_repetitions: int | None = None
+    ) -> list[Triple]:
         hlapi = _pysnmp_asyncio()
         engine = hlapi.SnmpEngine()
         rows: list[Triple] = []
@@ -165,7 +167,7 @@ class PysnmpClient:
                 target,
                 hlapi.ContextData(),
                 0,
-                25,
+                25 if max_repetitions is None else max_repetitions,
                 hlapi.ObjectType(hlapi.ObjectIdentity(base_oid)),
                 lexicographicMode=False,
             ):
@@ -215,9 +217,11 @@ class PysnmpClient:
             rows.append(SnmpRow(oid, value, typ))
         return rows
 
-    async def walk(self, base_oid: str) -> list[SnmpRow]:
+    async def walk(
+        self, base_oid: str, *, max_repetitions: int | None = None
+    ) -> list[SnmpRow]:
         try:
-            raw = await self._do_walk(base_oid)
+            raw = await self._do_walk(base_oid, max_repetitions)
         except SnmpError:
             raise
         except Exception as exc:

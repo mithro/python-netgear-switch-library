@@ -139,6 +139,8 @@ def _to_smi_value(snmp_type: str, value: str) -> Any:
         return rfc1902.Counter32(int(value))
     if snmp_type == "Counter64":
         return rfc1902.Counter64(int(value))
+    if snmp_type == "TimeTicks":
+        return rfc1902.TimeTicks(int(value))
     if snmp_type == "IPADDR":
         return rfc1902.IpAddress(value)
     if snmp_type == "OCTETSTR":

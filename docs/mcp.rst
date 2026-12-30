@@ -23,6 +23,11 @@ Each option also has an environment form, ``NGSW_MCP_TRANSPORT``,
 service unit can set them once and keep ``ExecStart=ngsw-mcp``. An invalid
 transport or port — from either tier — is rejected at start-up.
 
+The HTTP transport has no login, and the server does not check the ``Host``
+header when it listens on an address other than loopback: whoever reaches the
+port can use every tool. Keep it on ``127.0.0.1`` (the default), above all with
+writes enabled.
+
 Configuring a client
 --------------------
 
@@ -96,6 +101,11 @@ Registered unconditionally.
      - Per-port PoE status and delivered power.
    * - ``get_mgmt_ip``
      - Management IP configuration and base MAC.
+   * - ``get_event_log``
+     - The switch's own event log (link up/down, PoE, spanning tree), newest
+       first. ``port`` (a port number) keeps the events that name that port;
+       ``limit`` (default 50) keeps the newest that many. Takes about ten
+       seconds. See :doc:`guide/reading`.
    * - ``snapshot``
      - Every read at once, over one backend.
    * - ``get_device``
@@ -161,5 +171,6 @@ protocol.
 Implementation
 --------------
 
-See :doc:`api/mcp`. The server is built on FastMCP; its tool surface is tested
+See :doc:`api/mcp`. The server runs on version 1 and version 2 of
+the MCP Python SDK; its tool surface is tested
 in ``tests/test_mcp_server.py``.

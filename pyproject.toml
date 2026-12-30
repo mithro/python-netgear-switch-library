@@ -40,9 +40,9 @@ http = ["httpx>=0.27"]
 # the telnet transport uses the stdlib telnetlib (removed in Python 3.13 -- see
 # transport/cli/telnet.py).
 ssh = ["paramiko>=2.12,<3", "pyserial>=3.5"]
-testing = ["pysnmp>=7.0", "mcp>=1.2"]
+testing = ["pysnmp>=7.0", "mcp>=1.2,<3"]
 # MCP server (ngsw-mcp): exposes the read/write API as MCP tools over stdio.
-mcp = ["mcp>=1.2"]
+mcp = ["mcp>=1.2,<3"]
 # Documentation build (docs/, published to Read the Docs). This extra pulls in
 # EVERY optional runtime dependency as well as Sphinx itself, because autodoc
 # imports each module it documents: skipping e.g. `mcp` would silently drop the
@@ -57,7 +57,7 @@ docs = [
     "sphinx-design>=0.6",
     "pysnmp>=7.0",
     "httpx>=0.27",
-    "mcp>=1.2",
+    "mcp>=1.2,<3",
     "paramiko>=2.12,<3",
     "pyserial>=3.5",
 ]
@@ -124,7 +124,7 @@ python_version = "3.11"
 module = "netgear_switch._version"
 ignore_errors = true
 
-# The MCP server wraps the external, untyped `mcp` SDK: its FastMCP.tool()
+# The MCP server wraps the external, untyped `mcp` SDK: its tool()
 # decorator is untyped (so every tool trips untyped-decorator) and its
 # handlers return Any. Relax just those two checks for this one module rather
 # than sprinkle per-line ignores; the wrapped library calls stay fully typed.

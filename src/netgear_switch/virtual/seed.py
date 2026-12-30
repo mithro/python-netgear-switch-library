@@ -23,8 +23,10 @@ each function's docstring for exactly what is captured-real vs illustrative.
 
 from __future__ import annotations
 
+from .event_logs import GSM7252PS_EVENT_LOG, S3300_EVENT_LOG
 from .state import (
     EntitySim,
+    EventLogSim,
     LldpSim,
     MacSim,
     MgmtSim,
@@ -1253,6 +1255,14 @@ def seed_gsm7252ps() -> VirtualSwitchState:
             local_port=514,
             collectors=[SyslogCollectorSim("10.1.5.1", 514, 6)],
         ),
+        # The full 256-row event table and its totals, read 12 Dec 2026: this
+        # switch has no clock set, so its times count from 1 Jan 1970.
+        event_log=EventLogSim(
+            total=GSM7252PS_EVENT_LOG.total,
+            unviewed=GSM7252PS_EVENT_LOG.unviewed,
+            up_time_ticks=GSM7252PS_EVENT_LOG.up_time_ticks,
+            rows=list(GSM7252PS_EVENT_LOG.rows),
+        ),
         # MEASURED 2026-08-03 on 10.1.5.22's own userManagement.html. The
         # wording is that PAGE's, not the CLI's -- the same switch's
         # `show users` calls admin "Read/Write".
@@ -1847,6 +1857,14 @@ def seed_gsm7228ps() -> VirtualSwitchState:
         # to match the others would delete the coverage that a genuinely empty
         # host table reads as empty. See tests/virtual/test_syslog_fidelity.py.
         syslog=SyslogSim(admin_mode=2, local_port=514, collectors=[]),
+        # The full 256-row event table and its totals, read 12 Dec 2026: this
+        # switch has a clock set, in a zone its text does not state.
+        event_log=EventLogSim(
+            total=S3300_EVENT_LOG.total,
+            unviewed=S3300_EVENT_LOG.unviewed,
+            up_time_ticks=S3300_EVENT_LOG.up_time_ticks,
+            rows=list(S3300_EVENT_LOG.rows),
+        ),
         hostname="sw-netgear-s3300-1",
         nsdp_mac=b"\x08\xbd\x43\x6b\xb8\xd8",  # captured base/System MAC
         # REAL captured identity: the S3300-52X-PoE+'s actual sysDescr and

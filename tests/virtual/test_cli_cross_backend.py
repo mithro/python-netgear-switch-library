@@ -59,7 +59,7 @@ class _StateSnmpClient:
     def get(self, oids: list[str]) -> list[SnmpRow]:
         return [row for oid in oids for row in self._scan(oid)]
 
-    def walk(self, base_oid: str) -> list[SnmpRow]:
+    def walk(self, base_oid: str, *, max_repetitions=None) -> list[SnmpRow]:
         return self._scan(base_oid)
 
 

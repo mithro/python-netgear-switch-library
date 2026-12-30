@@ -114,6 +114,13 @@ class SwitchModel:
     # unimplemented in this agent -- so create_vlan here is an HTTP operation,
     # which is exactly the reason the library keeps both backends.
     snmp_can_create_vlan: bool = True
+    # Does a capture of this model's SNMP agent PROVE the vendor event-log table
+    # (``VendorOids.event_log_*``)? True only for the two models captured on
+    # 12 December 2026 -- the GSM7252PS (4526.10) and the S3300 (4526.11), each
+    # with the full 256-entry table. The M4300s share the 4526.10 family with
+    # the GSM7252PS, but firmware differs between SKUs of one family
+    # (CLAUDE.md principle 3), so they stay False until one is captured.
+    snmp_event_log: bool = False
 
     @property
     def has_mac_table(self) -> bool:
@@ -134,6 +141,7 @@ def _model(
     snmp_vlan_write: str = "qbridge",
     snmp_vlan_split_membership_writes: bool = False,
     snmp_can_create_vlan: bool = True,
+    snmp_event_log: bool = False,
 ) -> SwitchModel:
     return SwitchModel(
         key=key,
@@ -147,6 +155,7 @@ def _model(
         snmp_vlan_write=snmp_vlan_write,
         snmp_vlan_split_membership_writes=snmp_vlan_split_membership_writes,
         snmp_can_create_vlan=snmp_can_create_vlan,
+        snmp_event_log=snmp_event_log,
     )
 
 
@@ -213,6 +222,8 @@ _MODELS: dict[str, SwitchModel] = {
             48,
             {Backend.SNMP, Backend.HTTP, Backend.SSH, Backend.TELNET},
             _FM,
+            # Capture of 12 Dec 2026: the full 256-entry event table.
+            snmp_event_log=True,
         ),
         _model(
             "gsm7228ps",
@@ -249,6 +260,8 @@ _MODELS: dict[str, SwitchModel] = {
             # written in separate PDUs, egress first, or every TAGGED request
             # silently lands as UNTAGGED.
             snmp_vlan_split_membership_writes=True,
+            # Capture of 12 Dec 2026: the full 256-entry event table.
+            snmp_event_log=True,
         ),
         _model(
             "gs110emx",
