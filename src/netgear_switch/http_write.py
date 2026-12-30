@@ -311,15 +311,9 @@ def _require_csrf_dialect(spec: HttpModelSpec, model_key: str, op: str) -> None:
 
 
 #: What is still missing before HTTP ``set_pvid`` can be written for a FASTPATH
-#: model. A missing implementation, not a device limit: each has the page.
-#:
-#: The GSM pages keep the list of columns that APPLY sends in a script of their
-#: own, and the gsm7252ps PoE page refused an apply with a column too many. The
-#: M4300 pages carry it inline.
+#: model. A missing implementation, not a device limit: the switch has the page.
 FASTPATH_PVID_WRITE_MISSING: Mapping[str, str] = MappingProxyType(
     {
-        "gsm7252ps": "its /scripts/_xe_portPvidConfiguration.js",
-        "gsm7228ps": "its /scripts/_xe_portPvidConfiguration.js",
         "m4300-16x": (
             "the served HTML of its /v1/portPvidConfiguration.html, and its "
             "NetGearAppJS.js and NetGearGlobalJS.js"
@@ -514,12 +508,17 @@ _XUI_PORT_IFNAME = "v_1_2_1"
 # and RESET.
 _XUI_POE_IFNAME = "v_1_2_1"
 _XUI_POE_ADMIN = "v_1_2_2"
-# portPvidConfiguration.html on the m4300-24x, which declares its columns inline.
+# portPvidConfiguration.html on the gsm7252ps, gsm7228ps and m4300-24x.
 _XUI_PVID_IFNAME = "v_1_2_1"
 _XUI_PVID = "v_1_2_4"
-# ``VlanMemberTag``: hidden, write-only, and empty in the served page. The page's own
-# scripts fill in its default, ``xeData.xeleValue_1_2_40 = "0"``, before they submit.
+# ``VlanMemberTag``: hidden and write-only. The m4300-24x serves it empty and its
+# scripts fill in ``0`` before they submit; the S3300 serves ``0``; the gsm7252ps page
+# does not have it.
 _XUI_PVID_MEMBER_TAG = "v_1_2_40"
+# VLAN Member and VLAN Tag. Where one of them says that the list is too long to show,
+# the scripts of the pages that have them disable both.
+_XUI_PVID_LISTS = ("v_1_2_41", "v_1_2_42")
+_XUI_LIST_TOO_LONG = "Exceeded data limit to display"
 _XUI_PVID_APPLY = "v_3_1_2"
 _XUI_POE_RESET = "v_1_2_20"
 _XUI_POE_RESET_VALUE = "Reset"
@@ -568,6 +567,20 @@ def _fastpath_ifnames(port: int) -> tuple[str, ...]:
     port order (the PoE page of a 52-port switch has only 48 rows).
     """
     return (f"1/0/{port}", f"1/g{port}", f"1/xg{port}")
+
+
+def _pvid_changes(row: XuiRow, vlan: int) -> dict[str, str]:
+    """The columns a PVID write sets in ``row``."""
+    changes = {_XUI_PVID: str(vlan)}
+    if row.field(_XUI_PVID_MEMBER_TAG) is not None:
+        changes[_XUI_PVID_MEMBER_TAG] = "0"
+    return changes
+
+
+def _pvid_omits(row: XuiRow) -> tuple[str, ...]:
+    """The columns of ``row`` that its page would not send back with a new PVID."""
+    too_long = any(row.field(c) == _XUI_LIST_TOO_LONG for c in _XUI_PVID_LISTS)
+    return _XUI_PVID_LISTS if too_long else ()
 
 
 def _find_xui_row(page: XuiListPage, port: int, column: str, what: str) -> XuiRow:
@@ -1225,18 +1238,19 @@ class HttpWriter:
             )
 
     def _set_fastpath_pvid(self, path: str, port: int, vlan: int) -> None:
-        """Set one port's PVID through the M4300-24X's ``portPvidConfiguration.html``.
+        """Set one port's PVID through ``portPvidConfiguration.html``.
 
-        **UNVERIFIED: never run on a real switch.** The request is what the page
-        captured from 10.1.5.13 (firmware 12.0.13.8) sends when the switch's own
-        scripts run it in a browser; ``fixtures/http/
-        m4300_24x_pvid_submitted_form.json`` holds that, and what the stand-ins for
-        the scripts that are not captured assume. How the switch answers is not
-        known, so a refusal is expected in ``err_msg``, as from its other pages.
+        **UNVERIFIED: never run on a real switch.** The request is what the captured
+        pages of the GSM7252PS, the S3300 and the M4300-24X send when the switch's
+        own scripts run them in a browser: ``tests/browser_pvid_form.py`` records it
+        in ``fixtures/http/fastpath_pvid_submitted_forms.json``. How a switch answers
+        is not known, so a refusal is expected in ``err_msg``, as from its other
+        pages.
 
-        The port's VLAN lists go back as the page showed them. Over the CLI, the PVID
-        of a port in access mode is accepted and does nothing; if that is so here,
-        this raises ``WriteVerificationError``.
+        The rest of the row goes back as the page showed it. Over the CLI, the PVID
+        of a port in access mode is accepted and does nothing on the M4300 and the
+        S3300; if that is so here, this raises ``WriteVerificationError``. The
+        GSM7252PS has no switchport modes.
         """
         page = parse.parse_xui_list_page(self.session.get_page(path), page=path)
         row = _find_xui_row(page, port, _XUI_PVID_IFNAME, f"{self.model.key!r} PVID")
@@ -1248,8 +1262,9 @@ class HttpWriter:
                 forms.xui_row_apply_form(
                     page,
                     row,
-                    {_XUI_PVID: str(vlan), _XUI_PVID_MEMBER_TAG: "0"},
+                    _pvid_changes(row, vlan),
                     button=_XUI_PVID_APPLY,
+                    omit=_pvid_omits(row),
                 ),
             )
             _raise_on_fastpath_err_flag(applied, f"PVID of port {port} -> {vlan}")
@@ -2511,8 +2526,9 @@ class AsyncHttpWriter:
                 forms.xui_row_apply_form(
                     page,
                     row,
-                    {_XUI_PVID: str(vlan), _XUI_PVID_MEMBER_TAG: "0"},
+                    _pvid_changes(row, vlan),
                     button=_XUI_PVID_APPLY,
+                    omit=_pvid_omits(row),
                 ),
             )
             _raise_on_fastpath_err_flag(applied, f"PVID of port {port} -> {vlan}")

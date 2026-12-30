@@ -2047,7 +2047,7 @@
     "model_key": "gsm7228ps",
     "backend": "http",
     "operation": "set_pvid",
-    "support": "unsupported",
+    "support": "unverified",
     "reason_nonempty": true
   },
   {
@@ -2740,7 +2740,7 @@
     "model_key": "gsm7252ps",
     "backend": "http",
     "operation": "set_pvid",
-    "support": "unsupported",
+    "support": "unverified",
     "reason_nonempty": true
   },
   {

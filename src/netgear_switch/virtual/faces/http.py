@@ -522,14 +522,11 @@ class VirtualHttpFace:
                 return None
             err = web_fastpath_xui.apply_syslog_rows(self.state, form)
             return web_fastpath_xui.render_syslog(self.state, page_path, err_msg=err)
-        if page_path == self.spec.pvid_path and path in writes:
-            err = web_m4300.apply_pvids(self.state, form)
-            return web_m4300.render_pvids(self.state, err_msg=err)
         if page_path not in (
             self.spec.port_config_path,
             self.spec.poe_config_path,
             self.spec.mgmt_ip_path,
-        ):
+        ) and not (page_path == self.spec.pvid_path and path in writes):
             return None
         dialect = self.spec.html_dialect
         if dialect is HtmlDialect.M4300:
@@ -552,6 +549,10 @@ class VirtualHttpFace:
             err = module.apply_ports(self.state, form)
             ports_html: str = module.render_ports(self.state, err_msg=err)
             return ports_html
+        if page_path == self.spec.pvid_path:
+            err = module.apply_pvids(self.state, form)
+            pvids_html: str = module.render_pvids(self.state, err_msg=err)
+            return pvids_html
         err = module.apply_poe(self.state, form)
         poe_html: str = module.render_poe(self.state, err_msg=err)
         return poe_html

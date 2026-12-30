@@ -27,10 +27,11 @@ All of it live-captured 2026-07-30 from gsm7252ps 10.1.5.22, gsm7228ps
 
 from __future__ import annotations
 
+import html
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping, Sequence
+    from collections.abc import Callable, Iterable, Mapping, Sequence
 
     from ..protocols.http.endpoints import HttpModelSpec
     from .state import VirtualSwitchState
@@ -168,6 +169,56 @@ def is_apply(form: Mapping[str, str]) -> bool:
 def pressed(form: Mapping[str, str], candidates: Iterable[str]) -> str | None:
     """Which of ``candidates`` (button field names) this POST carries."""
     return next((c for c in candidates if c in form), None)
+
+
+# --- portPvidConfiguration.html ----------------------------------------------
+#
+def vlan_ranges(vlans: Iterable[int]) -> str:
+    """``1,5-7,20,21``, or ``None`` for no VLAN, as the page prints a list."""
+    runs: list[list[int]] = []
+    for vlan in sorted(vlans):
+        if runs and vlan == runs[-1][-1] + 1:
+            runs[-1].append(vlan)
+        else:
+            runs.append([vlan])
+    return (
+        ",".join(
+            f"{r[0]}-{r[-1]}" if len(r) > 2 else ",".join(map(str, r)) for r in runs
+        )
+        or "None"
+    )
+
+
+def pvids_in(
+    form: Mapping[str, str],
+    checkbox: str,
+    ports: Sequence[int],
+    cells: Callable[[int], Iterable[tuple[str, ...]]],
+) -> tuple[str, dict[int, int]]:
+    """``(err_msg, {port: PVID})`` of a PVID page's POST.
+
+    ``cells`` gives ``(column, value, ...)`` of a port's row as the page shows it. The
+    row has to come back like that, with a PVID in 1..4093 and ``0`` in the hidden
+    column 40, as the pages' own scripts send it. ASSUMED: that a switch refuses
+    anything else, and in these words, which are the gsm7252ps PoE page's.
+    """
+    if not is_apply(form) or "v_3_1_2" not in form:
+        return "", {}
+    chosen: dict[int, int] = {}
+    for prefix in checked_rows(form, checkbox):
+        port = ports[int(prefix.split(".")[1])]
+        for column, shown, *_ in cells(port):
+            sent = form.get(f"{prefix}v_{column}")
+            if column == "1_2_4":
+                fine = sent is not None and sent.isdigit() and 1 <= int(sent) <= 4093
+            elif column == "1_2_40":
+                fine = sent == "0"
+            else:
+                fine = sent == html.unescape(shown)
+            if not fine:
+                return f"Error! Failed to Set '{column}' with '{sent}'", {}
+        chosen[port] = int(form[f"{prefix}v_1_2_4"])
+    return "", chosen
 
 
 # --- management-IP pages ----------------------------------------------------

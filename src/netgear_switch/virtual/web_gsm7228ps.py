@@ -1,9 +1,9 @@
 """S3300-52X-PoE+ (gsm7228ps) "XE FASTPATH" page renderers from state.
 
 The S3300 Smart-Managed-Pro web UI shares the sibling gsm7252ps Cheetah XE
-cell grid for ports/stats/PVIDs/VLANs/PoE/LLDP, so those pages are rendered by
+cell grid for ports/stats/VLANs/PoE/LLDP, so those pages are rendered by
 the exact gsm7252ps renderers (see ``web_gsm7252ps``) -- the reader keys off
-the ifindex/port columns, which are identical. Only three pages differ and are
+the ifindex/port columns, which are identical. Only four pages differ and are
 rendered here, matching the real captures in
 ``tests/fixtures/http/gsm7228ps_*.html`` and the S3300-specific parsers:
 
@@ -13,6 +13,8 @@ rendered here, matching the real captures in
   own base MAC is learned on the CPU interface, rendered ``c1`` / status
   "Management", which ``parse_s3300_macs`` skips as non-physical (SNMP reports
   that same base MAC on the CPU ifIndex).
+- ``portPvidConfiguration.html`` -- has the port's VLAN lists, which the gsm7252ps
+  page has not, and no Current PVID.
 - ``sysInfo.html`` -- exposes only the ``Base MAC Address`` (no IPv4 mgmt
   address on the statically-reachable page), which is all
   ``parse_s3300_mgmt`` reads.
@@ -26,6 +28,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from . import web_fastpath_xui as xui
 from . import web_gsm7252ps as _xe
 
 if TYPE_CHECKING:
@@ -34,15 +37,16 @@ if TYPE_CHECKING:
 # The gsm7252ps XE renderers whose page shape the S3300 shares byte-for-byte
 # (the reader keys off the ifindex/port-number columns, not the port ifName).
 render_port_statistics = _xe.render_port_statistics
-render_pvids = _xe.render_pvids
 render_lldp = _xe.render_lldp
 
 # The S3300's per-row selection checkboxes, from the LIVE 10.1.5.11 pages: they
 # are NOT the gsm7252ps spellings even though the grid is otherwise identical.
 #   portsConfiguration        -> 1.<row>.52.gecb10
 #   poeInterfaceConfiguration -> 1.<row>.48.gecb164
+#   portPvidConfiguration     -> 1.<row>.52.gecb243
 _PORTS_CHECKBOX = "gecb10"
 _POE_CHECKBOX = "gecb164"
+_PVID_CHECKBOX = "gecb243"
 
 
 def _s3300_iface(port: int) -> str:
@@ -71,6 +75,57 @@ def render_ports(state: VirtualSwitchState, *, err_msg: str = "") -> str:
 
 def apply_ports(state: VirtualSwitchState, form: dict[str, str]) -> str:
     return _xe.apply_ports(state, form, checkbox=_PORTS_CHECKBOX)
+
+
+def _pvid_ports(state: VirtualSwitchState) -> list[int]:
+    return [p for p in range(1, 53) if p in state.pvids]
+
+
+def _pvid_cells(state: VirtualSwitchState, port: int) -> list[tuple[str, str]]:
+    """One PVID row, from gsm7228ps_portPvidConfiguration.html (10.1.5.11, firmware
+    6.6.4.26). Every row there shows the constants."""
+    member = {v for v, sim in state.vlans.items() if port in sim.member}
+    untagged = {v for v in member if port in state.vlans[v].untagged}
+    tagged = xui.vlan_ranges(member - untagged)
+    return [
+        ("1_2_1", _s3300_iface(port).replace("/", "&#x2F;")),
+        ("1_2_4", str(state.pvids[port])),
+        ("1_2_41", xui.vlan_ranges(member)),
+        ("1_2_42", tagged),
+        ("1_2_40", "0"),
+        ("1_2_5", "Admit All"),
+        ("1_2_6", "Disable"),
+        ("1_2_10", "Disable"),
+        ("1_2_11", xui.vlan_ranges(untagged)),
+        ("1_2_12", tagged),
+        ("1_2_13", "None"),
+        ("1_2_14", "None"),
+        ("1_2_8", "0"),
+    ]
+
+
+def render_pvids(state: VirtualSwitchState, *, err_msg: str = "") -> str:
+    """``/portPvidConfiguration.html`` -- per-port PVID and VLAN lists."""
+    return _xe.pvid_page(
+        {"1_2_1": "Interface", "1_2_4": "PVID"},
+        {port: _pvid_cells(state, port) for port in _pvid_ports(state)},
+        checkbox=_PVID_CHECKBOX,
+        err_msg=err_msg,
+    )
+
+
+def apply_pvids(state: VirtualSwitchState, form: dict[str, str]) -> str:
+    """Apply a portPvidConfiguration POST; returns the firmware ``err_msg``.
+
+    ASSUMED: a port in access mode ignores its PVID here as it does over the CLI.
+    """
+    err, chosen = xui.pvids_in(
+        form, _PVID_CHECKBOX, _pvid_ports(state), lambda port: _pvid_cells(state, port)
+    )
+    for port, vlan in chosen.items():
+        if state.ports[port].switchport_mode != "access":
+            state.pvids[port] = vlan
+    return err
 
 
 def render_poe(state: VirtualSwitchState, *, err_msg: str = "") -> str:
