@@ -297,6 +297,15 @@ def _require_csrf_dialect(spec: HttpModelSpec, model_key: str, op: str) -> None:
         )
 
 
+def _reboot_outcome_unknown(path: str, reply: str) -> HttpUnexpectedPageError:
+    """The error for any reply to a reboot: see ``HttpWriter.reboot``."""
+    return HttpUnexpectedPageError(
+        f"POST {path} was sent, outcome unknown: no reply to a reboot was ever "
+        f"captured from this model to compare with. The switch answered: "
+        f"{reply[:300]!r}"
+    )
+
+
 def _csrf(html: str) -> str:
     token = parse.parse_csrf_hash(html)
     if token is None:
@@ -1190,6 +1199,14 @@ class HttpWriter:
             )
 
     def reboot(self, *, force: bool = False) -> None:
+        """Ask the web UI to reboot the switch. ALWAYS raises, once it was sent.
+
+        No model's reply to this POST was ever captured, so there is no page that
+        shows the reboot was accepted, and none is guessed at. The error says "was
+        sent, outcome unknown" and quotes the reply, or names the transport error
+        if the connection dropped (as a reboot itself may cause). The POST is never
+        sent twice. Once a reply is captured, return on that page.
+        """
         # Capability check BEFORE the force gate: a model with no reboot endpoint
         # must raise the (accurate) UnsupportedCapabilityError, not ProtectedPortError.
         reboot_path = _require_path(
@@ -1201,7 +1218,10 @@ class HttpWriter:
         page = self.session.get_page(
             _require_path(self.model.key, landing, "web reboot")
         )
-        self.session.post_form(reboot_path, forms.reboot_form(csrf_hash=_csrf(page)))
+        reply = self.session.post_form(
+            reboot_path, forms.reboot_form(csrf_hash=_csrf(page))
+        )
+        raise _reboot_outcome_unknown(reboot_path, reply)
 
     def set_port_enabled(
         self, port: int, enabled: bool, *, force: bool = False
@@ -2220,9 +2240,10 @@ class AsyncHttpWriter:
         page = await self.session.get_page(
             _require_path(self.model.key, landing, "web reboot")
         )
-        await self.session.post_form(
+        reply = await self.session.post_form(
             reboot_path, forms.reboot_form(csrf_hash=_csrf(page))
         )
+        raise _reboot_outcome_unknown(reboot_path, reply)
 
     async def set_port_enabled(
         self, port: int, enabled: bool, *, force: bool = False

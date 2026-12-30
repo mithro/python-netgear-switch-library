@@ -2682,11 +2682,6 @@ def parse_gs110emx_port_form_fields(html: str) -> dict[int, dict[str, str]]:
     return out
 
 
-def parse_reboot_ok(html: str) -> bool:
-    """A reboot response that does not contain an error banner."""
-    return "error" not in html.lower()
-
-
 def _labeled_cell(html: str, label: str) -> str | None:
     """GS110EMX sysInfo.html's ``<td>Label</td><td>value</td>`` row shape."""
     m = re.search(rf"<td[^>]*>{re.escape(label)}</td>\s*<td[^>]*>([^<]*)</td>", html)
