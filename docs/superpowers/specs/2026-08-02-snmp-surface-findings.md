@@ -682,9 +682,10 @@ member ports, and the concurrent change described above.
 were captured on 2026-12-30, when the switch had 53 VLANs. The page was then opened
 in a browser from a local web server and its buttons pressed
 (`tests/browser_vlan_forms_gsm7228ps.py`; results in
-`gsm7228ps_vlan_submitted_forms.json`). Stand-ins were still needed for the outer
-frame and nine scripts that were not captured, and `_xeobj_jsvars.js` is the
-M4300-24X's. Those can stop a submit, but none of them sets a field.
+`gsm7228ps_vlan_submitted_forms.json`). The outer frame and nine of the scripts the
+page loads were never captured, so stand-ins took their place, and
+`_xeobj_jsvars.js` is the M4300-24X's. That the real ones change no field is
+ASSUMED.
 
 Besides the fields gsm7252ps sends, without its two allocation settings:
 
@@ -703,6 +704,25 @@ The writer sends nothing if the page shows the reset control as anything but
 "Disable", for DELETE too, and never sends `v_6_1_5`. The emulator erases every VLAN
 if either rule is broken. Still ASSUMED: every reply of the switch, and that a new
 VLAN has no member ports.
+
+**gsm7228ps: every web login saves the running configuration.** Measured on
+10.1.5.11, firmware 6.6.4.26, on 2026-12-30, from `show logging buffered` and
+`show startup-config`:
+
+| Login (UTC) | How | Configuration saved? |
+|---|---|---|
+| 05:10:41, 05:22:04, 05:51:38, 05:51:42 | web, all to read only | yes, at once |
+| 05:22:32, 06:02:14, 06:09:23, 06:09:57 | telnet | no |
+
+Each web login is followed at once by "UNITMGR[emWeb] ... Configuration propagation
+successful for config type 0". Afterwards the header of the saved configuration
+said "Current SNTP Synchronized Time: Dec 30 05:51:42 2026 UTC".
+
+So on this model even an HTTP read makes unsaved changes permanent. SNMP and the CLI
+do not. It also weakens a reload as the way back from a bad write: after the next
+web login, the saved configuration holds the bad write too. Not known: whether a web
+APPLY saves as well, and whether other models do this. There will be no live HTTP
+run on this switch unless its owner agrees.
 
 **M4300: still refused.** `/v1/scripts/_xe_vlanConfiguration.js` is a 404 on the
 -24X (10.1.5.13), whose pages carry their own cell metadata. Its handlers are

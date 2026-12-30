@@ -51,8 +51,8 @@ RUNS: dict[str, dict[str, Any]] = {
     "delete_text_button": {"button": "6_1_2", "rows": ["2203"], "style": "button"},
 }
 
-# The scripts the page asks for that were not captured, by path. None of these can
-# change a field, except by refusing a value, which would stop the submit.
+# The scripts the page asks for that were never captured, by path. ASSUMED: that the
+# real ones change no field either. These do not.
 STAND_INS = {
     # Errors and complaints are sent to the server, which records them.
     "/scripts/xui_debug.js": """

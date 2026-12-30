@@ -326,7 +326,13 @@ def _validate_response(
 
 
 class HttpClient:
-    """Synchronous httpx web-UI session (implements ``HttpSession``)."""
+    """Synchronous httpx web-UI session (implements ``HttpSession``).
+
+    The first request logs in. On gsm7228ps (measured on 10.1.5.11, firmware
+    6.6.4.26) EVERY web login makes the switch save its running configuration, so
+    even a read makes all unsaved changes permanent. SNMP and the CLI do not. No
+    other model has been checked.
+    """
 
     def __init__(
         self,
@@ -516,7 +522,10 @@ class HttpClient:
 
 
 class AsyncHttpClient:
-    """Asynchronous httpx web-UI session (implements ``AsyncHttpSession``)."""
+    """Asynchronous httpx web-UI session (implements ``AsyncHttpSession``).
+
+    See ``HttpClient`` for what a login does on gsm7228ps.
+    """
 
     def __init__(
         self,

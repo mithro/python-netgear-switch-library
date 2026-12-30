@@ -122,7 +122,10 @@ async def async_detect_model(
 
 
 class AsyncSwitch:
-    """Asynchronous, model-driven read/write facade over one switch."""
+    """Asynchronous, model-driven read/write facade over one switch.
+
+    See ``SyncSwitch`` for what an HTTP login does on gsm7228ps.
+    """
 
     def __init__(
         self,

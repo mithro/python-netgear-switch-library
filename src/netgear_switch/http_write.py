@@ -1432,11 +1432,12 @@ class HttpWriter:
         sent blank, and must read back blank or this raises.
 
         gsm7228ps: NEVER RUN ON A REAL SWITCH. Its form is what its own page sent
-        in a browser, tried only against the emulator, so the facades refuse it
-        until ``HttpModelSpec.vlan_rows_verified`` is set. It sends the page's
-        Reset Configuration control, set to "Disable"; nothing is sent if the page
-        shows that control as anything else. A blank name is refused, because the
-        page never sends one.
+        in a browser (with stand-ins for nine scripts that were never captured; that
+        the real ones change no field is assumed), tried only against the emulator,
+        so the facades refuse it until ``HttpModelSpec.vlan_rows_verified`` is set.
+        It sends the page's Reset Configuration control, set to "Disable"; nothing is
+        sent if the page shows that control as anything else. A blank name is
+        refused, because the page never sends one.
         """
         page = self._xui_vlan_page(path)
         before = _xui_vlan_state(page)

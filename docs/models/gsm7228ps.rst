@@ -24,6 +24,16 @@ What works, over which protocol
 
 .. ngsw-model-support:: gsm7228ps
 
+.. warning::
+
+   **Every login to this switch's web UI saves its running configuration.** So an
+   HTTP *read* through this library makes every unsaved change on the switch
+   permanent, whoever made it, and a reboot no longer undoes it. Measured on
+   10.1.5.11, firmware 6.6.4.26, on 30 December 2026: four web logins, four saves,
+   each in the same second. Telnet logins did not save, and SNMP has no login, so
+   use SNMP (the default) or the CLI if there may be unsaved changes. Not known:
+   whether APPLY in the web UI saves too, and whether other models do this.
+
 Measured behaviour
 ------------------
 
