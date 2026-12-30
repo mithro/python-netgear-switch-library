@@ -40,6 +40,9 @@ differ on port 6 in VLAN 4 of one switch
 (`issue #20 <https://github.com/mithro/python-netgear-switch-library/issues/20>`__;
 see :doc:`../../models/gs110emx`).
 
+Creating and deleting VLANs over HTTP is written but has never run on a real
+switch, so the library refuses it for now; see :doc:`../../models/gs110emx`.
+
 Pages
 -----
 

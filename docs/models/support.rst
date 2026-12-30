@@ -112,7 +112,7 @@ documented.
 Verification status
 -------------------
 
-Two flags gate dispatch, and both appear in these tables as ``?``:
+Three flags gate dispatch, and all appear in these tables as ``?``:
 
 ``HttpModelSpec.reads_verified``
     Set once that model's web-UI reads have been cross-verified against live
@@ -125,6 +125,13 @@ Two flags gate dispatch, and both appear in these tables as ``?``:
     by reading back, so a model whose CLI reads are not trusted cannot honestly
     verify a CLI write either.
 
-At the time this page was generated no registered model is gated off by either
-flag; the mechanism is documented because it is what keeps an unverified backend
-from quietly becoming a source of truth.
+``HttpModelSpec.vlan_rows_verified``
+    Set once a VLAN create and delete through the model's VLAN Configuration
+    page have been run on a real switch. It is ``False`` on the GS110EMX: both
+    operations are written from that switch's own page and scripts and pass
+    against the emulator, but **no live write has been run**, so the facades
+    refuse them over HTTP. Use NSDP.
+
+No registered model is gated off by the first two flags. The mechanism is
+documented because it is what keeps an unverified backend from quietly becoming
+a source of truth.
