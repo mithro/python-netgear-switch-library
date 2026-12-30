@@ -79,7 +79,10 @@ def _server(monkeypatch, switch):
 def test_the_tool_is_listed_with_its_arguments() -> None:
     srv = mod.build_server(env={})
     tools = {t.name: t for t in asyncio.run(srv.list_tools())}
-    props = tools["get_event_log"].inputSchema["properties"]
+    tool = tools["get_event_log"]
+    # SDK 1 names the attribute inputSchema, SDK 2 input_schema.
+    schema = getattr(tool, "inputSchema", None) or tool.input_schema
+    props = schema["properties"]
     assert {"port", "limit", "backend", "host", "model"} <= set(props)
     assert props["limit"]["default"] == 50
 
