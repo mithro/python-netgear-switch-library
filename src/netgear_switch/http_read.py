@@ -35,7 +35,7 @@ from typing import TYPE_CHECKING
 from .errors import HttpUnexpectedPageError, UnsupportedCapabilityError
 from .models import MgmtIpConfig, VLANInfo, VlanMode
 from .protocols.http import forms, parse
-from .protocols.http.endpoints import http_spec
+from .protocols.http.endpoints import dialect_has_csrf_hash, http_spec
 
 if TYPE_CHECKING:
     from .models import (
@@ -290,7 +290,9 @@ def _membership_form(
 
     Each model needs a different extra field. gs105pe's 8021qMembe.cgi ignores
     ``VLAN_ID`` (returning VLAN 1 every time) unless the per-page CSRF ``hash``
-    accompanies it (live 2026-07-21); gs305ep needs only ``VLAN_ID``.
+    accompanies it (live 2026-07-21). That gs305ep needs only ``VLAN_ID`` is
+    ASSUMED: no real page of it was captured. If it needs the ``hash`` too,
+    ``_check_membership_is_for`` refuses the page rather than mislabel it.
 
     gs110emx's vlanMembership.html needs the hidden ``vlanIdSel`` set to the VLAN
     the page was SHOWING (``shown``), which is what the browser posts when its
@@ -370,7 +372,7 @@ def _check_membership_is_for(spec: HttpModelSpec, html: str, vid: int) -> None:
                 f"VLAN {rendered} -- refusing to report the wrong VLAN's membership"
             )
         return
-    if not _is_gs105pe_dialect(spec):
+    if not dialect_has_csrf_hash(spec.html_dialect):
         return
     shown = parse.parse_selected_vlan(html)
     if shown is not None and shown != vid:

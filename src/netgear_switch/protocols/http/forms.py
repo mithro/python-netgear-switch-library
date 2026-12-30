@@ -305,6 +305,13 @@ def vlan_delete_form(
 
 
 def reboot_form(*, csrf_hash: str) -> dict[str, str]:
+    """The ``device_reboot.cgi`` form of the Plus models. UNVERIFIED.
+
+    That page was never captured, so whether ``hash`` alone reboots a switch is
+    not known. ``netgear-smp-reboot`` (rcfiles), written for the GS105PE, also
+    posts the page's confirmation checkbox, ``CBox=1``. Nothing reads a reboot
+    back, so a switch that ignored this form would go unnoticed.
+    """
     return {"hash": csrf_hash}
 
 
