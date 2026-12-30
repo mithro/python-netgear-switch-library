@@ -216,8 +216,8 @@ Synchronous and asynchronous
 :py:class:`~netgear_switch.aio_api.AsyncSwitch` expose the same operations with the same
 arguments and the same semantics. They share the model registry, the parsers and
 the backend-resolution seam in ``src/netgear_switch/_dispatch.py``; only the
-transports differ. ``tests/test_facade_equivalence.py`` asserts they stay in
-step.
+transports differ. ``tests/test_facade_equivalence.py`` and
+``tests/test_sync_async_parity.py`` assert they stay in step.
 
 .. important::
 

@@ -282,9 +282,12 @@ def _parse_pvids(spec: HttpModelSpec, html: str) -> list[tuple[int, int]]:
 
 def _parse_vlan_ids(spec: HttpModelSpec, html: str) -> list[int]:
     """Dispatch the VLAN-list page: gs110emx's Cf8021q.html (Advanced 802.1Q
-    rows) vs gs305ep's 8021qCf.cgi (vlanckN checkboxes)."""
+    rows) vs the FASTPATH vlanStatus.html vs gs305ep's 8021qCf.cgi (vlanckN
+    checkboxes)."""
     if _is_gs110emx_dialect(spec):
         return parse.parse_gs110emx_vlan_ids(html)
+    if _is_fastpath_dialect(spec):
+        return [v.vlan_id for v in _parse_vlans(spec, html)]
     return parse.parse_vlan_ids(html)
 
 
@@ -1050,11 +1053,13 @@ class AsyncHttpReader:
         )
 
     async def get_hostname(self) -> str:
-        """This backend does not serve a host name field.
-
-        Refused by name rather than returned empty: an empty answer here
-        would be indistinguishable from a switch that genuinely has none.
-        """
-        raise UnsupportedCapabilityError(
-            f"model {self.model.key!r}: this backend does not expose a host name field"
-        )
+        """Async twin of ``HttpReader.get_hostname`` (see its docs)."""
+        if not _has_sysinfo_hostname(self._spec):
+            raise _unsupported(self.model.key, "a host name field")
+        assert self._spec.sysinfo_path is not None  # guaranteed by the guard
+        page = await self.session.get_page(self._spec.sysinfo_path)
+        if _is_goahead_dialect(self._spec):
+            # A different section of a different page shape -- the GoAhead
+            # identity data is XML, not the HttpSysInfo form scrape.
+            return parse.parse_goahead_hostname(page)
+        return _parse_sysinfo(self._spec, page).switch_name

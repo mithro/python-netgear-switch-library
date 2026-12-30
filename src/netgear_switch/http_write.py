@@ -2674,6 +2674,9 @@ class AsyncHttpWriter:
         path = _require_path(
             self.model.key, self._spec.port_config_path, "the port-configuration page"
         )
+        if self._spec.html_dialect is HtmlDialect.GS110EMX:
+            await self._set_gs110emx_port_enabled(path, port, enabled)
+            return
         page = parse.parse_xui_list_page(await self.session.get_page(path), page=path)
         row = _find_xui_row(
             page, port, _XUI_PORT_IFNAME, f"{self.model.key!r} port configuration"
@@ -2704,6 +2707,38 @@ class AsyncHttpWriter:
                 f"{_xui_enabled(enabled)!r} on {path}",
                 before=before,
                 after=after,
+            )
+
+    async def _set_gs110emx_port_enabled(
+        self, path: str, port: int, enabled: bool
+    ) -> None:
+        """Async twin of ``HttpWriter._set_gs110emx_port_enabled`` (see its docs)."""
+        rows = parse.parse_gs110emx_port_form_fields(await self.session.get_page(path))
+        if port not in rows:
+            raise UnsupportedCapabilityError(
+                f"{self.model.key!r} port configuration: port {port} is not on "
+                f"this page (it renders {sorted(rows)!r})"
+            )
+        before = parse.parse_gs110emx_port_status(await self.session.get_page(path))
+        was = next((p.admin_enabled for p in before if p.port == port), None)
+        write = SentWrite(f"admin state of port {port} -> {enabled}", was)
+        with write.step():
+            await self.session.post_form(
+                path,
+                forms.gs110emx_port_admin_form(
+                    port=port,
+                    enabled=enabled,
+                    flow_control_mode=rows[port].get("FLOW_CONTROL_MODE", "0"),
+                ),
+            )
+        with write.read_back():
+            after = parse.parse_gs110emx_port_status(await self.session.get_page(path))
+            got = next((p.admin_enabled for p in after if p.port == port), None)
+        if got is not enabled:
+            raise WriteVerificationError(
+                f"port {port} admin mode did not read back as {enabled} on {path}",
+                before=was,
+                after=got,
             )
 
     async def set_mgmt_ip(
@@ -2784,14 +2819,108 @@ class AsyncHttpWriter:
             )
 
     async def set_hostname(self, name: str, *, force: bool = False) -> None:
-        """This backend does not serve a host-name write.
-
-        Refused by name rather than returned empty: an empty answer here
-        would be indistinguishable from a switch that genuinely has none.
-        """
-        raise UnsupportedCapabilityError(
-            f"model {self.model.key!r}: this backend does not expose a host-name write"
+        """Async twin of ``HttpWriter.set_hostname`` (see its docs)."""
+        del force  # renaming cannot strand a switch; reversible by writing back
+        if self._spec.html_dialect is HtmlDialect.GS110EMX:
+            await self._set_gs110emx_hostname(name)
+            return
+        if not _is_xml_api_dialect(self._spec):
+            raise UnsupportedCapabilityError(
+                f"model {self.model.key!r}: this backend does not expose a "
+                "host-name write"
+            )
+        path = _require_path(
+            self.model.key, self._spec.sysinfo_path, "the system-information page"
         )
+        before = parse.parse_goahead_hostname(await self.session.get_page(path))
+        # DeviceBasicInfo is a SCALAR section, so the body carries the field
+        # directly rather than a repeated <Entry>. The page's own JS rejects
+        # '&' in this field client-side; the value is XML-escaped here, and the
+        # switch's verdict is what the statusCode check reports.
+        write = SentWrite(f"host name -> {name!r}", before)
+        with write.step():
+            await self._goahead_write(
+                goahead.write_body("DeviceBasicInfo", "set", [{"deviceName": name}]),
+                f"hostname -> {name!r}",
+            )
+        with write.read_back():
+            after = parse.parse_goahead_hostname(await self.session.get_page(path))
+        if after != name:
+            raise WriteVerificationError(
+                f"hostname did not read back as {name!r}", before=before, after=after
+            )
+
+    async def _set_gs110emx_hostname(self, name: str) -> None:
+        """Async twin of ``HttpWriter._set_gs110emx_hostname`` (see its docs)."""
+        # The page's own checkValidName() builds its allowed set from
+        # `for (var i = 32; i < 127; i++)` -- so ASCII 32..126, and nothing
+        # else. The input carries maxlength="20". Enforced here so the caller
+        # gets a reason rather than a silently blanked field (that validator
+        # sets the box to "" and pops an alert on failure).
+        #
+        # isascii() AND isprintable(), not isprintable() alone: the latter is
+        # Unicode-aware, so an em dash passes it and would have been posted to
+        # a page that rejects it.
+        if (
+            not name
+            or len(name) > _EMX_NAME_MAX
+            or not (name.isascii() and name.isprintable())
+        ):
+            raise UnsupportedCapabilityError(
+                f"GS110EMX host name {name!r} is not acceptable to this page: it "
+                f"takes 1-{_EMX_NAME_MAX} printable ASCII characters"
+            )
+        path = _require_path(
+            self.model.key, self._spec.sysinfo_path, "the system-information page"
+        )
+        before = parse.parse_sysinfo(await self.session.get_page(path))
+        addressing = (
+            before.ip_mode,
+            before.ip_address,
+            before.subnet_mask,
+            before.gateway_address,
+        )
+        write = SentWrite(f"host name -> {name!r}", before.switch_name)
+        with write.step():
+            await self.session.post_form(
+                path,
+                forms.gs110emx_switch_info_form(
+                    switch_name=name,
+                    dhcp_mode=(
+                        forms.EMX_DHCP_ON
+                        if before.ip_mode is IpMode.DHCP
+                        else forms.EMX_DHCP_OFF
+                    ),
+                    ip_address=before.ip_address,
+                    subnet_mask=before.subnet_mask,
+                    gateway_address=before.gateway_address,
+                ),
+            )
+        with write.read_back():
+            after = parse.parse_sysinfo(await self.session.get_page(path))
+            # The addressing check comes FIRST and is the one that matters: a
+            # rename that moved the management address is a far worse outcome than
+            # a rename that did not happen, and the caller must hear about it even
+            # if the name did change.
+            now = (
+                after.ip_mode,
+                after.ip_address,
+                after.subnet_mask,
+                after.gateway_address,
+            )
+        if now != addressing:
+            raise WriteVerificationError(
+                "the host-name write CHANGED this switch's management "
+                "addressing -- it may be unreachable at the old address",
+                before=addressing,
+                after=now,
+            )
+        if after.switch_name != name:
+            raise WriteVerificationError(
+                f"hostname did not read back as {name!r}",
+                before=before.switch_name,
+                after=after.switch_name,
+            )
 
     async def set_port_speed(
         self, port: int, speed: PortSpeed, *, force: bool = False
@@ -2856,39 +2985,75 @@ class AsyncHttpWriter:
             "control but carries no control to change it"
         )
 
+    def _syslog_path(self) -> str:
+        return _require_path(
+            self.model.key, self._spec.syslog_path, "remote-logging configuration"
+        )
+
+    async def _syslog_page(self) -> XuiListPage:
+        """Async twin of ``HttpWriter._syslog_page`` (see its docs)."""
+        if self._spec.html_dialect is not HtmlDialect.M4300:
+            raise UnsupportedCapabilityError(
+                f"model {self.model.key!r}: no syslog-collector row write is "
+                "grounded for this web UI dialect (only the M4300 pages render "
+                "the template row and declare their cell metadata)"
+            )
+        page = parse.parse_xui_list_page(
+            await self.session.get_page(self._syslog_path()),
+            page="syslog configuration",
+        )
+        if not page.template:
+            raise HttpUnexpectedPageError(
+                "the syslog page renders no v_g_* template row, so a collector "
+                "cannot be added through it"
+            )
+        return page
+
     async def add_syslog_collector(
         self, host: str, *, port: int = 514, severity: int = 6, force: bool = False
     ) -> None:
-        """This backend cannot add a syslog collector.
-
-        Refused by name. The M4300 syslog page DOES declare the
-        mechanism -- cell 2_1_5 is a write-only ``L7_ROW_STATUS_t``
-        whose DELETE button writes "Delete" and whose APPLY writes
-        "Active" -- but no POST for a FASTPATH-XUI row add has ever
-        been captured, and the existing XUI write path covers only the
-        CSRF-hash dialects. The envelope would have to be invented.
-        The gsm7252ps/gsm7228ps pages do not even declare the cells.
-        """
+        """Refused, as by ``HttpWriter.add_syslog_collector`` (see its docs)."""
         raise UnsupportedCapabilityError(
-            f"model {self.model.key!r}: this backend has no grounded "
-            "syslog-collector row write"
+            f"model {self.model.key!r}: this web UI refuses a collector add "
+            "(measured: HTTP 200 + \"Failed to Set 'Host Address'\"); the page's "
+            "delete works, and the CLI backend adds"
         )
 
     async def remove_syslog_collector(self, host: str, *, force: bool = False) -> None:
-        """This backend cannot remove a syslog collector.
-
-        Refused by name. The M4300 syslog page DOES declare the
-        mechanism -- cell 2_1_5 is a write-only ``L7_ROW_STATUS_t``
-        whose DELETE button writes "Delete" and whose APPLY writes
-        "Active" -- but no POST for a FASTPATH-XUI row add has ever
-        been captured, and the existing XUI write path covers only the
-        CSRF-hash dialects. The envelope would have to be invented.
-        The gsm7252ps/gsm7228ps pages do not even declare the cells.
-        """
-        raise UnsupportedCapabilityError(
-            f"model {self.model.key!r}: this backend has no grounded "
-            "syslog-collector row write"
+        """Async twin of ``HttpWriter.remove_syslog_collector`` (see its docs)."""
+        del force
+        page = await self._syslog_page()
+        before = parse.parse_xui_syslog(
+            await self.session.get_page(self._syslog_path())
         )
+        if not any(s.host == host for s in before.servers):
+            raise HttpUnexpectedPageError(f"no syslog collector for {host!r} to remove")
+        row = page.row_for(f"v_{parse.SYSLOG_HOST_ADDRESS}", host)
+        if row is None:
+            raise HttpUnexpectedPageError(
+                f"the syslog page renders no row for {host!r}"
+            )
+        write = SentWrite(f"removal of syslog collector {host!r}", before.servers)
+        with write.step():
+            await self.session.post_form(
+                page.action,
+                forms.xui_row_delete_form(
+                    page,
+                    row,
+                    status_column=parse.SYSLOG_HOST_ROW_STATUS,
+                    button=_XUI_SYSLOG_DELETE,
+                ),
+            )
+        with write.read_back():
+            after = parse.parse_xui_syslog(
+                await self.session.get_page(self._syslog_path())
+            )
+        if any(s.host == host for s in after.servers):
+            raise WriteVerificationError(
+                f"syslog collector {host!r} is still configured after delete",
+                before=before.servers,
+                after=after.servers,
+            )
 
     async def set_syslog_enabled(self, enabled: bool, *, force: bool = False) -> None:
         """This backend does not serve a remote-logging toggle.
